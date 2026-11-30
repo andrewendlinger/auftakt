@@ -2421,6 +2421,12 @@ Three limits, each of them a decision rather than an implementation detail:
   *empty cell*; writing the marker there put a visible `&nbsp;` in it and escaped it to
   `&amp;nbsp;` on the save after that, since cell text is serialized verbatim. „Eine Leerzeile" is
   a statement about the blocks of a note, nothing else.
+  *Addendum 2026-11-30 (PR #248, tiptap 3.32+):* the vendor's list item now writes the marker
+  itself for an empty leading paragraph in a **nested** item (`- a\n   - &nbsp;`). `MdParagraph`
+  still writes it at the top level only; reading the nested one back is `MdListItem`'s job — in a
+  tight bullet list the vendor handler reads marked's `text` token with `parseInline`, which kept
+  the six characters and escaped them to `&amp;nbsp;` on the next save. `MdListItem` is therefore
+  not dead code, and `nestedEmptyItem*` in the `check:markdown` corpus is what asserts it.
 - **The trailing run is not stored** (`MdDocument`). `TrailingNode` appends an empty paragraph
   whenever the last block is not one, so a note ending in a list, a heading or a table has
   somewhere to click — it is an affordance of the editing surface and is there whether or not

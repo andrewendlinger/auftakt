@@ -167,6 +167,21 @@ const corpus: Record<string, string> = {
   // spelling on that save, which is why it must render the same before and after.
   blankLinesLegacy: 'davor\n\n\n\ndanach',
   blankLinesLegacyAfterList: '- eins\n- zwei\n\n\n\n&nbsp;\n\nDanach.',
+  // The other `&nbsp;` the editor writes, and not ours: since @tiptap/extension-list 3.32 an empty
+  // item *below* another is stored as `- &nbsp;`, because a bare nested `-` is a setext underline.
+  // The reader draws it as an empty item, and so did the editor for an ordered item — but a tight
+  // bullet item read it as the literal text „&nbsp;" and the next save stored `&amp;nbsp;`, for
+  // good. `MdListItem` in `richtext.ts` is the repair; a top-level empty item stays a bare `- `.
+  nestedEmptyItem: '- a\n   - &nbsp;',
+  nestedEmptyItemBetween: '- a\n   - b\n   - &nbsp;\n   - c',
+  nestedEmptyItemWithChild: '- a\n   - &nbsp;\n      - c',
+  doublyNestedEmptyItem: '- a\n   - b\n      - &nbsp;',
+  nestedEmptyOrderedItem: '1. a\n   1. &nbsp;',
+  topLevelEmptyItem: '- a\n- \n- b',
+  // …and the two things the repair must not touch: text that merely *says* „&nbsp;" is stored
+  // escaped and stays six characters, and a reference inside a mark is still decoded.
+  nestedItemLiteralNbsp: '- a\n   - &amp;nbsp;',
+  nestedItemUnderlineEntityNbsp: '- a\n   - <u>Fassung&nbsp;3</u>',
   // WP-62. Markdown has no colour, so the mark is stored as a raw `<span class="tc-…">` — the
   // second construct in the dialect spelled that way, after `<u>`, and the reason the sanitize
   // schema now admits one attribute value shape on a `span`. The colour is the *innermost* mark
@@ -787,6 +802,9 @@ const breakLines = (...texts: string[]) => ({
     i ? [{ type: 'hardBreak' }, { type: 'text', text: t }] : [{ type: 'text', text: t }],
   ),
 });
+/** A list item of any blocks, and a list of any items — `bullet` above only holds text. */
+const item = (...blocks: JSONContent[]) => ({ type: 'listItem', content: blocks });
+const list = (type: 'bulletList' | 'orderedList', ...items: JSONContent[]) => ({ type, content: items });
 const serialized: Array<[string, JSONContent, string]> = [
   [
     'eine Leerzeile zwischen zwei Listen',
@@ -809,6 +827,33 @@ const serialized: Array<[string, JSONContent, string]> = [
     '- eins\n- zwei',
   ],
   ['eine leere Notiz bleibt leer', { type: 'doc', content: [emptyPara] }, ''],
+  // Der leere Unterpunkt. Die Schreibweise ist die von @tiptap/extension-list (3.32+), nicht unsere
+  // — sie steht hier, damit ein Upgrade, das sie ändert, laut scheitert, und der Korpus oben hält
+  // fest, dass der Editor sie wieder als leeren Punkt liest. Oben bleibt ein leerer Punkt ein `- `.
+  ['ein leerer Unterpunkt wird als &nbsp; geschrieben',
+    { type: 'doc', content: [list('bulletList', item(para('a'), list('bulletList', item(emptyPara))))] },
+    '- a\n   - &nbsp;'],
+  ['ein leerer nummerierter Unterpunkt ebenso',
+    { type: 'doc', content: [list('orderedList', item(para('a'), list('orderedList', item(emptyPara))))] },
+    '1. a\n   1. &nbsp;'],
+  ['ein leerer Unterpunkt zwischen zwei anderen',
+    { type: 'doc', content: [list('bulletList', item(para('a'),
+      list('bulletList', item(para('b')), item(emptyPara), item(para('c')))))] },
+    '- a\n   - b\n   - &nbsp;\n   - c'],
+  ['ein leerer Unterpunkt mit eigenem Unterpunkt',
+    { type: 'doc', content: [list('bulletList', item(para('a'),
+      list('bulletList', item(emptyPara, list('bulletList', item(para('c')))))))] },
+    '- a\n   - &nbsp;\n      - c'],
+  ['ein leerer Unterpunkt zweiter Ebene',
+    { type: 'doc', content: [list('bulletList', item(para('a'),
+      list('bulletList', item(para('b'), list('bulletList', item(emptyPara))))))] },
+    '- a\n   - b\n      - &nbsp;'],
+  ['ein leerer Punkt oben bleibt ohne Marker',
+    { type: 'doc', content: [list('bulletList', item(para('a')), item(emptyPara), item(para('b')))] },
+    '- a\n- \n- b'],
+  ['ein getipptes „&nbsp;" im Unterpunkt bleibt Text',
+    { type: 'doc', content: [list('bulletList', item(para('a'), list('bulletList', item(para('&nbsp;')))))] },
+    '- a\n   - &amp;nbsp;'],
   // WP-85. Der Korpus oben startet immer von einer Zeichenkette, die es schon gibt; hier steht das
   // Dokument am Anfang. Nur so lässt sich „der Text dieses Absatzes *ist* `+ Punkt A`" überhaupt
   // aussprechen — genau die Lücke, die WP-57 für den `&nbsp;`-Marker schon einmal aufgemacht hat.

@@ -7,7 +7,7 @@ import { Table, renderTableToMarkdown } from '@tiptap/extension-table';
 import { TableRow } from '@tiptap/extension-table-row';
 import { TableCell } from '@tiptap/extension-table-cell';
 import { TableHeader } from '@tiptap/extension-table-header';
-import { BulletList, OrderedList } from '@tiptap/extension-list';
+import { BulletList, ListItem, OrderedList } from '@tiptap/extension-list';
 import { Heading } from '@tiptap/extension-heading';
 import { HardBreak } from '@tiptap/extension-hard-break';
 import {
@@ -18,6 +18,7 @@ import {
   wrappingInputRule,
   type AnyExtension,
   type JSONContent,
+  type MarkdownToken,
 } from '@tiptap/core';
 import { NodeSelection, Plugin } from '@tiptap/pm/state';
 import { Lexer, Marked, type TokensList } from 'marked';
@@ -41,11 +42,18 @@ import { textColorClass, textColorFromClass } from './textColor';
  * Underline is serialized as raw `<u>…</u>`, not TipTap's default `++…++`.
  *
  * The app's Markdown renderer (`Markdown.tsx`) whitelists `<u>` and has no `++` syntax, so
- * `++text++` would render as the literal characters. Reading `<u>` back into the mark already
- * works via the extension's `parseHTML` (`tag: 'u'`) — only the serialize direction needs
- * overriding.
+ * `++text++` would render as the literal characters. Reading `<u>` back into the mark is the job of
+ * the `auftaktRawMark` tokenizer below.
+ *
+ * Since @tiptap/extension-underline 3.33 the vendor reads `<u>` too, with a tokenizer of its own
+ * that marked tries *before* ours (a later-registered tokenizer wins) and that lexes the content
+ * without decoding character references — the `<u>Fassung&nbsp;3</u>` → `&amp;nbsp;` loss
+ * `decodeCharRefs` exists to prevent. So the inherited tokenizer is replaced by one that never
+ * matches; leaving the field `undefined` would not do, since an undefined field on an extended
+ * extension falls through to the parent's.
  */
 const MdUnderline = Underline.extend({
+  markdownTokenizer: { name: 'underline', level: 'inline', start: () => -1, tokenize: () => undefined },
   renderMarkdown(node, helpers) {
     return `<u>${helpers.renderChildren(node)}</u>`;
   },
@@ -681,19 +689,19 @@ const isEmptyParagraph = (node: JSONContent) =>
  * than about characters, and which constructs deliberately have no rule, is on `lib/blockEscape.ts`.
  */
 const MdParagraph = Paragraph.extend({
-  parseMarkdown: (token, helpers) => {
+  parseMarkdown(token, helpers) {
     const tokens = token.tokens ?? [];
     if (tokens.length === 1 && tokens[0]?.type === 'image') {
       return helpers.createNode('paragraph', undefined, helpers.parseInline(tokens));
     }
-    // Everything else stays the extension's own, reached through its config rather than
-    // `this.parent`: the markdown fields are declaration-merged onto the config type, so the
-    // parent chain is not typed for them. The original reads nothing off `this`, and it owns the
-    // `&nbsp;` empty-paragraph rule the legacy fences depend on (WP-49), which is exactly why it
-    // has to keep running.
-    return Paragraph.config.parseMarkdown!(token, helpers);
+    // Everything else stays the extension's own, reached through its config. Since
+    // @tiptap/core 3.31.4 the markdown hooks are typed as bound to the extension context, so this
+    // override is a method and hands its own `this` through; the original is an arrow that reads
+    // nothing off it. It owns the `&nbsp;` empty-paragraph rule the legacy fences depend on
+    // (WP-49), which is exactly why it has to keep running.
+    return Paragraph.config.parseMarkdown!.call(this, token, helpers);
   },
-  renderMarkdown: (node, helpers, ctx) => {
+  renderMarkdown(node, helpers, ctx) {
     // Top level only. Inside a table cell an empty paragraph is an *empty cell*, and writing the
     // marker there put a visible `&nbsp;` in it — and then escaped it to `&amp;nbsp;` on the next
     // save, since a cell's text is serialized verbatim. Same for a list item or a blockquote:
@@ -701,7 +709,7 @@ const MdParagraph = Paragraph.extend({
     if (node && ctx.parentType === 'doc' && isEmptyParagraph(node)) return EMPTY_PARAGRAPH_MARKDOWN;
     // A paragraph with content is the extension's own `renderChildren`, reached the same way as
     // the parser above — `ctx` carries the neighbouring nodes the indentation logic reads.
-    const md = Paragraph.config.renderMarkdown!(node, helpers, ctx);
+    const md = Paragraph.config.renderMarkdown!.call(this, node, helpers, ctx);
     // …and then every line of it is defused (WP-85). This is the only place that sees a paragraph's
     // finished text while it still starts at column 0: the list renderer prefixes `- ` and the
     // indent *afterwards*, the blockquote its `> `, so this one override covers list items and
@@ -805,6 +813,60 @@ const MdOrderedList = OrderedList.extend({
 });
 
 /**
+ * Ein leerer Unterpunkt bleibt leer — the read half of the marker the vendor writes for one.
+ *
+ * Since @tiptap/extension-list 3.32 the list-item serializer writes a *nested* item whose first
+ * paragraph is empty as `- &nbsp;` (`EMPTY_ITEM_TEXT`), because a bare nested `-` is a setext
+ * underline and turned the parent item into a heading (before 3.32, `- a\n   - ` read back as
+ * `- ## a`). The reader draws the marker as an empty item. The editor did not, for bullets only:
+ *
+ * - An ordered item reaches the paragraph handler — the vendor's own tokenizer wraps an item's
+ *   text in a `paragraph` token — and `@tiptap/extension-paragraph` reads a lone `&nbsp;` as the
+ *   empty paragraph, the same rule `MdParagraph` relies on at top level. So does a bullet item in
+ *   a *loose* list, which marked itself tokenizes as a `paragraph`.
+ * - A bullet item in a *tight* list is marked's own, and marked gives a tight item a block-level
+ *   `text` token where a loose one has a `paragraph`. The vendor's `listItem` handler reads that
+ *   through `parseInline`, so the marker came back as the literal text „&nbsp;", and the next save
+ *   escaped it to `&amp;nbsp;` — from then on the reader showed it too, and no further edit could
+ *   recover it. That is the `<u>Fassung&nbsp;3</u>` loss again (`decodeCharRefs` above).
+ *
+ * So the one token that *is* the marker is handed on as the `paragraph` token it stands for, and
+ * the paragraph's own rule decides, exactly as on the other two paths. The test is the inline
+ * token's `raw`, i.e. the stored characters before the manager decodes anything: text a user typed
+ * as „&nbsp;" is stored escaped (`&amp;nbsp;`, or `\&nbsp;` by hand) and is a different `raw`, so it
+ * still reads as the six characters. Every other item goes to the vendor's handler untouched.
+ *
+ * The serializer is left alone. A tight nested bullet has no other empty spelling — the bare marker
+ * is the heading above, and an item holding a literal U+00A0 does not survive marked either — and
+ * `- &nbsp;` is what the vendor already writes for an ordered item and what the reader already
+ * draws, so this module only has to read what both of them agree on. A top-level item is
+ * still written as a bare `- `, and a stored top-level `- &nbsp;` now reads as the empty item that
+ * `1. &nbsp;` already read as.
+ *
+ * Like `MdBulletList` this is a *schema* replacement so the headless round-trip check parses
+ * through it too. Its place in `markdownExtensions()` — before `MdTable`, as inside StarterKit —
+ * keeps the relative order of the item's and the table's Tab handlers what it was before.
+ */
+const isEmptyItemMarker = (token: MarkdownToken | undefined): boolean => {
+  const inline = token?.type === 'text' ? token.tokens : undefined;
+  return (
+    inline?.length === 1 &&
+    inline[0]?.type === 'text' &&
+    inline[0].raw === EMPTY_PARAGRAPH_MARKDOWN
+  );
+};
+
+const MdListItem = ListItem.extend({
+  parseMarkdown(token, helpers) {
+    const [first, ...rest] = token.tokens ?? [];
+    const item = isEmptyItemMarker(first)
+      ? { ...token, tokens: [{ ...first, type: 'paragraph' }, ...rest] }
+      : token;
+    return ListItem.config.parseMarkdown!.call(this, item, helpers);
+  },
+});
+
+/**
  * Eine Überschrift ist immer *eine* Zeile — the write half.
  *
  * An ATX heading (`# …`) has no continuation line, but a heading node can hold a `hardBreak`: a
@@ -826,11 +888,12 @@ const MdOrderedList = OrderedList.extend({
  * The typing half — so a two-line title cannot be made in the first place — is `MdHardBreak` below.
  */
 const MdHeading = Heading.extend({
-  renderMarkdown: (node, helpers, ctx) =>
-    Heading.config
-      .renderMarkdown!(node, helpers, ctx)
+  renderMarkdown(node, helpers, ctx) {
+    return Heading.config
+      .renderMarkdown!.call(this, node, helpers, ctx)
       .replace(/[^\S\n]*\n[^\S\n]*/g, ' ')
-      .replace(/[^\S\n]+$/, ''),
+      .replace(/[^\S\n]+$/, '');
+  },
 });
 
 /**
@@ -978,6 +1041,7 @@ export function markdownExtensions(
       paragraph: false, // replaced by MdParagraph so a lone image keeps its paragraph
       bulletList: false, // replaced by MdBulletList so a typed `+ ` stays a plus (WP-85)
       orderedList: false, // replaced by MdOrderedList so a typed number other than 1 stays text
+      listItem: false, // replaced by MdListItem so an empty nested bullet item reads back empty
       heading: false, // replaced by MdHeading so a hard break in a title collapses, not splits
       hardBreak: false, // replaced by MdHardBreak so Shift+Enter in a title acts like Enter
       code: false, // WP-49 — see markdownParser; the tokenizers go with them
@@ -1006,6 +1070,7 @@ export function markdownExtensions(
     MdParagraph,
     MdBulletList,
     MdOrderedList,
+    MdListItem,
     MdHeading,
     MdHardBreak,
     MdLinkedImage,
