@@ -1433,9 +1433,12 @@ app.whenReady().then(async () => {
   /* Opt-in boot tracing, for the launches the headless checks cannot represent — a real
      cold start on a real panel is the one path they never covered. AUFTAKT_BOOT_TRACE=1
      records from before the window until shortly after the boot settles (capped at ~6 s,
-     or the env var's value in ms) to userData/boot-trace-<stamp>.json, loadable at
-     ui.perfetto.dev. Started before openWindow() and startServer(), so the window's
-     first present and the 3.4 MB server bundle's import and compile are in the picture.
+     or the env var's value in ms) to userData/boot-trace-<stamp>.pftrace, loadable at
+     ui.perfetto.dev. Perfetto protobuf, not JSON: since Electron 45 stopRecording writes
+     nothing else, so a `.json` name would only mislead whatever opens the file next
+     (traceconv converts it if a JSON reader is ever needed). Started before openWindow()
+     and startServer(), so the window's first present and the 3.4 MB server bundle's
+     import and compile are in the picture.
      The categories are picked to answer "who stole the
      frames": disabled-by-default-v8.compile is the cold-code-cache signature, cc/gpu
      carry raster and the GPU process, and blink.user_timing carries the overlay's
@@ -1469,7 +1472,7 @@ app.whenReady().then(async () => {
       let traceWrite: Promise<void> | null = null;
       stopBootTrace = () =>
         (traceWrite ??= contentTracing
-          .stopRecording(join(app.getPath('userData'), `boot-trace-${fileStamp()}.json`))
+          .stopRecording(join(app.getPath('userData'), `boot-trace-${fileStamp()}.pftrace`))
           .then(
             (path) => console.log('Boot-Trace geschrieben:', path),
             () => {

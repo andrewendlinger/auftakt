@@ -3372,6 +3372,10 @@ reason `shared/time.ts` gives), the `AF-YYMMDDHHMM` reference a customer reads o
 diagnostics bundle's own `Erstellt:` header (`localStamp()` at the call site in main), and every
 row stamp in every season database.
 
+> **Electron 45 (2026-11-30) renamed the boot trace, not its stamp:** `contentTracing` writes
+> Perfetto protobuf only from 45 on, so the file is `boot-trace-*.pftrace` now. The `fileStamp()`
+> part, which is what this entry is about, is unchanged.
+
 The diagnostics bundle is where the boundary has an edge, because both conventions meet inside one
 customer-facing file. `Auftakt-Diagnose-AF-….txt` prints a local `Erstellt:` header and then, under
 „Startprotokoll" and „Laufzeitprotokoll", the raw log lines with their UTC `at` — and says so

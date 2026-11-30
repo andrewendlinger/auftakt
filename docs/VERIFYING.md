@@ -363,9 +363,10 @@ verified by hand, and the gate itself is written from this list.
   `check:unit`, not in a browser.
 - **A traced launch: `AUFTAKT_BOOT_TRACE=1`.** Records from before the window until ~750 ms after
   the overlay settles — capped at ~6 s, or the env var's value in milliseconds — to
-  `boot-trace-<stamp>.json` in userData, loadable at ui.perfetto.dev. Quitting does not lose it:
-  before-quit and SIGINT/SIGTERM hold the exit until the write lands, so quit (or Ctrl-C the
-  terminal) as soon as the app appears. Find
+  `boot-trace-<stamp>.pftrace` in userData, loadable at ui.perfetto.dev — Perfetto protobuf since
+  Electron 45, not JSON; a tool that wants the old JSON needs Perfetto's `traceconv` first.
+  Quitting does not lose it: before-quit and SIGINT/SIGTERM hold the exit until the write lands,
+  so quit (or Ctrl-C the terminal) as soon as the app appears. Find
   CrRendererMain, locate the overlay's `auftakt:*` marks (`blink.user_timing` category), and read
   what else ran between `auftakt:play` and `auftakt:done` — long `v8.compile` tasks are the cold
   code cache, RasterTask and GPU-process work the cold shader caches. Two traps: `open -a
