@@ -115,20 +115,24 @@ export async function runSettings(fixtures) {
   // *server* array, so it lands a render after the write; polled for that reason (docs/VERIFYING.md).
   //
   // The probe reads the row's **name** as well as its index, because „row 0" alone is also true of
-  // focus sitting on the *other* rule's arrow after a reorder that did not happen.
+  // focus sitting on the *other* rule's arrow after a reorder that did not happen. And it reads
+  // `off`, because „row 0, ▲" is also true of the defect sampled a frame early: since Chromium 152
+  // the arrow the move disables keeps focus until the next focus fixup and only then falls to
+  // `<body>` (docs/VERIFYING.md). Up to 151 a focused disabled arrow could not be observed at all.
   const sortFocus = () =>
     s.evaluate(() => {
       const row = document.activeElement?.closest('[data-rule-row]');
       return {
         row: row ? Array.from(document.querySelectorAll('[data-rule-row]')).indexOf(row) : -1,
         arrow: document.activeElement?.getAttribute('data-arrow') ?? '',
+        off: document.activeElement instanceof HTMLButtonElement && document.activeElement.disabled,
         rule: row ? (row.textContent ?? '').replace(/\s+/g, ' ').trim() : '',
       };
     });
-  const carried = await until(sortFocus, (v) => v.row === 0, 5000);
+  const carried = await until(sortFocus, (v) => v.row === 0 && !v.off, 5000);
   check(
     'der Fokus wandert mit der verschobenen Regel (RTE-14)',
-    carried.row === 0 && !!carried.arrow && carried.rule.includes('Fällig'),
+    carried.row === 0 && !!carried.arrow && !carried.off && carried.rule.includes('Fällig'),
     JSON.stringify(carried),
   );
 
@@ -220,17 +224,17 @@ export async function runSettings(fixtures) {
     staleKnown.served && putBack.includes('Status'),
     `eingeschleust ${staleKnown.served}, Zeile 1 „${putBack.replace(/\s+/g, ' ').trim()}“`,
   );
-  const chased = await until(sortFocus, (v) => v.row === 1, 5000);
+  const chased = await until(sortFocus, (v) => v.row === 1 && !v.off, 5000);
   check(
     '…und der Fokus reist mit ihr, statt am <body> zu stranden',
-    chased.row === 1 && chased.arrow === 'up' && chased.rule.includes('Fällig'),
+    chased.row === 1 && chased.arrow === 'up' && !chased.off && chased.rule.includes('Fällig'),
     JSON.stringify(chased),
   );
   const recovered = await sortRecover();
-  const regained = await until(sortFocus, (v) => v.row === 0, 5000);
+  const regained = await until(sortFocus, (v) => v.row === 0 && !v.off, 5000);
   check(
     '…und kommt mit ihr zurück, sobald die richtige Reihenfolge nachkommt',
-    recovered.includes('Fällig') && regained.row === 0 && !!regained.arrow && regained.rule.includes('Fällig'),
+    recovered.includes('Fällig') && regained.row === 0 && !!regained.arrow && !regained.off && regained.rule.includes('Fällig'),
     JSON.stringify(regained),
   );
 
@@ -245,10 +249,10 @@ export async function runSettings(fixtures) {
     `eingeschleust ${staleUnknown.served}, ${withoutRule} Zeile(n)`,
   );
   const recovered2 = await sortRecover();
-  const regained2 = await until(sortFocus, (v) => v.row === 0, 5000);
+  const regained2 = await until(sortFocus, (v) => v.row === 0 && !v.off, 5000);
   check(
     '…wartet die Wiederherstellung auf den Commit, der sie wieder trägt',
-    recovered2.includes('Fällig') && regained2.row === 0 && !!regained2.arrow && regained2.rule.includes('Fällig'),
+    recovered2.includes('Fällig') && regained2.row === 0 && !!regained2.arrow && !regained2.off && regained2.rule.includes('Fällig'),
     JSON.stringify(regained2),
   );
   // The rules are back to `due:desc | status:asc` on the server and in this window's cache, so the

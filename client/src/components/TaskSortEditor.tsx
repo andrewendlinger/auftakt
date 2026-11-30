@@ -78,6 +78,14 @@ export function TaskSortEditor({
    *   focus lands on ▼ at row 0; a body from before the *other* rule existed keeps this one at
    *   index 0 and makes it last, so ▼ disables and focus goes. An index test calls that „nothing
    *   moved" and leaves the keyboard stranded.
+   * - **„Dropped" includes an arrow of this list that is `disabled` and still focused.** Up to
+   *   Chromium 151 the browser blurred a control the moment it was disabled, so this effect found
+   *   `<body>`. Since 152 (`AvoidSynchronousBlurOnDisabledAttributeChange`, stable; Electron 45 is
+   *   Chromium 156) the arrow keeps focus through the commit and its effects, and falls to
+   *   `<body>` only at the next focus fixup, a frame later, with no commit behind it to try
+   *   again. Read as „focus is inside the list, nothing to repair", that stranded the keyboard on
+   *   *every* move to an end — not a race, 10/10. A disabled arrow cannot take a key, so it is
+   *   never focus worth leaving where it is.
    * - A commit that does not carry the rule **at all** keeps the restore armed. Einstellungen
    *   writes in quick succession — add, then turn, then move — so a read overtaken by two writes
    *   answers with an array the rule was never in. Standing down there is the same dead end in a
@@ -138,15 +146,18 @@ export function TaskSortEditor({
     const list = listRef.current;
     if (!target || !list) return;
     const active = document.activeElement;
-    if (active && active !== document.body) {
-      // Focus the user moved out of this list is left alone, and ends the restore. Inside it,
-      // there is nothing to repair — the row is keyed by rule id, so the DOM node travels with
-      // the rule and focus travels with the node.
+    // A disabled arrow still holding focus is focus dropped one frame early (Chromium ≥ 152, above).
+    const stranded = active instanceof HTMLButtonElement && active.disabled && list.contains(active);
+    if (active && active !== document.body && !stranded) {
+      // Focus the user moved out of this list is left alone, and ends the restore. Inside it, on
+      // an enabled control, there is nothing to repair — the row is keyed by rule id, so the DOM
+      // node travels with the rule and focus travels with the node.
       if (!list.contains(active)) restore.current = null;
       return;
     }
-    // Focus is nowhere, and no input of the user's has stood the restore down. The second guard:
-    // an arrow still standing there, still enabled, means focus left it some other way.
+    // Focus is nowhere (or about to be), and no input of the user's has stood the restore down.
+    // The second guard: an arrow still standing there, still enabled, means focus left it some
+    // other way.
     const held = target.held;
     if (held && held.isConnected && !held.disabled) {
       restore.current = null;

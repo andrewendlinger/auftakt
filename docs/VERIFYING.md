@@ -648,6 +648,21 @@ verified by hand, and the gate itself is written from this list.
   list. Two shapes have to survive that, and both are in the gate — a body that still knows the
   rule but leaves it at an end (`i` unchanged, arrow disabled: an *index* test misses this), and a
   body from before the rule existed at all (`i < 0`, so „the rule is gone" must not disarm).
+- **Since Chromium 152 a focused control that becomes `disabled` keeps focus for a frame.** The
+  healthy sequence above is Chromium 151 and older, where Blink called `blur()` inside the
+  attribute change itself, so every effect after the commit found `<body>`. From 152 on
+  (`AvoidSynchronousBlurOnDisabledAttributeChange`, stable; Electron 45 is Chromium 156,
+  `playwright-core` 1.65.1 drives 159) the disabled arrow stays `document.activeElement` through
+  the commit, its microtasks and its passive effects. It falls to `<body>` only at the next focus
+  fixup, a rendering update later, in a task that no commit follows. `TaskSortEditor`'s restore
+  read that as „focus is inside the list, nothing to repair". Case P's four focus lines went red
+  on the first run under 1.65.1, 10/10 in isolation, not a race. Two consequences for a script.
+  First, a focus probe sampled straight after a move can read the *disabled* arrow as „focus
+  carried" (1 of 5 in a keyboard repro), so case P now checks `disabled` too. Second, the flag is
+  the discriminator: `chromium.launch({ args:
+  ['--disable-blink-features=AvoidSynchronousBlurOnDisabledAttributeChange'] })` brings back the
+  synchronous blur on the same binary (0/3 red where the default was 3/3). Moving or removing a
+  focused node still clears focus synchronously on 159. Only `disabled` changed.
 - **Reproducing a superseded read: fulfil one, never hold it.** Parking the GET does nothing —
   React Query cancels the in-flight fetch when a newer refetch starts, so a held response is
   discarded rather than applied (0/7 here, both shapes: request held, and response fetched early

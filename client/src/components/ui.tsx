@@ -135,7 +135,9 @@ export function IconButton({
  * that lands a row at an end disables the very button it was pressed on and the browser drops
  * focus to `<body>` — one press before the destination, every time. All three lists carry it now
  * (`OptionsEditor`, `CustomColumnManager`, `TaskSortEditor`), each ending on the arrow that is
- * still enabled (RTE-14); a new list that omits it dead-ends at its own edges.
+ * still enabled (RTE-14); a new list that omits it dead-ends at its own edges. Since Chromium 152
+ * that drop comes a frame *after* the commit, not during it, so a restore that runs in the commit
+ * finds the disabled arrow still focused and must treat that as dropped (`TaskSortEditor`).
  *
  * Auto-repeat is ignored. „Spalten verwalten"'s move is a server round trip whose result the next
  * press would race, so a held key would compute its move from a list that has already changed —
