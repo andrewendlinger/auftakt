@@ -844,8 +844,8 @@ const MdOrderedList = OrderedList.extend({
  * `1. &nbsp;` already read as.
  *
  * Like `MdBulletList` this is a *schema* replacement so the headless round-trip check parses
- * through it too. Its place in `markdownExtensions()` keeps the item's Tab ahead of the table's,
- * where StarterKit had it.
+ * through it too. Its place in `markdownExtensions()` — before `MdTable`, as inside StarterKit —
+ * keeps the relative order of the item's and the table's Tab handlers what it was before.
  */
 const isEmptyItemMarker = (token: MarkdownToken | undefined): boolean => {
   const inline = token?.type === 'text' ? token.tokens : undefined;
