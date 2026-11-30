@@ -41,11 +41,18 @@ import { textColorClass, textColorFromClass } from './textColor';
  * Underline is serialized as raw `<u>…</u>`, not TipTap's default `++…++`.
  *
  * The app's Markdown renderer (`Markdown.tsx`) whitelists `<u>` and has no `++` syntax, so
- * `++text++` would render as the literal characters. Reading `<u>` back into the mark already
- * works via the extension's `parseHTML` (`tag: 'u'`) — only the serialize direction needs
- * overriding.
+ * `++text++` would render as the literal characters. Reading `<u>` back into the mark is the job of
+ * the `auftaktRawMark` tokenizer below.
+ *
+ * Since @tiptap/extension-underline 3.33 the vendor reads `<u>` too, with a tokenizer of its own
+ * that marked tries *before* ours (a later-registered tokenizer wins) and that lexes the content
+ * without decoding character references — the `<u>Fassung&nbsp;3</u>` → `&amp;nbsp;` loss
+ * `decodeCharRefs` exists to prevent. So the inherited tokenizer is replaced by one that never
+ * matches; leaving the field `undefined` would not do, since an undefined field on an extended
+ * extension falls through to the parent's.
  */
 const MdUnderline = Underline.extend({
+  markdownTokenizer: { name: 'underline', level: 'inline', start: () => -1, tokenize: () => undefined },
   renderMarkdown(node, helpers) {
     return `<u>${helpers.renderChildren(node)}</u>`;
   },
@@ -681,19 +688,19 @@ const isEmptyParagraph = (node: JSONContent) =>
  * than about characters, and which constructs deliberately have no rule, is on `lib/blockEscape.ts`.
  */
 const MdParagraph = Paragraph.extend({
-  parseMarkdown: (token, helpers) => {
+  parseMarkdown(token, helpers) {
     const tokens = token.tokens ?? [];
     if (tokens.length === 1 && tokens[0]?.type === 'image') {
       return helpers.createNode('paragraph', undefined, helpers.parseInline(tokens));
     }
-    // Everything else stays the extension's own, reached through its config rather than
-    // `this.parent`: the markdown fields are declaration-merged onto the config type, so the
-    // parent chain is not typed for them. The original reads nothing off `this`, and it owns the
-    // `&nbsp;` empty-paragraph rule the legacy fences depend on (WP-49), which is exactly why it
-    // has to keep running.
-    return Paragraph.config.parseMarkdown!(token, helpers);
+    // Everything else stays the extension's own, reached through its config. Since
+    // @tiptap/core 3.31.4 the markdown hooks are typed as bound to the extension context, so this
+    // override is a method and hands its own `this` through; the original is an arrow that reads
+    // nothing off it. It owns the `&nbsp;` empty-paragraph rule the legacy fences depend on
+    // (WP-49), which is exactly why it has to keep running.
+    return Paragraph.config.parseMarkdown!.call(this, token, helpers);
   },
-  renderMarkdown: (node, helpers, ctx) => {
+  renderMarkdown(node, helpers, ctx) {
     // Top level only. Inside a table cell an empty paragraph is an *empty cell*, and writing the
     // marker there put a visible `&nbsp;` in it — and then escaped it to `&amp;nbsp;` on the next
     // save, since a cell's text is serialized verbatim. Same for a list item or a blockquote:
@@ -701,7 +708,7 @@ const MdParagraph = Paragraph.extend({
     if (node && ctx.parentType === 'doc' && isEmptyParagraph(node)) return EMPTY_PARAGRAPH_MARKDOWN;
     // A paragraph with content is the extension's own `renderChildren`, reached the same way as
     // the parser above — `ctx` carries the neighbouring nodes the indentation logic reads.
-    const md = Paragraph.config.renderMarkdown!(node, helpers, ctx);
+    const md = Paragraph.config.renderMarkdown!.call(this, node, helpers, ctx);
     // …and then every line of it is defused (WP-85). This is the only place that sees a paragraph's
     // finished text while it still starts at column 0: the list renderer prefixes `- ` and the
     // indent *afterwards*, the blockquote its `> `, so this one override covers list items and
@@ -826,11 +833,12 @@ const MdOrderedList = OrderedList.extend({
  * The typing half — so a two-line title cannot be made in the first place — is `MdHardBreak` below.
  */
 const MdHeading = Heading.extend({
-  renderMarkdown: (node, helpers, ctx) =>
-    Heading.config
-      .renderMarkdown!(node, helpers, ctx)
+  renderMarkdown(node, helpers, ctx) {
+    return Heading.config
+      .renderMarkdown!.call(this, node, helpers, ctx)
       .replace(/[^\S\n]*\n[^\S\n]*/g, ' ')
-      .replace(/[^\S\n]+$/, ''),
+      .replace(/[^\S\n]+$/, '');
+  },
 });
 
 /**
