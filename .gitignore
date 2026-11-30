@@ -95,8 +95,19 @@ WINDOWS-SESSION.md
 # trade the release-process decision made. CONTRIBUTING.md and docs/ carry everything durable;
 # the runbooks are archived privately. Ignored rather than merely untracked so a stray
 # `git add -A` cannot sweep them in.
+#
+# One exception, since 2026-11-30: the `changelog` skill is committed. It holds the editorial
+# rules for CHANGELOG.md — writing advice plus one anonymised worked example, no incident detail —
+# and those rules are the half of the changelog decision (docs/DECISIONS.md) a reader cannot see
+# otherwise. The pattern is deliberately narrow: `.claude/*` instead of `.claude/` so a negation can
+# reach inside at all, then the skills directory reopened only far enough to let that one folder
+# through. Everything else — settings.local.json, worktrees/, the release and diagnose skills —
+# stays ignored. A new skill is local until it is added here by name.
 CLAUDE.md
-.claude/
+.claude/*
+!.claude/skills/
+.claude/skills/*
+!.claude/skills/changelog/
 
 # Lokales Install-Skript: baut, installiert nach /Applications, entfernt das Quarantäne-Flag
 # und startet gegen ein Wegwerfprofil mit Demodaten. Bleibt lokal, weil es eine Bequemlichkeit

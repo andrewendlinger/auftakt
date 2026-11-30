@@ -245,6 +245,12 @@ skill that holds the editorial rules. The rules are worth separating from the pi
 long, they are about writing rather than about `gh`, and „was hat sich geändert" is a question
 worth answering outside a release too.
 
+*Since 2026-11-30 the `changelog` skill is committed* (`.claude/skills/changelog/`, the one
+exception to the `.claude/` ignore rule — see `.gitignore`). The rules shape every text a customer
+reads after an update, so they are worth having in the open; the release skill stays local, as
+decided for the release process, and so does the diagnose skill, whose reference material
+describes a customer's machine.
+
 **Committed as `CHANGELOG.md`, German, and filtered hard.** The reader runs a festival office;
 they know Künstler, Saison and Papierkorb, and they must never be asked to care what a work
 package or a lockfile is. Every commit lands in one of three buckets — a bullet, one collective
