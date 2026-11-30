@@ -59,7 +59,7 @@ unbekannten Programm.
 
 ### macOS
 
-Voraussetzung: **macOS 12 oder neuer**, Mac mit **Apple Silicon** (M1, M2, M3, M4).
+Voraussetzung: **macOS 13 oder neuer**, Mac mit **Apple Silicon** (M1, M2, M3, M4).
 
 1. `Auftakt-<Version>-arm64.dmg` herunterladen und per Doppelklick öffnen.
 2. **Auftakt** in den Ordner **Programme** ziehen.
