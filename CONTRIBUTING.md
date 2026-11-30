@@ -55,7 +55,7 @@ reference for everything that crosses it.
 ## Running it locally
 
 ```bash
-node --version    # must match .nvmrc (24.19.0) — enforced, see below
+node --version    # must match .nvmrc (24.22.3) — enforced, see below
 npm run setup     # root, server and client — three separate installs, no workspaces
 npm run demo      # build the demo database and start against it → localhost:5317
 ```
