@@ -20,7 +20,7 @@ Then drive `http://localhost:5317/#/artist/1`, `#/project/1`, `#/archiv`, `#/ein
 Use headless Playwright or curl — **not** `npm run electron:dev`, which opens a real window on the
 user's desktop.
 
-The repository depends on `playwright-core` (exact `1.62.1`) for `npm run check:browser`, and on
+The repository depends on `playwright-core` (exact `1.65.1`) for `npm run check:browser`, and on
 nothing else: that package downloads no browser, so the binary comes from wherever the machine
 already keeps one (`npx playwright-core install chromium` fetches it once). For ad-hoc driving,
 keep **one** install outside the working tree and reuse it — one per session in a temp directory
