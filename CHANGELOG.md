@@ -7,6 +7,19 @@ Diese Datei beginnt mit der ersten Version, die nach dem 16. August 2026 erschie
 Versionen und die technische Historie stehen auf der
 [Releases-Seite](https://github.com/andrewendlinger/auftakt/releases).
 
+## 0.12.2 — 30. November 2026
+
+- 🔒 **Sicherheitsupdates**
+  Die Grundlage der App ist auf dem neuesten Stand.
+
+<details>
+<summary>Außerdem</summary>
+
+- Auf dem Mac braucht Auftakt jetzt macOS 13 oder neuer.
+- Weitere kleine Verbesserungen.
+
+</details>
+
 ## 0.12.1 — 29. August 2026
 
 - 🖨️ **Druckansicht verbessert**
