@@ -40,7 +40,7 @@
     "@tiptap/react": "^3.35.1",
     "@tiptap/starter-kit": "^3.35.1",
     "emoji-picker-react": "^4.22.3",
-    "marked": "^18.3.0",
+    "marked": "^18.4.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-markdown": "^10.1.0",
