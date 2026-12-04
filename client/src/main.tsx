@@ -8,6 +8,7 @@ import { coalesced, onBroadcast } from './lib/broadcast';
 import { reportError } from './lib/errors';
 import { errorParts, logAppEvent } from './lib/logEvent';
 import { signalFailed } from './boot';
+import { installTypedArrows } from './lib/typedArrows';
 import { Layout } from './components/Layout';
 import { AnnouncementOverlay } from './components/AnnouncementOverlay';
 import { BootReady } from './components/BootReady';
@@ -160,6 +161,9 @@ window.addEventListener('unhandledrejection', (event) => {
   const { msg, stack } = errorParts(event.reason);
   logAppEvent('unhandled-rejection', msg, stack);
 });
+
+// „-->" → „→" and „<--" → „←" in every plain text field; the editor carries its own half.
+installTypedArrows();
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

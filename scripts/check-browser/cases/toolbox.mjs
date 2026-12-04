@@ -231,6 +231,100 @@ export async function runToolbox(fixtures) {
   check('das Zurücknehmen wird genauso gespeichert', !clearedMarks.includes('**') && (await noteReader.locator('strong').count()) === 0, clearedMarks);
   check('…und nimmt die Unterstreichung nicht mit', clearedMarks.includes(`<u>${MARK_WORD}</u>`), clearedMarks);
 
+  // „Durchgestrichen" and the typed arrows, on the plain note again: typed at the end of the run
+  // above they would inherit its `<u>`. The arrows are input rules, which only a real keystroke
+  // reaches — `check:markdown`'s jsdom editor never types — and their way back (Backspace straight
+  // after) is TipTap's, so both are pinned here. The plain-field half of `lib/typedArrows.ts`
+  // follows below.
+  const STRIKE_WORD = 'Streichprobe';
+  /** The editor's text as its document holds it — `innerText` would also count the placeholder. */
+  const docText = (page) =>
+    page
+      .evaluate(() => /** @type {any} */ (document.querySelector('.rte-content'))?.editor?.state.doc.textContent ?? null)
+      .catch(() => null);
+  /** Whether an element is really drawn struck through, not merely wrapped in an `<s>`/`<del>`. */
+  const struckThrough = (locator) =>
+    locator
+      .first()
+      .evaluate((el) => getComputedStyle(el).textDecorationLine.includes('line-through'))
+      .catch(() => false);
+
+  await send('PATCH', BOX('/projects/2'), { description: PLAIN_NOTE });
+  await t.reload();
+  await ready(t);
+  await openNote(t);
+  await t.keyboard.press('End');
+  await t.keyboard.type(' Aufbau <-- Probe --> Konzert');
+  const arrowed = await until(() => docText(t), (s) => !!s && s.endsWith('Konzert'), 4000);
+  check(
+    'ein getipptes „-->“ und „<--“ werden zu Pfeilen',
+    !!arrowed && arrowed.endsWith('Aufbau ← Probe → Konzert'),
+    arrowed ?? 'kein Text',
+  );
+  await t.keyboard.type(' -->');
+  await t.keyboard.press('Backspace');
+  const undone = await until(() => docText(t), (s) => !!s && s.endsWith('-->'), 4000);
+  check('…und die Rücktaste direkt danach gibt die drei Zeichen zurück', !!undone && undone.endsWith('Konzert -->'), undone ?? 'kein Text');
+
+  await t.keyboard.type(` ${STRIKE_WORD}`);
+  const struckRun = await selectTail(t, STRIKE_WORD.length);
+  check('ein neuer Lauf ist ausgewählt', struckRun?.text === STRIKE_WORD, struckRun ? `„${struckRun.text}“` : 'keine Auswahl');
+  check('„Durchgestrichen“ meldet sich vorher als nicht gesetzt', (await pressed('Durchgestrichen')) === 'false', String(await pressed('Durchgestrichen')));
+  await clickIfThere(toolbarBtn(t, 'Durchgestrichen'));
+  const strikeOn = await until(() => pressed('Durchgestrichen'), (v) => v === 'true', 4000);
+  const struck = t.locator('.rte-content s');
+  check(
+    '…und nach dem Klick als gesetzt, mit genau diesem Lauf durchgestrichen im Text',
+    strikeOn === 'true' && (await struck.count()) === 1 && (await textOf(struck)) === STRIKE_WORD && (await struckThrough(struck)),
+    `${strikeOn}, ${await struck.count()}× durchgestrichen: „${await textOf(struck)}“`,
+  );
+
+  await saveNote(t, noteReader);
+  const storedStrike = await until(
+    () => api(BOX('/projects/2')).then((p) => String(p.description ?? '')),
+    (d) => d.includes(STRIKE_WORD),
+    8000,
+  );
+  check(
+    'gespeichert steht der Lauf als ~~…~~, die Pfeile als Pfeile',
+    storedStrike.startsWith(PLAIN_NOTE) &&
+      storedStrike.includes(`~~${STRIKE_WORD}~~`) &&
+      storedStrike.includes('Aufbau ← Probe → Konzert'),
+    storedStrike,
+  );
+  const readStruck = noteReader.locator('del');
+  check(
+    '…und die Lesefassung streicht genau ihn durch',
+    (await readStruck.count()) === 1 && (await textOf(readStruck)) === STRIKE_WORD && (await struckThrough(readStruck)),
+    `${await readStruck.count()}× durchgestrichen: „${await textOf(readStruck)}“`,
+  );
+  check('…und zeigt die zurückgeholten drei Zeichen als drei Zeichen', (await textOf(noteReader)).includes('Konzert --> '), await textOf(noteReader));
+
+  // The same pair in a plain field, which is `installTypedArrows` and not the editor. „Neue
+  // Aufgabe" because it is a controlled input whose *state* — not its DOM — becomes the title: a
+  // swap React never heard of would type an arrow on screen and store the three characters.
+  const newTask = t.locator('input[placeholder^="Neue Aufgabe"]');
+  const fieldValue = () => newTask.inputValue().catch(() => null);
+  await clickIfThere(newTask);
+  await t.keyboard.type('Pfeilprobe: Aufbau <-- Probe --> Konzert');
+  const fieldArrowed = await until(fieldValue, (v) => !!v && v.endsWith('Konzert'), 4000);
+  check('im einfachen Textfeld werden „<--“ und „-->“ ebenso zu Pfeilen', fieldArrowed === 'Pfeilprobe: Aufbau ← Probe → Konzert', String(fieldArrowed));
+  await t.keyboard.type(' -->');
+  await t.keyboard.press('Backspace');
+  const fieldUndone = await until(fieldValue, (v) => !!v && v.endsWith('-->'), 4000);
+  check('…mit derselben Rücktaste zurück', !!fieldUndone && fieldUndone.endsWith('Konzert -->'), String(fieldUndone));
+  await t.keyboard.press('Enter');
+  const arrowTask = await until(
+    () => api(BOX('/tasks?project_id=2')).then((rows) => rows.find((r) => String(r.title).startsWith('Pfeilprobe'))),
+    (r) => !!r,
+    8000,
+  );
+  check(
+    '…und gespeichert wird, was im Feld steht',
+    arrowTask?.title === 'Pfeilprobe: Aufbau ← Probe → Konzert -->',
+    arrowTask ? `„${arrowTask.title}“` : 'keine Aufgabe',
+  );
+
   // ======================================================================== AB · the colour palette
   //
   // Back to the plain note first: this case grows its own run, and starting on the previous one's
@@ -556,7 +650,7 @@ export async function runToolbox(fixtures) {
   //
   // The same toolbox, trimmed. `compact` is one prop and nothing checks that it *stays* trimmed —
   // a task comment is a cell in a table, and „Tabelle einfügen" or „Bild einfügen" in there is how
-  // a Saalplan ends up inside a row. So the case is a pair: the seven buttons that must be there,
+  // a Saalplan ends up inside a row. So the case is a pair: the eight buttons that must be there,
   // and the document-sized ones that must not. The palette is deliberately *not* behind that gate
   // — a colour is inline formatting like B/I/U — so it is driven here all the way to the cell's
   // own stored value.
@@ -584,10 +678,10 @@ export async function runToolbox(fixtures) {
     .evaluateAll((els) => els.map((e) => e.getAttribute('title')))
     .catch(() => []);
   check(
-    'ein Doppelklick öffnet die schmale Leiste: B/I/U, Schriftfarbe, Liste, Link, Emoji',
+    'ein Doppelklick öffnet die schmale Leiste: B/I/U/S, Schriftfarbe, Liste, Link, Emoji',
     compactOpen &&
-      bar.length === 7 &&
-      ['Fett', 'Kursiv', 'Unterstrichen', 'Aufzählung', 'Link einfügen', 'Emoji'].every((x) => bar.includes(x)) &&
+      bar.length === 8 &&
+      ['Fett', 'Kursiv', 'Unterstrichen', 'Durchgestrichen', 'Aufzählung', 'Link einfügen', 'Emoji'].every((x) => bar.includes(x)) &&
       bar.some((x) => x.startsWith('Schriftfarbe')),
     bar.join(' | ') || 'keine Leiste',
   );
