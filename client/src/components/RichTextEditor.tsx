@@ -9,7 +9,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
 import { useEditor, EditorContent, useEditorState, type Editor } from '@tiptap/react';
-import { Extension, textInputRule } from '@tiptap/core';
+import { Extension, escapeForRegEx, textInputRule } from '@tiptap/core';
 import { Placeholder } from '@tiptap/extensions';
 import { Plugin, PluginKey, TextSelection } from '@tiptap/pm/state';
 import type { Node as PMNode } from '@tiptap/pm/model';
@@ -24,6 +24,7 @@ import { markdownExtensions } from '../lib/richtext';
 import { rovingItem, useRovingFocus } from '../lib/rovingFocus';
 import { getWindowSeason } from '../lib/season';
 import { TEXT_COLORS, textColorClass } from '../lib/textColor';
+import { TYPED_ARROWS } from '../lib/typedArrows';
 import { isParsableUrl, normalizeUrl } from '../lib/url';
 import { EXTERNAL_LINK_CLASS } from './ui';
 import { ImageIcon, IndentIcon, LinkIcon, ListIcon, OutdentIcon, QuoteIcon, SmileIcon, TableIcon, TrashIcon } from './icons';
@@ -188,20 +189,21 @@ const Indent = Extension.create({
 });
 
 /**
- * „-->" becomes „→" as it is typed.
+ * „-->" becomes „→" and „<--" becomes „←" as they are typed — the editor's half of
+ * `lib/typedArrows.ts`, which holds the list and the contract both halves keep.
  *
- * An input rule, so it fires on *typing* only: a `-->` that arrives by paste, import or restore
- * stays as written, and Backspace straight after the swap gives the three characters back — that
- * is TipTap's own `undoInputRule`, the first thing the core Backspace keymap tries. The arrow is
- * an ordinary character, so the stored Markdown, the reading view and both PDFs need nothing.
+ * Input rules fire on *typing* only, and Backspace straight after one is TipTap's own
+ * `undoInputRule`, the first thing the core Backspace keymap tries.
  *
  * Here rather than in `lib/richtext.ts` for the reason `Indent` is: what typing does is not part
  * of the Markdown dialect.
  */
-const Arrow = Extension.create({
-  name: 'rteArrow',
+const Arrows = Extension.create({
+  name: 'rteArrows',
   addInputRules() {
-    return [textInputRule({ find: /-->$/, replace: '→' })];
+    return TYPED_ARROWS.map(({ typed, arrow }) =>
+      textInputRule({ find: new RegExp(`${escapeForRegEx(typed)}$`), replace: arrow }),
+    );
   },
 });
 
@@ -385,7 +387,7 @@ export function RichTextEditor({
       LinkHoverTitle,
       Indent,
       TextColorShortcut,
-      Arrow,
+      Arrows,
     ],
     content: value,
     contentType: 'markdown',

@@ -231,10 +231,11 @@ export async function runToolbox(fixtures) {
   check('das Zurücknehmen wird genauso gespeichert', !clearedMarks.includes('**') && (await noteReader.locator('strong').count()) === 0, clearedMarks);
   check('…und nimmt die Unterstreichung nicht mit', clearedMarks.includes(`<u>${MARK_WORD}</u>`), clearedMarks);
 
-  // „Durchgestrichen" and the typed arrow, on the plain note again: typed at the end of the run
-  // above they would inherit its `<u>`. The arrow is an input rule, which only a real keystroke
-  // reaches — `check:markdown`'s jsdom editor never types — and its way back (Backspace straight
-  // after) is TipTap's, so both are pinned here.
+  // „Durchgestrichen" and the typed arrows, on the plain note again: typed at the end of the run
+  // above they would inherit its `<u>`. The arrows are input rules, which only a real keystroke
+  // reaches — `check:markdown`'s jsdom editor never types — and their way back (Backspace straight
+  // after) is TipTap's, so both are pinned here. The plain-field half of `lib/typedArrows.ts`
+  // follows below.
   const STRIKE_WORD = 'Streichprobe';
   /** The editor's text as its document holds it — `innerText` would also count the placeholder. */
   const docText = (page) =>
@@ -253,11 +254,11 @@ export async function runToolbox(fixtures) {
   await ready(t);
   await openNote(t);
   await t.keyboard.press('End');
-  await t.keyboard.type(' Probe --> Konzert');
+  await t.keyboard.type(' Aufbau <-- Probe --> Konzert');
   const arrowed = await until(() => docText(t), (s) => !!s && s.endsWith('Konzert'), 4000);
   check(
-    'ein getipptes „-->“ wird zum Pfeil',
-    !!arrowed && arrowed.endsWith('Probe → Konzert') && !arrowed.includes('-->'),
+    'ein getipptes „-->“ und „<--“ werden zu Pfeilen',
+    !!arrowed && arrowed.endsWith('Aufbau ← Probe → Konzert'),
     arrowed ?? 'kein Text',
   );
   await t.keyboard.type(' -->');
@@ -285,10 +286,10 @@ export async function runToolbox(fixtures) {
     8000,
   );
   check(
-    'gespeichert steht der Lauf als ~~…~~, der Pfeil als Pfeil',
+    'gespeichert steht der Lauf als ~~…~~, die Pfeile als Pfeile',
     storedStrike.startsWith(PLAIN_NOTE) &&
       storedStrike.includes(`~~${STRIKE_WORD}~~`) &&
-      storedStrike.includes('Probe → Konzert'),
+      storedStrike.includes('Aufbau ← Probe → Konzert'),
     storedStrike,
   );
   const readStruck = noteReader.locator('del');
@@ -298,6 +299,31 @@ export async function runToolbox(fixtures) {
     `${await readStruck.count()}× durchgestrichen: „${await textOf(readStruck)}“`,
   );
   check('…und zeigt die zurückgeholten drei Zeichen als drei Zeichen', (await textOf(noteReader)).includes('Konzert --> '), await textOf(noteReader));
+
+  // The same pair in a plain field, which is `installTypedArrows` and not the editor. „Neue
+  // Aufgabe" because it is a controlled input whose *state* — not its DOM — becomes the title: a
+  // swap React never heard of would type an arrow on screen and store the three characters.
+  const newTask = t.locator('input[placeholder^="Neue Aufgabe"]');
+  const fieldValue = () => newTask.inputValue().catch(() => null);
+  await clickIfThere(newTask);
+  await t.keyboard.type('Pfeilprobe: Aufbau <-- Probe --> Konzert');
+  const fieldArrowed = await until(fieldValue, (v) => !!v && v.endsWith('Konzert'), 4000);
+  check('im einfachen Textfeld werden „<--“ und „-->“ ebenso zu Pfeilen', fieldArrowed === 'Pfeilprobe: Aufbau ← Probe → Konzert', String(fieldArrowed));
+  await t.keyboard.type(' -->');
+  await t.keyboard.press('Backspace');
+  const fieldUndone = await until(fieldValue, (v) => !!v && v.endsWith('-->'), 4000);
+  check('…mit derselben Rücktaste zurück', !!fieldUndone && fieldUndone.endsWith('Konzert -->'), String(fieldUndone));
+  await t.keyboard.press('Enter');
+  const arrowTask = await until(
+    () => api(BOX('/tasks?project_id=2')).then((rows) => rows.find((r) => String(r.title).startsWith('Pfeilprobe'))),
+    (r) => !!r,
+    8000,
+  );
+  check(
+    '…und gespeichert wird, was im Feld steht',
+    arrowTask?.title === 'Pfeilprobe: Aufbau ← Probe → Konzert -->',
+    arrowTask ? `„${arrowTask.title}“` : 'keine Aufgabe',
+  );
 
   // ======================================================================== AB · the colour palette
   //
