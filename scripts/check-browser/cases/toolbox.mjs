@@ -231,6 +231,74 @@ export async function runToolbox(fixtures) {
   check('das Zurücknehmen wird genauso gespeichert', !clearedMarks.includes('**') && (await noteReader.locator('strong').count()) === 0, clearedMarks);
   check('…und nimmt die Unterstreichung nicht mit', clearedMarks.includes(`<u>${MARK_WORD}</u>`), clearedMarks);
 
+  // „Durchgestrichen" and the typed arrow, on the plain note again: typed at the end of the run
+  // above they would inherit its `<u>`. The arrow is an input rule, which only a real keystroke
+  // reaches — `check:markdown`'s jsdom editor never types — and its way back (Backspace straight
+  // after) is TipTap's, so both are pinned here.
+  const STRIKE_WORD = 'Streichprobe';
+  /** The editor's text as its document holds it — `innerText` would also count the placeholder. */
+  const docText = (page) =>
+    page
+      .evaluate(() => /** @type {any} */ (document.querySelector('.rte-content'))?.editor?.state.doc.textContent ?? null)
+      .catch(() => null);
+  /** Whether an element is really drawn struck through, not merely wrapped in an `<s>`/`<del>`. */
+  const struckThrough = (locator) =>
+    locator
+      .first()
+      .evaluate((el) => getComputedStyle(el).textDecorationLine.includes('line-through'))
+      .catch(() => false);
+
+  await send('PATCH', BOX('/projects/2'), { description: PLAIN_NOTE });
+  await t.reload();
+  await ready(t);
+  await openNote(t);
+  await t.keyboard.press('End');
+  await t.keyboard.type(' Probe --> Konzert');
+  const arrowed = await until(() => docText(t), (s) => !!s && s.endsWith('Konzert'), 4000);
+  check(
+    'ein getipptes „-->“ wird zum Pfeil',
+    !!arrowed && arrowed.endsWith('Probe → Konzert') && !arrowed.includes('-->'),
+    arrowed ?? 'kein Text',
+  );
+  await t.keyboard.type(' -->');
+  await t.keyboard.press('Backspace');
+  const undone = await until(() => docText(t), (s) => !!s && s.endsWith('-->'), 4000);
+  check('…und die Rücktaste direkt danach gibt die drei Zeichen zurück', !!undone && undone.endsWith('Konzert -->'), undone ?? 'kein Text');
+
+  await t.keyboard.type(` ${STRIKE_WORD}`);
+  const struckRun = await selectTail(t, STRIKE_WORD.length);
+  check('ein neuer Lauf ist ausgewählt', struckRun?.text === STRIKE_WORD, struckRun ? `„${struckRun.text}“` : 'keine Auswahl');
+  check('„Durchgestrichen“ meldet sich vorher als nicht gesetzt', (await pressed('Durchgestrichen')) === 'false', String(await pressed('Durchgestrichen')));
+  await clickIfThere(toolbarBtn(t, 'Durchgestrichen'));
+  const strikeOn = await until(() => pressed('Durchgestrichen'), (v) => v === 'true', 4000);
+  const struck = t.locator('.rte-content s');
+  check(
+    '…und nach dem Klick als gesetzt, mit genau diesem Lauf durchgestrichen im Text',
+    strikeOn === 'true' && (await struck.count()) === 1 && (await textOf(struck)) === STRIKE_WORD && (await struckThrough(struck)),
+    `${strikeOn}, ${await struck.count()}× durchgestrichen: „${await textOf(struck)}“`,
+  );
+
+  await saveNote(t, noteReader);
+  const storedStrike = await until(
+    () => api(BOX('/projects/2')).then((p) => String(p.description ?? '')),
+    (d) => d.includes(STRIKE_WORD),
+    8000,
+  );
+  check(
+    'gespeichert steht der Lauf als ~~…~~, der Pfeil als Pfeil',
+    storedStrike.startsWith(PLAIN_NOTE) &&
+      storedStrike.includes(`~~${STRIKE_WORD}~~`) &&
+      storedStrike.includes('Probe → Konzert'),
+    storedStrike,
+  );
+  const readStruck = noteReader.locator('del');
+  check(
+    '…und die Lesefassung streicht genau ihn durch',
+    (await readStruck.count()) === 1 && (await textOf(readStruck)) === STRIKE_WORD && (await struckThrough(readStruck)),
+    `${await readStruck.count()}× durchgestrichen: „${await textOf(readStruck)}“`,
+  );
+  check('…und zeigt die zurückgeholten drei Zeichen als drei Zeichen', (await textOf(noteReader)).includes('Konzert --> '), await textOf(noteReader));
+
   // ======================================================================== AB · the colour palette
   //
   // Back to the plain note first: this case grows its own run, and starting on the previous one's
@@ -584,10 +652,10 @@ export async function runToolbox(fixtures) {
     .evaluateAll((els) => els.map((e) => e.getAttribute('title')))
     .catch(() => []);
   check(
-    'ein Doppelklick öffnet die schmale Leiste: B/I/U, Schriftfarbe, Liste, Link, Emoji',
+    'ein Doppelklick öffnet die schmale Leiste: B/I/U/S, Schriftfarbe, Liste, Link, Emoji',
     compactOpen &&
-      bar.length === 7 &&
-      ['Fett', 'Kursiv', 'Unterstrichen', 'Aufzählung', 'Link einfügen', 'Emoji'].every((x) => bar.includes(x)) &&
+      bar.length === 8 &&
+      ['Fett', 'Kursiv', 'Unterstrichen', 'Durchgestrichen', 'Aufzählung', 'Link einfügen', 'Emoji'].every((x) => bar.includes(x)) &&
       bar.some((x) => x.startsWith('Schriftfarbe')),
     bar.join(' | ') || 'keine Leiste',
   );
