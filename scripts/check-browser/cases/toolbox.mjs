@@ -650,7 +650,7 @@ export async function runToolbox(fixtures) {
   //
   // The same toolbox, trimmed. `compact` is one prop and nothing checks that it *stays* trimmed —
   // a task comment is a cell in a table, and „Tabelle einfügen" or „Bild einfügen" in there is how
-  // a Saalplan ends up inside a row. So the case is a pair: the seven buttons that must be there,
+  // a Saalplan ends up inside a row. So the case is a pair: the eight buttons that must be there,
   // and the document-sized ones that must not. The palette is deliberately *not* behind that gate
   // — a colour is inline formatting like B/I/U — so it is driven here all the way to the cell's
   // own stored value.

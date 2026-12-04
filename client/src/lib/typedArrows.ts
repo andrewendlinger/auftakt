@@ -50,7 +50,7 @@ function proseField(target: EventTarget | null): Field | null {
  */
 export function installTypedArrows(doc: Document = document): () => void {
   /** The swap just made, so that a Backspace straight after can take it back. */
-  let last: { field: Field; at: number; typed: string } | null = null;
+  let last: { field: Field; at: number; typed: string; arrow: string } | null = null;
 
   const write = (field: Field, from: number, to: number, text: string) => {
     field.setSelectionRange(from, to);
@@ -60,6 +60,9 @@ export function installTypedArrows(doc: Document = document): () => void {
   };
 
   const onInput = (e: Event) => {
+    // Any other edit ends the chance to undo — a paste or a cut from the context menu sends no
+    // keydown, and would otherwise leave `last` pointing at text that has since moved.
+    last = null;
     // One typed character: not a paste, not a dictated or autocompleted word, not an IME draft.
     if (!(e instanceof InputEvent) || e.inputType !== 'insertText' || e.isComposing || e.data?.length !== 1) return;
     const field = proseField(e.target);
@@ -71,17 +74,19 @@ export function installTypedArrows(doc: Document = document): () => void {
     // Synchronously re-enters `onInput` with the arrow as its data, which matches nothing — so
     // `last` is set only after it returns.
     write(field, from, at, hit.arrow);
-    last = { field, at: from + hit.arrow.length, typed: hit.typed };
+    last = { field, at: from + hit.arrow.length, typed: hit.typed, arrow: hit.arrow };
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
     const undo = last;
     last = null;
     if (!undo || e.key !== 'Backspace' || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
-    const { field, at, typed } = undo;
+    const { field, at, typed, arrow } = undo;
     if (e.target !== field || field.selectionStart !== at || field.selectionEnd !== at) return;
+    // …and the arrow is still what the caret stands behind.
+    if (field.value.slice(at - arrow.length, at) !== arrow) return;
     e.preventDefault();
-    write(field, at - 1, at, typed);
+    write(field, at - arrow.length, at, typed);
   };
 
   doc.addEventListener('input', onInput);
