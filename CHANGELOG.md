@@ -7,6 +7,13 @@ Diese Datei beginnt mit der ersten Version, die nach dem 16. August 2026 erschie
 Versionen und die technische Historie stehen auf der
 [Releases-Seite](https://github.com/andrewendlinger/auftakt/releases).
 
+## Unveröffentlicht
+
+- ✏️ **Text durchstreichen**
+  Der neue Knopf „S“ in der Textleiste streicht Markiertes durch.
+- ➡️ **Pfeile tippen**
+  Aus „-->“ wird beim Tippen „→“, aus „<--“ wird „←“.
+
 ## 0.12.2 — 30. November 2026
 
 - 🔒 **Sicherheitsupdates**
