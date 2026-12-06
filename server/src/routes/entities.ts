@@ -612,7 +612,7 @@ tasksRouter.post('/:id/move', (req, res) => {
   // An explicit sort_order is the undo putting the captured slot back; its absence means „place
   // it like a new task", which is what a forward move from the dialog sends.
   const placement = body.sort_order;
-  if (placement != null && !Number.isInteger(Number(placement))) {
+  if (placement != null && !Number.isSafeInteger(Number(placement))) {
     throw new HttpError(400, 'Ungültige Reihenfolge.');
   }
 

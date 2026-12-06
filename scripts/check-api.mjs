@@ -890,6 +890,18 @@ try {
     const explicit = await ok('POST', '/tasks', { title: 'D', project_id: project.id, sort_order: 99 });
     check('a client-sent sort_order is not overwritten', explicit.sort_order === 99, String(explicit.sort_order));
 
+    // node:sqlite refuses to read an INTEGER beyond 2^53, so one stored would turn every list
+    // holding the row into a 500. As text it is the same: SQLite stores "1e18" as an INTEGER.
+    const huge = await req('PATCH', `/tasks/${explicit.id}`, { sort_order: 2 ** 60 });
+    const hugeText = await req('PATCH', `/tasks/${explicit.id}`, { sort_order: '1e18' });
+    const row = await req('GET', `/tasks/${explicit.id}`);
+    const list = await req('GET', `/tasks?project_id=${project.id}`);
+    check(
+      'an integer beyond 2^53 is refused, as a number or as text, and the row stays readable',
+      huge.status === 400 && hugeText.status === 400 && row.body?.sort_order === 99 && list.status === 200,
+      `${huge.status} / ${hugeText.status} / row ${row.status} ${row.body?.sort_order} / list ${list.status}`,
+    );
+
     // The scope is the artist/project pair: another list's ordinals must not drag this one down.
     const elsewhere = await ok('POST', '/tasks', { title: 'woanders', artist_id: artist.id });
     check('a task in another scope starts at 0', elsewhere.sort_order === 0, String(elsewhere.sort_order));

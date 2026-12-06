@@ -32,7 +32,26 @@ function pick(src: Body, keys: string[]): Body {
   return out;
 }
 
-function coerce(v: unknown): SqlValue {
+/**
+ * Columns with SQLite's NUMERIC or INTEGER affinity, per table: the ones that store numeric-looking
+ * text as a number. SQLite's rule — a type containing INT is INTEGER; else CHAR, CLOB or TEXT is
+ * TEXT, BLOB or none is BLOB, REAL, FLOA or DOUB is REAL; anything else NUMERIC.
+ */
+const numericColumns = new Map<string, Set<string>>();
+
+function numericColumnsOf(table: string): Set<string> {
+  let cols = numericColumns.get(table);
+  if (!cols) {
+    const info = getDb().prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string; type: string }>;
+    cols = new Set(
+      info.filter((c) => /INT/i.test(c.type) || !/CHAR|CLOB|TEXT|BLOB|REAL|FLOA|DOUB|^$/i.test(c.type)).map((c) => c.name),
+    );
+    numericColumns.set(table, cols);
+  }
+  return cols;
+}
+
+function coerce(v: unknown, numericColumn: boolean): SqlValue {
   if (typeof v === 'boolean') return v ? 1 : 0;
   if (v === undefined) return null;
   // A nested object or array in a non-JSON column. better-sqlite3 refused it with a TypeError;
@@ -41,6 +60,13 @@ function coerce(v: unknown): SqlValue {
   // "x"}` would store an artist called „x". Refuse it the way the old driver did.
   if (typeof v === 'object' && v !== null && !ArrayBuffer.isView(v)) {
     throw new TypeError('SQLite can only bind numbers, strings, bigints, buffers, and null');
+  }
+  // An integer beyond 2^53 is stored as INTEGER (a numeric column turns text like "1e18" into
+  // one too), and node:sqlite refuses to *read* it back — better-sqlite3 lost precision instead.
+  // Stored once, every list holding the row would answer 500, with no way to repair it in the UI.
+  const n = typeof v === 'number' ? v : numericColumn && typeof v === 'string' && v.trim() ? Number(v) : NaN;
+  if (Number.isInteger(n) && !Number.isSafeInteger(n)) {
+    throw new HttpError(400, 'Die Zahl ist zu groß.');
   }
   return v as SqlValue;
 }
@@ -230,7 +256,8 @@ export function crudRouter(opts: CrudOptions): Router {
     const stamped = [...cols, 'created_at', 'updated_at'];
     const values = [...cols.map(() => '?'), "datetime('now', 'localtime')", "datetime('now', 'localtime')"];
     const sql = `INSERT INTO ${table} (${stamped.join(', ')}) VALUES (${values.join(', ')})`;
-    const info = db.prepare(sql).run(...cols.map((c) => coerce(body[c])));
+    const numeric = numericColumnsOf(table);
+    const info = db.prepare(sql).run(...cols.map((c) => coerce(body[c], numeric.has(c))));
     res.status(201).json(one(table, info.lastInsertRowid));
   });
 
@@ -252,8 +279,9 @@ export function crudRouter(opts: CrudOptions): Router {
     const cols = Object.keys(body);
     if (cols.length > 0) {
       const setClause = cols.map((c) => `${c} = ?`).join(', ');
+      const numeric = numericColumnsOf(table);
       db.prepare(`UPDATE ${table} SET ${setClause}, updated_at = datetime('now', 'localtime') WHERE id = ?`).run(
-        ...cols.map((c) => coerce(body[c])),
+        ...cols.map((c) => coerce(body[c], numeric.has(c))),
         req.params.id,
       );
     }
