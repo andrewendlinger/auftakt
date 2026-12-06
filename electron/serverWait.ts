@@ -1,50 +1,29 @@
 /**
- * The decidable half of „the bundled server is taking too long" (WP-72): the thresholds, the
- * one status page the cream window can show before a renderer exists, the two dialogs, and the
- * four log lines the wait leaves behind.
+ * The decidable half of a slow bundled-server start (WP-72): the thresholds, the status page the
+ * cream window shows before a renderer exists, the two dialogs and the four log lines. Imports
+ * nothing from `electron`, so `client/src/lib/serverWait.test.ts` reaches it from `check:unit`.
+ * main.ts owns the loop and the window; this file owns every number and sentence in it.
  *
- * Imports nothing from `electron`, deliberately — the same rule as `appLog.ts`, `backup.ts`,
- * `cascade.ts`, `activate.ts` and `exportName.ts`, and for the same reason: it is what lets
- * `client/src/lib/serverWait.test.ts` exercise this from `check:unit`, the only automated run
- * that reaches main-process code at all. Nothing here polls, draws, waits or exits; `main.ts`
- * owns the loop and the window, this file owns every number and every sentence in it.
- *
- * **Why it exists.** A customer's first launch after updating to 0.11.0 died in a dialog reading
- * „Auftakt konnte nicht gestartet werden. / Server-Start Zeitüberschreitung" and exited; the
- * launch 24 s later was fine. The cause was already written down in the app's own update dialog
- * — „Virenscanner prüfen die neue Programmdatei zuerst, das kostet auf manchen Rechnern eine
- * Minute oder mehr" (`updater.ts`) — while `waitForServer()` granted the server **ten seconds**
- * and then advised a reinstall. The app warned about a minute and allowed itself ten seconds,
- * and it answered a scan with the one counsel that cannot help a scan.
- *
- * Since PR #144 the cream window is already on screen for the whole of that wait, so the fix is
- * not more silence with a bigger number on it: the wait gets a voice at the moment it used to
- * give up, and a question — never a verdict — at the end of its patience.
+ * A virus scan of a freshly updated binary can take a minute or more, so the wait is announced
+ * and then asked about, never abandoned — see docs/DECISIONS.md „A slow server start is waited
+ * out and named, never abandoned at ten seconds".
  */
 
 /* ---- the numbers ---------------------------------------------------------------------- */
 
-/**
- * When the wait stops being invisible. Exactly the old timeout, which is the whole argument for
- * the value: ten seconds of a launch is already the longest silence this app can produce, it was
- * long enough to be worth ending before, and the only thing that changes is what happens at it.
- */
+/** When the wait gets its status page: ten seconds is already the longest silence the app has. */
 export const ANNOUNCE_AFTER_MS = 10_000;
 
 /**
- * How long one cycle waits before it asks. Comfortably past the „eine Minute oder mehr" the
- * update dialog promises — a start that is still the promised scan must never be interrupted by
- * a dialog — and short enough that somebody watching a screen is not left to guess for minutes
- * whether anything is still happening. „Weiter warten" starts a fresh cycle, so this is the
- * spacing between questions and never a total.
+ * How long one cycle waits before it asks: past the update dialog's „eine Minute oder mehr", so
+ * the promised scan is never interrupted. „Weiter warten" starts a fresh cycle, so this is the
+ * spacing between questions, not a total.
  */
 export const PATIENCE_MS = 90_000;
 
 /**
- * How many granted „Weiter warten" rounds must have failed before a dialog says the word
- * „Neuinstallation". Two, i.e. the third question, ~4½ minutes in: by then the scanner
- * explanation has been offered twice and outlived twice, which is the earliest point at which
- * „your installation is broken" is an honest thing to say rather than the reflex it used to be.
+ * Granted rounds before a dialog mentions „Neuinstallation": two, i.e. the third question,
+ * ~4½ minutes in — only then is „broken installation" an honest guess rather than a reflex.
  */
 export const REINSTALL_AFTER_ROUNDS = 2;
 
@@ -54,20 +33,16 @@ export const POLL_MAX_MS = 150;
 export const POLL_SLOW_MAX_MS = 500;
 
 /**
- * Per-poll ceiling on `/api/health`. Loopback either answers or is refused at once, so this is
- * not a latency budget: it is the guarantee that one wedged connection cannot swallow the whole
- * patience above and leave the window silent forever — the failure the elapsed check below can
- * never see, because it only runs between polls.
+ * Per-poll ceiling on `/api/health`. Not a latency budget (loopback answers or refuses at once):
+ * it stops one wedged connection from swallowing the whole patience, which the elapsed check
+ * cannot see because it only runs between polls.
  */
 export const HEALTH_TIMEOUT_MS = 5_000;
 
 /**
- * Doubling, capped — tight while an ordinary launch is still plausible (the listen call is a few
- * ticks behind the import that triggers it, so a flat interval charges the full interval to
- * almost every start), gentler once the user has been told this one is slow. Past the
- * announcement the machine is busy with something else by definition, several hundred more
- * refused connections buy nothing, and half a second of extra delay on a start that has already
- * taken a minute is not a cost anyone can perceive.
+ * Doubling, capped: tight while an ordinary launch is plausible (listen is a few ticks behind
+ * the import, so a flat interval would charge itself to almost every start), gentler once the
+ * slow start has been announced.
  */
 export function nextPollDelay(delay: number, announced: boolean): number {
   return Math.min(delay * 2, announced ? POLL_SLOW_MAX_MS : POLL_MAX_MS);
@@ -85,18 +60,13 @@ export type WaitStep =
   | 'ask';
 
 /**
- * `cycleMs` is the time since *this* cycle began — the launch for the first one, the last
- * „Weiter warten" for every one after it, which is what „restarts a full wait cycle" means. The
- * total elapsed time is a separate clock and belongs to the log, not to this decision.
+ * `cycleMs` is the time since this cycle began: the launch, or the last „Weiter warten". Total
+ * elapsed time belongs to the log, not to this decision.
  *
- * The two branches are ordered rather than combined, and that order is the invariant worth
- * having: **while nothing has been announced, the only thing that can happen is the
- * announcement.** A blocked event loop can hand this function a `cycleMs` of two minutes on its
- * very first call — the 3.4 MB server import compiles synchronously, and on the machines this
- * exists for it is being read through the scanner — and a customer must never be asked whether
- * to keep waiting for something nobody has told them about. The status page then goes up one
- * poll (≤150 ms) before the dialog, which is exactly the intended order at a barely perceptible
- * cost.
+ * Invariant: while nothing is announced, the only possible step is the announcement. A blocked
+ * event loop (the 3.4 MB server import compiles synchronously, through the scanner) can hand in
+ * two minutes on the first call, and nobody may be asked to keep waiting for something they were
+ * never told about. The status page then precedes the dialog by one poll.
  */
 export function waitStep(cycleMs: number, announced: boolean): WaitStep {
   if (!announced) return cycleMs >= ANNOUNCE_AFTER_MS ? 'announce' : 'poll';
@@ -106,9 +76,8 @@ export function waitStep(cycleMs: number, announced: boolean): WaitStep {
 /* ---- the status page ------------------------------------------------------------------ */
 
 /**
- * Phase A's own colour, and the window's `backgroundColor`. The status page has to be the cream
- * rectangle with a sentence on it — anything else would make the slow path flash at the one
- * moment it is being watched most closely („cream is the honest first frame", DECISIONS.md).
+ * Phase A's colour and the window's `backgroundColor`, so the slow path does not flash
+ * („cream is the honest first frame", DECISIONS.md).
  */
 export const STATUS_BACKGROUND = '#f6f6f4';
 /** The wordmark's ink, and a muted grey that still clears AA on the cream. */
@@ -117,16 +86,10 @@ export const STATUS_MUTED = '#55555a';
 
 export const STATUS_HEADLINE = 'Auftakt startet…';
 /**
- * Deliberately the update dialog's own sentence, near enough verbatim: the customer who reads
- * this has just been shown „Virenscanner prüfen die neue Programmdatei zuerst, das kostet auf
- * manchen Rechnern eine Minute oder mehr" by the restart dialog, and recognising it here is the
- * difference between an explanation and a new worry.
- *
- * „nicht mehrfach klicken" is not filler. A second double-click during the wait starts a second
- * process that takes the single-instance lock and exits without a word — the customer sees
- * nothing happen at all, which on a machine that already feels stuck reads as „kaputt". (It does
- * *not* open an extra window afterwards: the PR144-02 drain only answers a queued request when no
- * window is left, and the cream window is alive through the whole wait.)
+ * The restart dialog's own sentence, near verbatim, so the customer recognises it. „nicht
+ * mehrfach klicken" is there because a second launch hits the single-instance lock and exits
+ * without a word, which reads as „kaputt" (no extra window follows: the PR144-02 drain only
+ * answers when no window is left).
  */
 export const STATUS_LINES: readonly string[] = [
   'Das dauert diesmal länger als sonst: Nach einem Update prüfen Virenscanner die neue ' +
@@ -135,19 +98,10 @@ export const STATUS_LINES: readonly string[] = [
 ];
 
 /**
- * The whole page, as a string. No script, no image, no font file, no stylesheet: the one thing
- * this page can be certain of is that **nothing can be fetched** — the server it would fetch
- * from is precisely what is missing — and the one thing it must not do is cost the busy machine
- * a render it cannot afford. The font stack is the boot overlay's, so the two agree wherever
- * Inter is installed and fall back together where it is not.
- *
- * Nothing from the machine reaches this text — no error message, no path, no version. That is
- * the same rule the diagnostics bundle follows and it is load-bearing for the same reason: a
- * path carries an account name, and this one would be printed at 17 px across a customer's
- * screen.
- *
- * The `<title>` is not decoration either: a document without one leaves Chromium naming the
- * window after its URL, and this URL is the whole page.
+ * The whole page, self-contained: nothing can be fetched (the missing server is the point), and
+ * it must stay cheap to render. The font stack is the boot overlay's. Nothing from the machine
+ * goes in — no error, path or version; a path carries an account name. The `<title>` keeps
+ * Chromium from naming the window after this URL.
  */
 export function statusDocument(): string {
   const paragraphs = STATUS_LINES.map((line) => `<p>${line}</p>`).join('');
@@ -174,24 +128,15 @@ export function statusDocument(): string {
 }
 
 /**
- * Longest the loop holds still for the status page to finish loading before it goes back to
- * polling. Not a rendering budget — a few hundred bytes with nothing to fetch take a frame — but
- * the bound on the one thing that must not happen: `main.ts` waits for this navigation to settle
- * so it cannot still be in flight when the app's own load supersedes it, and Electron rejects a
- * superseded load's *successor* with ERR_ABORTED (electron#17526). Unbounded, a wedged renderer
- * would swallow the patience below and leave the launch with no dialog at all; three seconds is
- * far past any real load here and a rounding error against `PATIENCE_MS`.
+ * Longest the loop waits for the status page to load. main.ts waits so this navigation is not
+ * still in flight when the app's own load supersedes it — Electron would reject that successor
+ * with ERR_ABORTED (electron#17526). Bounded so a wedged renderer cannot swallow the patience.
  */
 export const STATUS_LOAD_CAP_MS = 3_000;
 
 export const STATUS_URL_PREFIX = 'data:text/html;charset=utf-8,';
 
-/**
- * The page as something `loadURL` takes. Percent-encoded rather than inlined raw, and that is
- * not tidiness: the document contains `#f6f6f4` twice, and a raw `#` in a URL starts the
- * fragment — the unencoded form would load a stylesheet cut off mid-colour. The umlauts need the
- * same treatment, which the `charset=utf-8` above then decodes.
- */
+/** Percent-encoded: the page contains `#f6f6f4`, and a raw `#` would start the URL fragment. */
 export function statusUrl(): string {
   return STATUS_URL_PREFIX + encodeURIComponent(statusDocument());
 }
@@ -212,19 +157,9 @@ export interface WaitDialog {
 }
 
 /**
- * What the app asks when a cycle's patience is up, given how many rounds the user has already
- * granted.
- *
- * **No reinstall advice while a scan is still the likely answer.** The dialog this replaces said
- * „Bitte die App erneut öffnen. Bleibt der Fehler bestehen, hilft eine Neuinstallation." after
- * ten seconds — for a virus scanner reading a freshly written binary that is not merely useless
- * advice, it is advice that makes the situation worse: a reinstall writes another new binary for
- * the same scanner to check. So the first two questions offer only what actually helps, waiting,
- * and say that nothing is lost by quitting either.
- *
- * `cancelId` is „Weiter warten", not „Beenden", and it is the same index as `defaultId` on
- * purpose: Esc and Return both continue, so no keystroke can end a launch by accident. Quitting
- * takes the button that says so.
+ * The question when a cycle's patience is up. No reinstall advice before
+ * `REINSTALL_AFTER_ROUNDS`: a reinstall hands the scanner yet another new binary. `cancelId` ===
+ * `defaultId` === „Weiter warten", so neither Esc nor Return can end a launch by accident.
  */
 export function waitDialog(rounds: number): WaitDialog {
   const persistent = rounds >= REINSTALL_AFTER_ROUNDS;
@@ -272,17 +207,9 @@ const WAIT_EVENTS: Readonly<Record<WaitEvent, string>> = {
 };
 
 /**
- * One runtime line for `logMain`. `ms` is the **total** elapsed time of the wait, not the
- * cycle's: a triager reading a bundle wants „the server needed 74 s" and „they gave up after
- * 4½ minutes", and no reader should have to reconstruct that from the constants above.
- *
- * A launch that is not slow writes **nothing** — the log's whole value is that it is short
- * enough to read, and a line per start would be the routine notice WP-69 deliberately kept
- * `console.log` out of. Every line here therefore describes something the customer saw.
- *
- * `rounds` rides along only once there is one, so the ordinary slow start stays at `level`,
- * `event` and `ms`.
- * The event tokens share the `server-slow` prefix so one grep finds the whole story.
+ * One runtime line for `logMain`. `ms` is the total elapsed wait, not the cycle's, so a triager
+ * reads „needed 74 s" directly. A fast start writes nothing: every line describes something the
+ * customer saw. `rounds` only once there is one; the shared `server-slow` prefix is for grep.
  */
 export function waitLogEntry(
   what: WaitEvent,

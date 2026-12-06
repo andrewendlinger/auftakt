@@ -3,21 +3,13 @@ import { join } from 'node:path';
 import type { Rect, Size } from './cascade';
 
 /**
- * Where the window was when it was last closed (WP-55).
+ * Where the first window of a launch was when it closed (WP-55). Only that window writes it and
+ * only the next launch's first window reads it; secondary windows cascade (`cascade.ts`).
+ * Imports nothing from `electron`, so `client/src/lib/windowBounds.test.ts` reaches
+ * `usableBounds` from `check:unit`.
  *
- * Lowering the minimum size lets the customer put two windows side by side; without this the
- * next launch throws the arrangement away, which is half the feature. Every window writes on
- * `close`, so the last one closed wins, and only the *first* window of a launch reads it back —
- * secondary windows keep cascading off the focused one (`cascade.ts`).
- *
- * Imports nothing from `electron`, deliberately — the same rule as backup.ts, appLog.ts and
- * cascade.ts, and for the same reason: it is what lets `client/src/lib/windowBounds.test.ts`
- * drive `usableBounds` from `check:unit`, which is the only automated run that reaches
- * main-process code at all. The userData path and the work areas are passed in.
- *
- * **This is per-machine state, so it lives beside `app-log.jsonl` in userData and deliberately
- * not in `seasons.json`.** The registry is exported, imported and backed up; a monitor layout
- * has no business travelling to another machine inside somebody's data.
+ * Per-machine state, so it lives in userData and deliberately not in `seasons.json`: the registry
+ * is exported and backed up, and a monitor layout must not travel with the data.
  */
 
 export const WINDOW_BOUNDS_NAME = 'window-bounds.json';
@@ -36,7 +28,6 @@ function isRect(v: unknown): v is Rect {
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 
-/** How much of the saved rectangle has to land on a work area for it to count as that screen's. */
 function overlap(r: Rect, wa: Rect): number {
   const w = Math.min(r.x + r.width, wa.x + wa.width) - Math.max(r.x, wa.x);
   const h = Math.min(r.y + r.height, wa.y + wa.height) - Math.max(r.y, wa.y);
@@ -44,21 +35,12 @@ function overlap(r: Rect, wa: Rect): number {
 }
 
 /**
- * Pure: the bounds to actually open at, or `null` when the saved rectangle cannot be salvaged
- * and the caller should fall back to `fittedSize` and Electron's own centring.
+ * The bounds to open at, or `null` to fall back to `fittedSize` and Electron's centring.
  *
- * **The failure this exists for is a window that opens where no screen is.** Bounds saved on an
- * external monitor outlive the monitor: at the desk the rectangle is real, on the train it is
- * 2000 px to the right of everything, and an app that restores it faithfully appears not to
- * start at all. So the work area with the largest overlap wins, and *no* overlap is a refusal
- * rather than a guess.
- *
- * Everything short of that is clamped rather than refused — dragging a window half off the
- * bottom edge is a thing people do on purpose, and answering it by throwing the position away
- * would be more surprising than pulling it back on. The size is clamped up to `minimum` too:
- * Electron enforces minWidth/minHeight itself, so a stale file written by a version with a
- * larger window would otherwise describe a window that is not going to exist — the same reason
- * `fittedSize` never returns less than the minimum.
+ * Bounds saved on an unplugged external monitor would open the window where no screen is, and
+ * the app would seem not to start. So the work area with the largest overlap wins and no overlap
+ * refuses. Anything less is clamped, not refused (half off an edge is often deliberate), and the
+ * size is clamped up to `minimum`, which Electron enforces anyway.
  */
 export function usableBounds(
   saved: SavedWindow | null,
@@ -78,8 +60,8 @@ export function usableBounds(
   }
   if (bestOverlap === 0) return null;
 
-  // A work area smaller than the minimum keeps the minimum and overflows, which is what
-  // fittedSize does on the same panel — the two must not disagree about how big the window is.
+  // A work area below the minimum keeps the minimum and overflows, as fittedSize does — the two
+  // must agree on the window's size.
   const width = clamp(Math.round(saved.width), minimum.width, Math.max(minimum.width, best.width));
   const height = clamp(Math.round(saved.height), minimum.height, Math.max(minimum.height, best.height));
   return {
@@ -106,10 +88,8 @@ export function readWindowBounds(dir: string): SavedWindow | null {
 }
 
 /**
- * Write via a temp file and a rename, the same shape as `saveRegistry()` in server/src/db.ts:
- * this runs on `close`, i.e. while the app is on its way out, and a half-written file is the
- * one thing worse than no file — `readWindowBounds` would have to survive it on every launch
- * thereafter.
+ * Temp file + rename, like `saveRegistry()` in server/src/db.ts: this runs on `close`, while the
+ * app is on its way out, and a torn file is worse than none.
  */
 export function writeWindowBounds(dir: string, saved: SavedWindow): void {
   const target = join(dir, WINDOW_BOUNDS_NAME);

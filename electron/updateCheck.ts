@@ -1,7 +1,6 @@
 /**
- * The Electron-free half of the update check: GitHub Releases API + version compare.
- * Kept import-free of `electron` so it can be smoke-tested standalone with tsx
- * (`npx tsx -e "…" `), which the packaged main process can't be.
+ * The Electron-free half of the update check: GitHub Releases API + version compare,
+ * importable standalone (e.g. with tsx), which the packaged main process is not.
  */
 
 export const RELEASES_URL = 'https://github.com/andrewendlinger/auftakt/releases';
@@ -26,7 +25,7 @@ export function isNewer(latest: string, current: string): boolean {
   return false;
 }
 
-/** GitHub API check — throws on any non-OK response (offline, 404 while private, rate limit). */
+/** GitHub API check — throws on any non-OK response (offline, 404, rate limit). */
 export async function fetchLatestRelease(current: string): Promise<Omit<UpdateStatus, 'canInstall'>> {
   const r = await fetch(LATEST_API, { headers: { accept: 'application/vnd.github+json' } });
   if (!r.ok) throw new Error(`GitHub API: ${r.status}`);

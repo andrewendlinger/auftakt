@@ -10,74 +10,53 @@ import { join } from 'node:path';
 import { inspect } from 'node:util';
 
 /**
- * The app's landing place for evidence: one JSONL file in userData holding both the boot
- * reports (one line per settle, WP-61) and the runtime errors (WP-69) — a crash, a 500, a
- * failed update, a React render error. Until WP-69 the second kind had nowhere to land at
- * all: the Express server runs in-process in Electron main and a Finder-launched app has no
- * stdio, so every `console.error` in the packaged product went into a console that does not
- * exist. A customer filing „Fehler" sent frame timings and no trace of what broke.
+ * `app-log.jsonl` in userData: boot reports (one line per settle, WP-61) and runtime errors
+ * (WP-69) in one file — the packaged app has no stdio, so this is its only evidence.
  *
- * **One file, two kinds of line, and `src` is the discriminator.** A boot report keeps the
- * exact top-level shape it has had since WP-61 — `{v, …report, at, app}`, never an `src`
- * key — because `scripts/check-boot.mjs` and the WP-61b/c cross-version analysis read those
- * lines field by field. A runtime line is `{v:1, …entry, at, app, src}` and *always* carries
- * `src`, so everything on the read side separates the two with `'src' in line` and nothing
- * has to guess. Adding a `src` field to a boot report would silently reclassify every line
- * ever written; that is why the boot builder does not take one.
+ * `src` is the discriminator. A boot line keeps its WP-61 shape `{v, …report, at, app}` and never
+ * carries `src` (`scripts/check-boot.mjs` and the cross-version analysis read it field by field);
+ * a runtime line is `{v:1, …entry, at, app, src}`. Readers split on `'src' in line`, so the boot
+ * builder must never take an `src`. See docs/DECISIONS.md „One log file, and a crash writes its
+ * own bundle".
  *
- * Imports nothing from `electron`, deliberately — the same rule as backup.ts, and for the
- * same reason: it is what lets `client/src/lib/appLog.test.ts` exercise the line builders,
- * the rotation and the summary from `check:unit`, which is the only automated run that
- * reaches main-process code at all. The userData path and the app version are passed in.
- *
- * It also never *reads* anything it was not handed — no environment, no user name, no path
- * lookups. The bundle this file feeds promises the customer it carries no personal data
- * (`diagnostics.ts`), and a logger that goes looking for context is how such a promise stops
- * being true.
+ * Imports nothing from `electron`, so `client/src/lib/appLog.test.ts` reaches it from
+ * `check:unit`, and reads nothing it was not handed — no environment, user name or path lookups —
+ * which keeps the bundle's no-personal-data promise checkable.
  */
 
 export const APP_LOG_NAME = 'app-log.jsonl';
-/** The pre-WP-69 name. Only `migrateBootLog` still uses it; kept so the rename has a source. */
+/** The pre-WP-69 name; only `migrateBootLog` uses it. */
 export const BOOT_LOG_NAME = 'boot-log.jsonl';
 
 /**
- * Rotation trigger, and the pair of bounds the rewrite trims down to.
- *
- * Two bounds rather than one because the file now holds two very different lines. A boot
- * report is a few hundred bytes; a runtime line carries a stack and may be the full 4 KB.
- * A lines-only bound of 500 would therefore permit ~2 MB — far past the trigger — so every
- * single append past the trigger would rewrite the whole file and immediately be past it
- * again. Keeping *both* bounds and holding `APP_LOG_KEEP_BYTES * 2 <= APP_LOG_MAX_BYTES`
- * guarantees the headroom that makes a rotation rare whatever the lines look like.
+ * Rotation trigger and the two bounds the rewrite trims to. Both bounds, because a runtime line
+ * can be 4 KB: 500 of them alone exceed the trigger, and every append would rotate again.
+ * Keep `APP_LOG_KEEP_BYTES * 2 <= APP_LOG_MAX_BYTES`.
  */
 export const APP_LOG_MAX_BYTES = 512 * 1024;
 export const APP_LOG_KEEP_LINES = 500;
 export const APP_LOG_KEEP_BYTES = 256 * 1024;
 
 /**
- * The renderer is the untrusted side. A boot report is a dozen numbers and short strings —
- * anything past this is not a report, and must not become a disk-filling channel.
+ * The renderer is untrusted: past this a boot report is not a report, and must not fill the
+ * disk. `scripts/check-boot.mjs` reads this literal out of this file.
  */
 export const BOOT_REPORT_MAX_CHARS = 4096;
 /** Same ceiling for a runtime line, whole and serialised: a stack plus a message, no more. */
 export const APP_LOG_EVENT_MAX_CHARS = 4096;
 
-/**
- * Per-field ceilings, applied before the whole-line one so an overlong stack costs its own
- * tail rather than the entire event. Flattening is not the point — JSON.stringify escapes
- * newlines, so a line stays a line either way — the disk and the mail budget are.
- */
+/** Per-field caps, applied first so an overlong stack loses its own tail, not the whole event. */
 export const APP_LOG_FIELD_CAPS: Readonly<Record<string, number>> = {
   event: 64,
   msg: 500,
   stack: 3000,
 };
 
-/** Where a runtime line came from. Its presence is what makes a line *not* a boot report. */
-// No 'server' member, deliberately: the server runs in-process and its console output reaches
-// the log through main's tee, so a server line IS a main line ({src:'main', event:'console'}).
-// The member existed briefly and described a writer that never existed — a triager filtering
-// on it would have matched nothing. It returns the day the server leaves the process.
+/**
+ * Where a runtime line came from; its presence is what makes a line *not* a boot report. No
+ * 'server': the in-process server's console output arrives through main's tee as 'main'. Add one
+ * only if the server ever leaves the process.
+ */
 export type AppLogSource = 'main' | 'renderer';
 
 /** The wrapper fields of a runtime line. Stamped by main, never by whoever sent the entry. */
@@ -91,11 +70,8 @@ export interface AppLogMeta {
 
 /**
  * Pure: wrap an untrusted renderer payload into one JSONL boot line, or null if it is not a
- * plausible report (not a plain object, unserialisable, or oversized). The wrapper's own
- * fields land last so a payload that carries `at`/`app` keys cannot spoof them.
- * JSON.stringify escapes newlines, so the result is one line by construction.
- *
- * No `src` — that absence is the boot line's identity, see the header.
+ * plausible report (not a plain object, unserialisable, or oversized). The wrapper's fields land
+ * last so a payload cannot spoof `at`/`app`. No `src` — see the header.
  */
 export function bootLogLine(report: unknown, meta: { at: string; app: string }): string | null {
   if (typeof report !== 'object' || report === null || Array.isArray(report)) return null;
@@ -110,36 +86,27 @@ export function bootLogLine(report: unknown, meta: { at: string; app: string }):
 }
 
 /**
- * Pure: wrap one runtime event into a JSONL line, or null if it cannot become one.
- *
- * Same trust rule as `bootLogLine` and one addition: the fields this codebase names —
- * `event`, `msg`, `stack` — are cut to their caps first, because a runtime entry is
- * assembled from a stack trace or a `console.error`'s arguments, and those have no length
- * anybody controls. Everything else the caller passes rides along untouched under the
- * whole-line cap. The meta spread lands last, so an entry carrying `at`, `app` or `src`
- * loses all three: a renderer must not be able to claim it is main.
+ * Pure: wrap one runtime event into a JSONL line, or null. Like `bootLogLine`, plus `event`,
+ * `msg` and `stack` are cut to their caps first — they come from stacks and console arguments of
+ * no controlled length. The meta lands last, so an entry cannot claim `at`, `app` or `src`.
  */
 export function appLogLine(entry: unknown, meta: AppLogMeta): string | null {
   if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) return null;
   let body: string;
   try {
-    // Inside the try because reading the properties can itself throw: a hostile or merely
-    // exotic object may carry a getter, and `Object.entries` invokes them.
+    // Inside the try: `Object.entries` runs getters, and a hostile one throws.
     const capped: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(entry)) {
       const cap = APP_LOG_FIELD_CAPS[key];
       capped[key] = cap !== undefined && typeof value === 'string' ? value.slice(0, cap) : value;
     }
-    // `v` after the spread, like `at`/`app`/`src`: the envelope version is the wrapper's to
-    // stamp, and an entry claiming another one must lose.
+    // `v` after the spread too: the envelope version is the wrapper's to stamp.
     const line = (e: Record<string, unknown>) =>
       JSON.stringify({ ...e, v: 1, at: meta.at, app: meta.app, src: meta.src });
     body = line(capped);
     if (body.length > APP_LOG_EVENT_MAX_CHARS && typeof capped.stack === 'string') {
-      // The field caps count raw characters but this cap counts serialized ones, and a Windows
-      // stack full of backslashes inflates up to 2× under JSON escaping. Losing the whole entry
-      // to the marker line on exactly the deepest crashes is the wrong trade: shorten the
-      // stack, then drop it, before giving up.
+      // The field cap counts raw characters, this one serialized ones, and JSON doubles a Windows
+      // stack's backslashes. Shorten the stack, then drop it, rather than lose the deepest crashes.
       body = line({ ...capped, stack: capped.stack.slice(0, (APP_LOG_FIELD_CAPS.stack ?? 0) / 2) });
       if (body.length > APP_LOG_EVENT_MAX_CHARS) {
         const { stack: _dropped, ...rest } = capped;
@@ -154,12 +121,8 @@ export function appLogLine(entry: unknown, meta: AppLogMeta): string | null {
 }
 
 /**
- * Pure: the content to rewrite once the file is past `APP_LOG_MAX_BYTES` — the newest lines
- * that fit *both* bounds, whole lines only.
- *
- * A half line is worse than no line: it survives rotation as unparseable text that every
- * reader here then has to step over. One line longer than the byte budget on its own is kept
- * anyway — the alternative is an empty log, and `appLogLine` caps a line at 4 KB regardless.
+ * Pure: the content to rewrite once past `APP_LOG_MAX_BYTES` — the newest whole lines fitting
+ * both bounds. A single line over the byte budget is kept anyway rather than empty the log.
  */
 export function trimAppLog(
   content: string,
@@ -173,11 +136,7 @@ export function trimAppLog(
 export const BUNDLE_TAIL_LINES = 200;
 export const BUNDLE_TAIL_BYTES = 64 * 1024;
 
-/**
- * Pure: the tail the diagnostics bundle carries. Same whole-line rule as `trimAppLog`, much
- * smaller budget — this one ends up in a text file a customer reads and mails, not in a ring
- * buffer, so it is sized for a person rather than for the next rotation.
- */
+/** Pure: the bundle's runtime tail — `trimAppLog`'s rule, with a budget sized for a person. */
 export function tailAppLog(
   content: string,
   maxLines = BUNDLE_TAIL_LINES,
@@ -187,9 +146,8 @@ export function tailAppLog(
 }
 
 /**
- * The newest lines fitting both bounds, oldest first, with the trailing newline the file is
- * written with. Bytes and not characters: the trigger reads `statSync().size`, and a German
- * message is two bytes per umlaut there and one character here.
+ * The newest lines fitting both bounds, oldest first, with a trailing newline. Bytes, not
+ * characters, because the trigger reads `statSync().size`.
  */
 function lastLines(content: string, maxLines: number, maxBytes: number): string {
   const lines = content.split('\n').filter((l) => l.length > 0);
@@ -212,14 +170,11 @@ export function countEntries(content: string): number {
 }
 
 /**
- * Append one line and rotate past the cap. Synchronous on purpose: the line is a few hundred
- * bytes, and the two callers below both write at moments where an async handle is a liability
- * — the boot report lands just before the startup backup's VACUUM INTO, and the runtime writer
- * has to survive an `uncaughtException` handler that exits the process on the next statement.
- *
- * The append/stat/rewrite sequence is not a TOCTOU: the only writer is the single Electron
- * main process and nothing yields between the three calls (docs/DECISIONS.md, the dismissed
- * `js/file-system-race` alerts).
+ * Append one line and rotate past the cap. Synchronous on purpose: the boot report lands just
+ * before the startup backup's VACUUM INTO, and the runtime writer must survive an
+ * `uncaughtException` handler that exits on its next statement. Not a TOCTOU: one writer, which
+ * never yields between the three calls (docs/DECISIONS.md, the dismissed `js/file-system-race`
+ * alerts).
  */
 function appendAndRotate(dir: string, line: string): void {
   const file = join(dir, APP_LOG_NAME);
@@ -230,9 +185,8 @@ function appendAndRotate(dir: string, line: string): void {
 }
 
 /**
- * Append one settle to the log. Swallows everything — a diagnostic that can break the boot it
- * diagnoses is worse than no diagnostic. An invalid payload still writes a marker line: a
- * renderer sending garbage is itself a finding.
+ * Append one settle. Swallows everything: a diagnostic must not break the boot it diagnoses. An
+ * invalid payload still writes a marker line — a renderer sending garbage is itself a finding.
  */
 export function writeBootReport(dir: string, report: unknown, appVersion: string): void {
   try {
@@ -247,11 +201,8 @@ export function writeBootReport(dir: string, report: unknown, appVersion: string
 }
 
 /**
- * Append one runtime event. Same swallow-everything rule and the same marker principle as
- * `writeBootReport`: something that tried to log and could not be logged is worth a line.
- *
- * The timestamp is taken here rather than passed in, for the reason `at` is spread last —
- * the clock belongs to main, not to whoever produced the entry.
+ * Append one runtime event, with `writeBootReport`'s swallow and marker rules. `at` is stamped
+ * here: the clock belongs to main, not to whoever produced the entry.
  */
 export function writeAppLog(
   dir: string,
@@ -272,14 +223,10 @@ export function writeAppLog(
 export const CONSOLE_ARGS_MAX_CHARS = 2000;
 
 /**
- * Format `console.error`/`console.warn` arguments into one message string for the tee (WP-69b).
- *
- * **This must never throw.** It runs inside a wrapped `console.error`, so an exception here
- * would replace the error being reported with an error about reporting it — and, on the
- * `uncaughtException` path, would take out the handler that writes the crash line. Hence the
- * belt and braces: `inspect` with `getters: false` (a throwing getter prints as `[Getter]`
- * rather than running), per-argument try/catch for a hostile `[util.inspect.custom]`, and an
- * outer one for anything left.
+ * Format `console.error`/`console.warn` arguments into one message for the tee (WP-69b).
+ * Must never throw: it runs inside the wrapped `console.error`, and on the `uncaughtException`
+ * path a throw would take out the crash line. Hence `getters: false`, a try per argument (a
+ * hostile `[util.inspect.custom]`) and one around everything.
  */
 export function formatConsoleArgs(args: unknown[]): string {
   try {
@@ -301,12 +248,9 @@ export function formatConsoleArgs(args: unknown[]): string {
 }
 
 /**
- * Like `formatConsoleArgs`, but with the first stack-carrying Error lifted into its own field.
- *
- * Inlined into `msg` a stack lives inside the 500-character cap, which keeps three or four
- * frames of it; in the line's `stack` slot it has 3000. The server's error middleware —
- * `console.error('API-Fehler', method, path, err)` — is the line this exists for: the one
- * unhandled-500 record a customer bundle carries. Same never-throw contract as above.
+ * `formatConsoleArgs` with the first Error's stack lifted into its own field, which gets 3000
+ * characters instead of sharing `msg`'s 500 — for the server's `console.error('API-Fehler',
+ * method, path, err)`. Never throws either.
  */
 export function splitConsoleArgs(args: unknown[]): { msg: string; stack?: string } {
   try {
@@ -345,14 +289,9 @@ function formatArg(arg: unknown): string {
 }
 
 /**
- * One-time rename of the pre-WP-69 `boot-log.jsonl` onto the unified name, so an installation
- * that updates into this version keeps the boot history it already collected — that history is
- * what the cross-version comparison of boot timings is made of.
- *
- * A rename and not a merge: the old file holds boot lines only, which is exactly what the new
- * one starts as. Idempotent by the `existsSync` pair — once the unified file exists (because
- * this ran, or because a fresh install wrote one first) the legacy file is left alone rather
- * than overwriting anything. Swallows everything, like every other IO here.
+ * One-time rename of the pre-WP-69 `boot-log.jsonl` onto `app-log.jsonl`, so the boot history
+ * survives the update. A rename, not a merge: the old file holds boot lines only. Idempotent — an
+ * existing unified file is never overwritten.
  */
 export function migrateBootLog(dir: string): void {
   try {
@@ -366,17 +305,9 @@ export function migrateBootLog(dir: string): void {
 
 /* ---- reading it back out (WP-54) ---------------------------------------------------
  *
- * The log only pays off if somebody can read it. Its boot lines are the one artefact that
- * separate the three paths which produce the same „the animation flashed and was gone"
- * report — `deadline`, an `abort:*` from the frame watchdog, and `reduced-motion` — and
- * until WP-54 there was no way to them from inside the app at all. The summary below is
- * what a support mail carries; the raw file stays one button away, so this is triage, not
- * analysis. `warm` and `quick` are deliberately left out for that reason.
- *
- * Since WP-69 everything here filters to boot lines first. A runtime line has none of the
- * fields a summary line is made of, so an unfiltered summary would read „12 Einträge" over
- * two boots and ten `? · ?` rows — the count is part of the triage, so it has to count the
- * thing it names.
+ * The summary is triage for a support mail, not analysis (`warm`/`quick` left out): the boot
+ * lines tell apart `deadline`, `abort:*` and `reduced-motion`, which all look like „the
+ * animation flashed". Everything here filters to boot lines first, so counts count boots.
  */
 
 /** How many recent settles the summary folds in. Five fit a mail body; the file keeps 500. */
@@ -384,13 +315,9 @@ export const BOOT_SUMMARY_LINES = 5;
 /** Hard ceiling on the summary whatever the log holds — it travels inside a `mailto:` URL. */
 export const BOOT_SUMMARY_MAX_CHARS = 1200;
 /**
- * Longest any string lifted out of the log may appear in the summary.
- *
- * `bootLogLine` caps the payload as a whole and never inspects the fields inside it, so
- * `why` is an untrusted renderer string that ends up in a mail body and a URL. A 3000-char
- * `why` would bloat the mailto past what Windows hands to a mail client, and one carrying a
- * real newline — `JSON.parse('"a\\nb"')` yields a literal newline — would forge extra
- * report lines in the support mail. `tidy()` collapses and slices; this is that cap.
+ * Longest string lifted from the log into the summary. `bootLogLine` never inspects fields, so
+ * `why` is untrusted: long enough to bloat the mailto past what Windows passes on, or carrying a
+ * real newline that forges report lines. `tidy()` collapses and cuts to this.
  */
 const SUMMARY_FIELD_MAX = 40;
 
@@ -424,11 +351,8 @@ function tidy(v: unknown): string | null {
 }
 
 /**
- * Is this parsed line a boot report? The discriminator, in one place.
- *
- * `in` and not `=== undefined`: a line that explicitly carries `"src":null` came from the
- * runtime writer too, and the point is to keep runtime lines out of the boot summary rather
- * than to judge how well-formed they are.
+ * The discriminator, in one place. `in`, not `=== undefined`: a `"src":null` line came from the
+ * runtime writer too.
  */
 export function isBootLine(line: Record<string, unknown>): boolean {
   return !('src' in line);
@@ -443,23 +367,13 @@ export interface AppLogSplit {
 }
 
 /**
- * Pure: sort a log's lines into boot reports and runtime lines, without changing any of them
- * (WP-69f). The diagnostics bundle prints each kind under its own heading, and the two are
- * budgeted differently — every boot line travels, the runtime side travels as a tail.
- *
- * Raw lines rather than parsed records: the bundle shows the file's own text, and the
- * cross-version boot analysis reads those lines field by field. Parsing here only decides
- * which side a line falls on.
- *
- * A line that is not JSON, or JSON that is not a plain object, counts as a runtime line —
- * nothing is dropped. `trimAppLog` does not validate JSON, so a rotated file really can carry
- * a torn one, and on a report about a crash an unreadable log line is itself the finding.
+ * Pure: sort a log's raw lines into boot and runtime, unchanged — the bundle prints the file's
+ * own text (WP-69f). A line that is not a JSON object counts as runtime, so nothing is dropped: a
+ * rotated file can carry a torn line, and in a crash report that is itself a finding.
  */
 export function splitAppLog(content: string): AppLogSplit {
   const boot: string[] = [];
   const runtime: string[] = [];
-  // `for…of` for the reason `summarizeBootLog` gives: `lines[i]` is `string | undefined`
-  // under the client tsconfig this file is also checked through.
   for (const line of content.split('\n')) {
     if (line.length === 0) continue;
     let parsed: unknown;
@@ -477,17 +391,16 @@ export function splitAppLog(content: string): AppLogSplit {
 
 /** One record → one line. Clauses appear only when the numbers behind them do. */
 function summaryLine(r: Record<string, unknown>): string {
-  // Pure string surgery rather than `new Date(...)`: a formatter that reads the machine's
-  // timezone cannot be asserted on, and the header says UTC so the shortcut stays honest.
+  // String surgery, not `new Date(...)`: a timezone-reading formatter cannot be asserted on,
+  // and the header says UTC.
   const at = tidy(r.at);
   const parts: string[] = [at ? at.slice(0, 16).replace('T', ' ') : '?'];
 
   const app = tidy(r.app);
   if (app) parts.push(`v${app}`);
 
-  // The load-bearing pair for WP-61, and the one clause that is never dropped. `why` stays
-  // the raw token (`abort:hitch`, `gesture-max`, …) — translating it would cost a mapping
-  // to maintain and make the value ungreppable against client/index.html.
+  // WP-61's load-bearing pair, never dropped. `why` stays the raw token (`abort:hitch`, …) so
+  // it greps against client/index.html.
   const why = tidy(r.why);
   parts.push(`${tidy(r.outcome) ?? '?'}${why ? `/${why}` : ''}`);
 
@@ -517,7 +430,7 @@ function summaryLine(r: Record<string, unknown>): string {
     parts.push(frames);
   }
 
-  // Only when the reveal fade itself misbehaved: 'ok' is the normal case and says nothing.
+  // Only when the reveal fade misbehaved; 'ok' says nothing.
   const verdict = obj(r.tail) && tidy(obj(r.tail)?.verdict);
   if (verdict && verdict !== 'ok') parts.push(`Nachlauf ${verdict}`);
 
@@ -525,20 +438,12 @@ function summaryLine(r: Record<string, unknown>): string {
 }
 
 /**
- * Pure: fold a log's last `keep` **boot** records into a short German block.
- *
- * Oldest first, newest last — it matches the file and `tail -n5`, and it is the order the
- * mail composer's truncation ladder relies on: it drops from the top, so the boot that
- * prompted the report survives longest.
- *
- * Tolerant by construction. A torn final line, a line that is not JSON, and a line holding
- * an array all fall out at the parse step; `trimAppLog` does not validate JSON, so a
- * rotated file really can carry one. Runtime lines fall out one step later, at `isBootLine`.
+ * Pure: fold the last `keep` boot records into a short German block, oldest first — the mail
+ * composer's truncation ladder drops from the top, so the boot that prompted the report survives
+ * longest. Torn, non-JSON and array lines fall out at the parse, runtime lines at `isBootLine`.
  */
 export function summarizeBootLog(content: string, keep = BOOT_SUMMARY_LINES): string {
   const records: Record<string, unknown>[] = [];
-  // `for…of` rather than an index: under `noUncheckedIndexedAccess` (which the client
-  // tsconfig sets and this file is type-checked through) `lines[i]` is `string | undefined`.
   for (const line of content.split('\n')) {
     if (line.length === 0) continue;
     let parsed: unknown;
@@ -555,13 +460,11 @@ export function summarizeBootLog(content: string, keep = BOOT_SUMMARY_LINES): st
     return 'Startdiagnose — keine Einträge (die App hat noch keinen Start protokolliert).';
   }
 
-  // `slice(-0)` is `slice(0)` — the whole array, not none. Guarded here rather than at the
-  // call sites, so a caller asking for nothing gets nothing.
+  // `slice(-0)` is the whole array; a caller asking for nothing gets nothing.
   const tail = keep > 0 ? records.slice(-keep) : [];
   const entries = records.length === 1 ? '1 Eintrag' : `${records.length} Einträge`;
-  // Newest first, so the ceiling below spends the oldest line rather than the boot that
-  // prompted the report — and so it spends whole lines: a `slice()` over the finished text
-  // cuts the last one mid-clause, which reads as a corrupted record rather than as a cut.
+  // Filled newest first, in whole lines, so the ceiling spends the oldest boots — a cut
+  // mid-clause would read as a corrupted record.
   const head = `Startdiagnose — ${entries}, hier die neuesten (Zeit in UTC):`;
   const lines: string[] = [];
   let used = head.length;
@@ -572,29 +475,22 @@ export function summarizeBootLog(content: string, keep = BOOT_SUMMARY_LINES): st
     lines.unshift(line);
   }
 
-  // A single line longer than the whole ceiling would leave a „Startdiagnose —" header with
-  // nothing under it, which reads as a diagnostic that was collected and says nothing. Out of
-  // reach while every field is capped at 40 characters, and one raised cap from being in it.
+  // One line longer than the whole ceiling would leave a bare header. Unreachable while every
+  // field is capped at 40 characters.
   if (lines.length === 0 && tail.length > 0) {
     const newest = summaryLine(tail[tail.length - 1] ?? {});
     lines.push(`${newest.slice(0, Math.max(0, BOOT_SUMMARY_MAX_CHARS - head.length - 5)).trimEnd()} […]`);
   }
 
-  // The count is of the log, not of what is shown, so it stays true however much is dropped
-  // here — and „die neuesten" carries no number for the same reason: the mail composer's
-  // truncation ladder drops further lines from under this header on its way into a `mailto:`,
-  // and a header promising five entries above two is a header that has to be checked by hand.
+  // The count is of the log, and „die neuesten" carries no number: the mail composer drops
+  // further lines from under this header on the way into a `mailto:`.
   const header = lines.length < records.length ? head : `Startdiagnose — ${entries} (Zeit in UTC):`;
   return [header, ...lines].join('\n');
 }
 
 /**
- * Read the log and summarize its boot lines, plus what the renderer needs to talk about the
- * file.
- *
- * One IO entry point, so `hasLog` cannot drift from `summary`. Swallows everything, same
- * rule as `writeBootReport`: a diagnostic that can break the thing it diagnoses is worse
- * than no diagnostic.
+ * Read the log and summarize its boot lines. One IO entry point, so `hasLog` cannot drift from
+ * `summary`; swallows everything, like `writeBootReport`.
  */
 export function bootDiagnostics(dir: string): BootDiagnostics {
   const file = join(dir, APP_LOG_NAME);
