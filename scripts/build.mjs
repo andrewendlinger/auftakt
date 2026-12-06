@@ -30,14 +30,14 @@ const common = {
   sourcesContent: false,
 };
 
-// Server → single ESM file. better-sqlite3 stays external (native, rebuilt by
-// electron-builder); the createRequire banner lets any bundled CJS deps work.
+// Server → single ESM file with no externals: SQLite is Node's built-in `node:sqlite`, which
+// esbuild leaves as an import like every other `node:` module. The createRequire banner lets any
+// bundled CJS deps work.
 await build({
   ...common,
   entryPoints: ['server/src/index.ts'],
   outfile: 'server/dist/index.mjs',
   format: 'esm',
-  external: ['better-sqlite3'],
   banner: {
     js: "import{createRequire as ___cr}from'module';const require=___cr(import.meta.url);",
   },

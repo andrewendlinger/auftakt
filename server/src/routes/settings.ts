@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import type Database from 'better-sqlite3';
+import type { Database } from '../lib/sqlite';
 import {
   ARCHIVE_AFTER_DAYS,
   PURGE_AFTER_DAYS,
@@ -47,7 +47,7 @@ function safeParse(s: string): unknown {
   }
 }
 
-function getAllSettings(db: Database.Database): Record<string, unknown> {
+function getAllSettings(db: Database): Record<string, unknown> {
   const rows = db.prepare('SELECT key, value FROM settings').all() as Array<{
     key: string;
     value: string | null;

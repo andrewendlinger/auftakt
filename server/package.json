@@ -1,7 +1,7 @@
 {
   "name": "auftakt-server",
   "private": true,
-  "description": "Auftakt backend — Express + better-sqlite3, one SQLite file per season",
+  "description": "Auftakt backend — Express + node:sqlite, one SQLite file per season",
   "author": "Andre Wendlinger",
   "license": "SEE LICENSE IN LICENSE.md",
   "repository": {
@@ -22,13 +22,11 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "better-sqlite3": "^13.2.0",
     "csv-parse": "^7.0.3",
     "exceljs": "^4.4.0",
     "express": "^5.3.0"
   },
   "devDependencies": {
-    "@types/better-sqlite3": "^9.6.0",
     "@types/express": "^5.0.6",
     "@types/node": "^26.6.11",
     "tsx": "^4.23.15",

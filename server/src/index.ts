@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { adoptLegacyBackupConfig, getDb, listSeasons, purgeExpired } from './db';
 import { runWithSeason } from './seasonContext';
 import { HttpError } from './lib/query';
+import { constraintCode } from './lib/sqlite';
 import {
   artistsRouter,
   contactsRouter,
@@ -219,9 +220,9 @@ app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
   if (err instanceof HttpError) {
     return res.status(err.status).json({ error: err.message });
   }
-  const code = (err as { code?: string })?.code;
+  const code = constraintCode(err);
   const message = (err as { message?: string })?.message ?? 'Internal error';
-  if (typeof code === 'string' && code.startsWith('SQLITE_CONSTRAINT')) {
+  if (code) {
     return res.status(400).json({ error: message, code });
   }
   // A body express.json() could not read never reached a handler, so it is the caller's mistake

@@ -28,11 +28,11 @@ import { mkdirSync, mkdtempSync, rmSync, existsSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createRequire } from 'node:module';
 import { createCheck, MARKERS } from './lib/check.mjs';
 import { request } from './lib/http.mjs';
 import { requireFreePorts } from './lib/ports.mjs';
 import { tailLog } from './lib/server.mjs';
+import { openDb } from './lib/sqlite.mjs';
 import { waitUntil } from './lib/wait.mjs';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -57,9 +57,6 @@ if (!process.env.TZ_CHECK_CHILD) {
 }
 
 /* ---------- child ---------- */
-
-const require = createRequire(join(REPO, 'server/package.json'));
-const Database = require('better-sqlite3');
 
 const { check, count } = createCheck(MARKERS.narrow);
 
@@ -152,7 +149,7 @@ check('two fileStamp() calls 2 ms apart differ (DBW-09)', f1 !== f2, `${f1} / ${
     check('the marker is set after converting', r.marker === '1');
     check('a copied season is already marked (no double shift)', r.copiedMarker === '1');
     const snapMarker = existsSync(r.snap)
-      ? new Database(r.snap, { readonly: true }).prepare("SELECT value FROM settings WHERE key = 'stamps_localtime'").get()?.value
+      ? openDb(r.snap, { readonly: true }).prepare("SELECT value FROM settings WHERE key = 'stamps_localtime'").get()?.value
       : null;
     check('the marker survives VACUUM INTO (backup/export)', snapMarker === '1', String(snapMarker));
   }

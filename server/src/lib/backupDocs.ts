@@ -15,7 +15,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
  *
  * This module imports nothing but node:fs, on purpose. `client/src/lib/backupDocs.test.ts`
  * renders both platforms, which is the only automated look at the Windows text from a Mac or
- * from CI — and an import of ../db would drag better-sqlite3 into that run. Hence the folder
+ * from CI — and an import of ../db would drag SQLite and the data dir into that run. Hence the folder
  * names, the retention count and the season word all arrive as options.
  *
  * File names are deliberately NOT where the season name goes. Restoring is a hand copy (see the

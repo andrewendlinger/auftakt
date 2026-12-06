@@ -5,9 +5,9 @@
  * It exists because of a blind spot rather than a past defect: `npm run typecheck` reads source,
  * and the four `check:*` scripts drive the server from source too. Nothing looked at what
  * electron-builder actually put inside the app. A `files` glob that stops matching, an asar that
- * omits the server bundle, a `better-sqlite3` that ends up packed instead of unpacked — every one
- * of those produces a green build, a complete-looking release, and an app that dies on launch for
- * the user. This is the cheapest check that sees them.
+ * omits the server bundle, a native module that creeps back in without the unpacking it needs —
+ * every one of those produces a green build, a complete-looking release, and an app that dies on
+ * launch for the user. This is the cheapest check that sees them.
  *
  * Deliberately not a launch test. Launching the packaged app needs a display, which the macOS and
  * Windows runners do not have, and the failures worth catching here are structural — the bundle is
@@ -165,10 +165,11 @@ for (const [label, prefix] of [
   check(label, !entries.some((e) => e.startsWith(prefix)));
 }
 
-// better-sqlite3 is native: it must be *unpacked*, because a .node inside an asar cannot be
-// dlopen'd. Packed, the app starts and then dies the moment it opens a database.
+// SQLite is Node's built-in `node:sqlite`, so the app ships no native module at all — nothing to
+// rebuild for Electron's ABI and nothing to unpack. A `.node` appearing anywhere (packed, where it
+// cannot be dlopen'd, or unpacked) means a native dependency came back without the packaging it
+// needs, and a packed node_modules means the root `dependencies` grew again.
 const unpacked = `${asar}.unpacked`;
-check('app.asar.unpacked exists for the native module', existsSync(unpacked));
 
 /** Every file under `dir`, relative and slash-normalised. */
 function walk(dir, base = dir) {
@@ -183,13 +184,12 @@ function walk(dir, base = dir) {
   return out;
 }
 
-const unpackedFiles = walk(unpacked);
-const nodeBinaries = unpackedFiles.filter((f) => f.endsWith('.node'));
-check('a native .node binary is unpacked, not packed', nodeBinaries.length > 0, nodeBinaries.join(', '));
+const nodeBinaries = [...entries, ...walk(unpacked)].filter((f) => f.endsWith('.node'));
+check('no native .node binary in the package', nodeBinaries.length === 0, nodeBinaries.join(', ') || '(none)');
+check('no node_modules is packed', !entries.some((e) => e.startsWith('/node_modules/')));
 check(
-  'the unpacked native module is better-sqlite3',
-  nodeBinaries.some((f) => f.includes('better_sqlite3') || f.includes('better-sqlite3')),
-  nodeBinaries.join(', ') || '(none)',
+  'the server bundle takes SQLite from node:sqlite',
+  /from\s*["']node:sqlite["']/.test(packed('/server/dist/index.mjs')),
 );
 
 console.log(

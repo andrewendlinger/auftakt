@@ -68,8 +68,8 @@
   // `server/node_modules` rather than carrying a second copy at the root — check-api reads its
   // .xlsx back with the same ExcelJS the export route writes it with. tsc resolves those
   // `require()` calls statically and looks only where *it* would look, so without this the root
-  // typecheck fails on a module that resolves perfectly at runtime. better-sqlite3 needs no entry:
-  // the root depends on it directly, for the Electron main process.
+  // typecheck fails on a module that resolves perfectly at runtime. SQLite needs no entry: the
+  // gates take it from `node:sqlite` (scripts/lib/sqlite.mjs).
   "compilerOptions": {
     "target": "ES2022",
     // `DOM` for `check:browser`: the callbacks it hands to `page.evaluate` are compiled here but

@@ -27,18 +27,16 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { createRequire } from 'node:module';
 import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createCheck } from './lib/check.mjs';
 import { request } from './lib/http.mjs';
 import { requireFreePorts } from './lib/ports.mjs';
 import { group } from './lib/server.mjs';
+import { openDb, pragma } from './lib/sqlite.mjs';
 import { waitUntil } from './lib/wait.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const require = createRequire(join(root, 'server', 'package.json'));
-const Database = require('better-sqlite3');
 
 const PORT = 4319; // not 4317: never collide with a dev server the user has running
 const api = (p) => `http://localhost:${PORT}/api/${p}`;
@@ -104,7 +102,7 @@ adopt(
 
 /** Count rows in a snapshot on disk — the whole point is that copies are not empty. */
 function rows(path, table, where = '') {
-  const db = new Database(path, { readonly: true });
+  const db = openDb(path, { readonly: true });
   try {
     return db.prepare(`SELECT COUNT(*) AS n FROM ${table}${where ? ` WHERE ${where}` : ''}`).get().n;
   } finally {
@@ -124,7 +122,7 @@ await post('backup/dir', { dir: backupDir });
 await post('artists', { name: 'Aktive Saison Künstlerin' });
 const second = (await post('seasons', { label: 'Zweite Saison' })).body;
 {
-  const db = new Database(join(dataDir, second.file));
+  const db = openDb(join(dataDir, second.file));
   db.prepare('INSERT INTO artists (name) VALUES (?)').run('Zweite Saison Künstler');
   db.close();
 }
@@ -295,7 +293,7 @@ check('a non-SQLite file is rejected', junkCheck.body.ok === false, junkCheck.bo
 
 const foreign = join(workDir, 'foreign.db');
 {
-  const db = new Database(foreign);
+  const db = openDb(foreign);
   db.exec('CREATE TABLE something_else (id INTEGER PRIMARY KEY)');
   db.close();
 }
@@ -315,9 +313,9 @@ check(
 // stale WAL replaying over the imported file → "database disk image is malformed".
 const incoming = join(workDir, 'incoming.db');
 {
-  const db = new Database(incoming);
+  const db = openDb(incoming);
   // sqlite_sequence is maintained by SQLite itself and cannot be created by hand.
-  const schema = new Database(join(dataDir, seasons[0].file), { readonly: true })
+  const schema = openDb(join(dataDir, seasons[0].file), { readonly: true })
     .prepare("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%'")
     .all()
     .map((r) => r.sql)
@@ -348,8 +346,8 @@ check('no stale -shm survives the import', !existsSync(`${activePath}-shm`));
 
 // The decisive one: reopen exactly as getDb() would on the next launch.
 try {
-  const db = new Database(activePath);
-  const integrity = db.pragma('integrity_check')[0].integrity_check;
+  const db = openDb(activePath);
+  const integrity = pragma(db, 'integrity_check')[0].integrity_check;
   const n = db.prepare('SELECT COUNT(*) AS n FROM artists').get().n;
   db.close();
   check('reopens cleanly after import', integrity === 'ok', integrity);
@@ -435,8 +433,8 @@ if (process.platform === 'win32' || process.getuid?.() === 0) {
   check('a failing copy leaves the database intact', after === intact, `${after} artists`);
   check('a failing copy leaves no staged file behind', !existsSync(`${activePath}.import-tmp`));
   try {
-    const db = new Database(activePath);
-    const integrity = db.pragma('integrity_check')[0].integrity_check;
+    const db = openDb(activePath);
+    const integrity = pragma(db, 'integrity_check')[0].integrity_check;
     db.close();
     check('database still reopens after a failing import', integrity === 'ok', integrity);
   } catch (err) {

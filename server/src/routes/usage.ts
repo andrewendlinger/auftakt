@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { doneStatusValue, getDb } from '../db';
 import { parseCustomValues } from '../lib/customValues';
 import { HttpError } from '../lib/query';
+import { transaction } from '../lib/sqlite';
 
 /**
  * How many rows still hold each option value, and the bulk rewrite that lets one be retired.
@@ -112,7 +113,7 @@ usageRouter.post('/reassign', (req, res) => {
       "UPDATE tasks SET custom_values = ?, updated_at = datetime('now', 'localtime') WHERE id = ?",
     );
     let changed = 0;
-    db.transaction(() => {
+    transaction(db, () => {
       for (const row of rows) {
         const values = parseCustomValues(row.custom_values);
         const current = values[key];

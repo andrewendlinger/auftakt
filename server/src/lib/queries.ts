@@ -1,4 +1,4 @@
-import type Database from 'better-sqlite3';
+import type { Database, SqlValue } from './sqlite';
 import { ARCHIVE_AFTER_DAYS, doneStatusValue } from '../db';
 import type { TaskOrder, TaskScope } from './query';
 
@@ -88,21 +88,21 @@ export interface TaskQuery {
   order?: TaskOrder;
 }
 
-export function listTasks(db: Database.Database, q: TaskQuery = {}): unknown[] {
+export function listTasks(db: Database, q: TaskQuery = {}): unknown[] {
   const done = doneStatusValue(db);
   const where = ['t.deleted_at IS NULL', TASK_PARENT_LIVE];
-  const params: unknown[] = [];
+  const params: SqlValue[] = [];
   if (q.projectId != null) {
     where.push('t.project_id = ?');
-    params.push(q.projectId);
+    params.push(q.projectId as SqlValue);
   }
   if (q.artistId != null) {
     where.push('t.artist_id = ?');
-    params.push(q.artistId);
+    params.push(q.artistId as SqlValue);
   }
   if (q.resolvedArtistId != null) {
     where.push('COALESCE(t.artist_id, p.artist_id) = ?');
-    params.push(q.resolvedArtistId);
+    params.push(q.resolvedArtistId as SqlValue);
   }
   // Exhaustive by construction: anything that is not exactly 'archive' or 'all' hides the
   // archive. scopeParam() already rejects unknown values at the route boundary, but this is the
@@ -147,21 +147,21 @@ export interface EventQuery {
   season?: boolean;
 }
 
-export function listEvents(db: Database.Database, q: EventQuery = {}): unknown[] {
+export function listEvents(db: Database, q: EventQuery = {}): unknown[] {
   const where = ['e.deleted_at IS NULL', EVENT_PARENT_LIVE];
-  const params: unknown[] = [];
+  const params: SqlValue[] = [];
   if (q.season) where.push('e.artist_id IS NULL AND e.project_id IS NULL');
   if (q.projectId != null) {
     where.push('e.project_id = ?');
-    params.push(q.projectId);
+    params.push(q.projectId as SqlValue);
   }
   if (q.artistId != null) {
     where.push('e.artist_id = ?');
-    params.push(q.artistId);
+    params.push(q.artistId as SqlValue);
   }
   if (q.resolvedArtistId != null) {
     where.push('COALESCE(e.artist_id, p.artist_id) = ?');
-    params.push(q.resolvedArtistId);
+    params.push(q.resolvedArtistId as SqlValue);
   }
   return db.prepare(`${EVENT_SELECT} WHERE ${where.join(' AND ')} ${EVENT_ORDER}`).all(...params);
 }
@@ -208,7 +208,7 @@ const UPCOMING_SELECT = `
     FROM events e${parentJoins('e')}
 `;
 
-export function upcomingEvents(db: Database.Database): unknown[] {
+export function upcomingEvents(db: Database): unknown[] {
   return db
     .prepare(
       `${UPCOMING_SELECT}

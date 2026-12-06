@@ -130,8 +130,8 @@ imagesRouter.post('/', (req, res) => {
   }
 
   const token = createHash('sha256').update(bytes).digest('hex').slice(0, 32);
-  const width = Number.isInteger(req.body?.width) ? (req.body.width as number) : null;
-  const height = Number.isInteger(req.body?.height) ? (req.body.height as number) : null;
+  const width = Number.isSafeInteger(req.body?.width) ? (req.body.width as number) : null;
+  const height = Number.isSafeInteger(req.body?.height) ? (req.body.height as number) : null;
   const name = typeof req.body?.name === 'string' ? req.body.name.slice(0, 200) : null;
 
   // Same bytes twice is one row — one hall plan pasted into five projects is stored once, and a

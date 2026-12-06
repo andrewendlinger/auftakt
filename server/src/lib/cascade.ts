@@ -1,9 +1,9 @@
-import type Database from 'better-sqlite3';
+import type { Database, Statement } from './sqlite';
 
 /**
  * The soft-delete FK graph, shared by the manual trash delete (`routes/deleted.ts`) and the
  * startup purge (`purgeExpired` in `db.ts`). Kept dependency-light — it imports only the
- * better-sqlite3 type and takes `db` as a parameter — so both callers can use it without an
+ * `Database` type and takes `db` as a parameter — so both callers can use it without an
  * import cycle through `db.ts`.
  *
  * The three callers use it differently, on purpose. The manual delete walks `collect()` and
@@ -89,9 +89,9 @@ export type Collected = Map<string, Set<number>>;
  * Every SQL string reaching here is built from the hardcoded `CHILD_EDGES`/table names above,
  * never from client input, so the key space is a fixed handful of strings.
  */
-const stmtCache = new WeakMap<Database.Database, Map<string, Database.Statement>>();
+const stmtCache = new WeakMap<Database, Map<string, Statement>>();
 
-function cached(db: Database.Database, sql: string): Database.Statement {
+function cached(db: Database, sql: string): Statement {
   let bySql = stmtCache.get(db);
   if (!bySql) {
     bySql = new Map();
@@ -123,7 +123,7 @@ export interface CollectOptions {
 
 /** Transitive closure of a row and everything that (recursively) references it, keyed by table. */
 export function collect(
-  db: Database.Database,
+  db: Database,
   rootTable: string,
   rootId: number,
   opts: CollectOptions = {},
@@ -198,7 +198,7 @@ export function dependentCounts(
  * until it expires itself, after which the same sweep takes both.
  */
 export function hasLiveDescendant(
-  db: Database.Database,
+  db: Database,
   collected: Collected,
   rootTable: string,
   rootId: number,

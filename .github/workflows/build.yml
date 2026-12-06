@@ -43,10 +43,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.11'
-
       # No workspaces — three independent installs, so every lockfile has to be named
       # or the cache key misses the two that do most of the work.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -99,10 +95,6 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.11'
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -170,10 +162,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.11'
-
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .nvmrc
@@ -215,8 +203,8 @@ jobs:
 
   build:
     needs: [checks, browser, boot]
-    # The installers are the expensive half — two runners, a native rebuild of
-    # better-sqlite3 and electron-builder. Only worth it for something publishable.
+    # The installers are the expensive half — two runners and electron-builder. Only worth it
+    # for something publishable.
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
@@ -231,14 +219,6 @@ jobs:
       attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      # Originally for node-gyp, which needs `distutils` (removed in Python 3.12): no
-      # node-gyp compile runs any more (`ignore-scripts` in the root and server .npmrc,
-      # `npmRebuild: false` in electron-builder.yml). The pin stays because dmg-builder
-      # runs Python too, and 3.11 is the only version this build has exercised.
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.11'
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -271,7 +251,7 @@ jobs:
 
       # What `typecheck` and `npm run check` structurally cannot see: both read source, and
       # neither looks at what electron-builder actually put inside the app. A `files` glob that
-      # stops matching, or a better-sqlite3 packed into the asar instead of unpacked, produces a
+      # stops matching, or a native module creeping back in without its unpacking, produces a
       # green build and an app that dies for the user. Runs on both runners — the packing differs
       # per platform, so a check on one says nothing about the other.
       - name: Verify the packaged app
@@ -341,9 +321,9 @@ jobs:
       # Windows updater (electron-updater) resolves updates via latest.yml, and the
       # blockmap enables differential downloads. macOS has no auto-update (unsigned),
       # so no latest-mac.yml is built or shipped.
-      # One SBOM per platform, because the trees genuinely differ — better-sqlite3 is rebuilt per
-      # ABI and the optional platform packages that broke `npm ci` twice resolve differently on
-      # each runner. A single SBOM would describe neither installer accurately.
+      # One SBOM per platform, because the trees genuinely differ — the optional platform packages
+      # that broke `npm ci` twice resolve differently on each runner. A single SBOM would describe
+      # neither installer accurately.
       #
       # Worth having for a product that is sold: it is what turns "is Auftakt affected by this
       # CVE?" from an archaeology exercise across three lockfiles into a lookup, and what a

@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { getDb, PURGE_AFTER_DAYS } from '../db';
 import { collect, DELETE_ORDER, dependentCounts, hasLiveDescendant } from '../lib/cascade';
+import { transaction } from '../lib/sqlite';
 
 /**
  * The "Gelöschte Items" (trash) endpoints powering the second section of the archive page:
@@ -94,7 +95,7 @@ deletedRouter.get('/', (_req, res) => {
   const db = getDb();
   const items: Array<DeletedRow & { type: DeletedType; dependents: ReturnType<typeof dependentCounts> }> = [];
   for (const type of Object.keys(TYPES) as DeletedType[]) {
-    const rows = db.prepare(LIST_SQL[type]).all() as DeletedRow[];
+    const rows = db.prepare(LIST_SQL[type]).all() as unknown as DeletedRow[];
     for (const row of rows) {
       const collected = collect(db, TYPES[type], row.id);
       items.push({
@@ -137,7 +138,7 @@ deletedRouter.delete('/:type/:id', (req, res) => {
 
   const collected = collect(db, table, id);
   const removed = dependentCounts(collected, table, id);
-  db.transaction(() => {
+  transaction(db, () => {
     for (const t of DELETE_ORDER) {
       const ids = collected.get(t);
       if (!ids || ids.size === 0) continue;
