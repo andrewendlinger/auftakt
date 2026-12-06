@@ -58,5 +58,8 @@
     "esbuild": "^0.28.2",
     "playwright-core": "1.65.1",
     "typescript": "^7.0.2"
+  },
+  "overrides": {
+    "tar": "^8.1.2"
   }
 }

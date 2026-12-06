@@ -86,6 +86,11 @@ jobs:
       # revised to a patched version the client already had. All three directories now report
       # zero at `--audit-level=high`, so a failure here is news rather than noise.
       #
+      # tar came back in 2026-12 (every 7.x, through electron-builder and node-gyp) and is
+      # cleared by forcing tar 8 in package.json `overrides`. That breaks node-gyp, which still
+      # declares tar ^7 — safe only because nothing at the root runs node-gyp any more. Anyone
+      # re-enabling install scripts or `npmRebuild` must drop the override first.
+      #
       # What is deliberately still allowed through: `server/` carries two *moderate*
       # advisories, exceljs and the uuid it pins, and neither has an upgrade that is not a
       # major downgrade. docs/DECISIONS.md records why they are not actionable. Raising this
@@ -247,9 +252,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # better-sqlite3 has no prebuilt binary for every Node/arch combo and falls
-      # back to node-gyp, which needs `distutils`. The runners ship Python 3.14
-      # (distutils removed in 3.12), so pin 3.11 for a reliable native compile.
+      # Originally for node-gyp, which needs `distutils` (removed in Python 3.12): no
+      # node-gyp compile runs any more (`ignore-scripts` in the root and server .npmrc,
+      # `npmRebuild: false` in electron-builder.yml). The pin stays because dmg-builder
+      # runs Python too, and 3.11 is the only version this build has exercised.
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'

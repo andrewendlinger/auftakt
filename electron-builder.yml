@@ -21,7 +21,8 @@ publish:
   repo: auftakt
 
 # Built artifacts + the one native dependency (better-sqlite3 is added
-# automatically as a production dependency and rebuilt for Electron's ABI).
+# automatically as a production dependency, and ships as its N-API prebuild — no rebuild
+# runs, see `npmRebuild` below).
 #
 # The last entry drops three quarters of that dependency. better-sqlite3 is N-API since
 # v13, so it ships prebuilt binaries for all eight platform/arch combos inside the
@@ -32,9 +33,8 @@ publish:
 # `${platform}` expands to the *host* (darwin/win32/linux), which is the target only
 # because each installer is built on its own runner; anything that cross-builds would
 # have to state the target explicitly. Both of the host's architectures are kept: the
-# second costs 2 MB and means a loadable binary is present even if the ABI rebuild is
-# skipped — which it now is, since @electron/rebuild leaves the N-API prebuild in place
-# rather than producing a build/Release of its own.
+# second costs 2 MB and means a loadable binary is present without any ABI rebuild — and
+# none runs (`npmRebuild: false` below).
 #
 # It has to live in *this* list, not under `mac:`/`win:`, and that is not a style
 # preference. electron-builder normalises this list into a single `{filter: [...]}` set
@@ -49,6 +49,14 @@ files:
   - client/dist/**
   - package.json
   - '!**/node_modules/better-sqlite3/prebuilds/!(${platform})-*.node'
+
+# No native rebuild. better-sqlite3 is the only native production dependency, it is N-API
+# (one binary serves Node and Electron), and its binding.gyp compiles only with `force_build`
+# or when no prebuild exists — so @electron/rebuild only ever ran a no-op node-gyp, which still
+# downloaded and unpacked Electron's headers first. That unpacking pipes into tar as a Node
+# stream, which the tar 8 override (package.json `overrides`) removed. What ships is the
+# prebuild, and check:package asserts it.
+npmRebuild: false
 
 asar: true
 asarUnpack:
