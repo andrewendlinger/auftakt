@@ -9,7 +9,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
 import { useEditor, EditorContent, useEditorState, type Editor } from '@tiptap/react';
-import { Extension } from '@tiptap/core';
+import { Extension, escapeForRegEx, textInputRule } from '@tiptap/core';
 import { Placeholder } from '@tiptap/extensions';
 import { Plugin, PluginKey, TextSelection } from '@tiptap/pm/state';
 import type { Node as PMNode } from '@tiptap/pm/model';
@@ -24,6 +24,7 @@ import { markdownExtensions } from '../lib/richtext';
 import { rovingItem, useRovingFocus } from '../lib/rovingFocus';
 import { getWindowSeason } from '../lib/season';
 import { TEXT_COLORS, textColorClass } from '../lib/textColor';
+import { TYPED_ARROWS } from '../lib/typedArrows';
 import { isParsableUrl, normalizeUrl } from '../lib/url';
 import { EXTERNAL_LINK_CLASS } from './ui';
 import { ImageIcon, IndentIcon, LinkIcon, ListIcon, OutdentIcon, QuoteIcon, SmileIcon, TableIcon, TrashIcon } from './icons';
@@ -187,6 +188,25 @@ const Indent = Extension.create({
   },
 });
 
+/**
+ * „-->" becomes „→" and „<--" becomes „←" as they are typed — the editor's half of
+ * `lib/typedArrows.ts`, which holds the list and the contract both halves keep.
+ *
+ * Input rules fire on *typing* only, and Backspace straight after one is TipTap's own
+ * `undoInputRule`, the first thing the core Backspace keymap tries.
+ *
+ * Here rather than in `lib/richtext.ts` for the reason `Indent` is: what typing does is not part
+ * of the Markdown dialect.
+ */
+const Arrows = Extension.create({
+  name: 'rteArrows',
+  addInputRules() {
+    return TYPED_ARROWS.map(({ typed, arrow }) =>
+      textInputRule({ find: new RegExp(`${escapeForRegEx(typed)}$`), replace: arrow }),
+    );
+  },
+});
+
 /** The event ⌘⇧F fires on the editor's own DOM node; `TextColorPicker` is what listens. */
 const TEXT_COLOR_EVENT = 'auftakt:schriftfarbe';
 
@@ -209,7 +229,7 @@ const TEXT_COLOR_HINT =
  * ⌘⇧F opens the colour picker — the keyboard route the toolbar button cannot be (WP-62).
  *
  * Every `Btn` carries `tabIndex={-1}` (WP-43), which is only defensible because each of them has
- * another way in: ⌘B/⌘I/⌘U are the editor's own, „Einrücken"/„Ausrücken" are Tab/Shift-Tab. A
+ * another way in: ⌘B/⌘I/⌘U/⌘⇧S are the editor's own, „Einrücken"/„Ausrücken" are Tab/Shift-Tab. A
  * popover has no such natural key, so it gets one here, and the picker takes focus into its grid
  * when it is opened this way — arrows to choose, Enter to apply, Escape back to the text.
  *
@@ -367,6 +387,7 @@ export function RichTextEditor({
       LinkHoverTitle,
       Indent,
       TextColorShortcut,
+      Arrows,
     ],
     content: value,
     contentType: 'markdown',
@@ -639,6 +660,7 @@ function Toolbar({
       bold: editor.isActive('bold'),
       italic: editor.isActive('italic'),
       underline: editor.isActive('underline'),
+      strike: editor.isActive('strike'),
       bullet: editor.isActive('bulletList'),
       ordered: editor.isActive('orderedList'),
       h1: editor.isActive('heading', { level: 1 }),
@@ -732,8 +754,13 @@ function Toolbar({
         <Btn title="Unterstrichen" on={active?.underline} onClick={() => chain().toggleUnderline().run()}>
           <span className="underline">U</span>
         </Btn>
-        {/* Beside B/I/U and not behind the `compact` gate: a colour is inline formatting like
-            those three, not a document-sized construct like a table or an image. */}
+        {/* `~~…~~` in the stored Markdown — the dialect has always read and written it (StarterKit's
+            strike, ⌘⇧S), only the button was missing. */}
+        <Btn title="Durchgestrichen" on={active?.strike} onClick={() => chain().toggleStrike().run()}>
+          <span className="line-through">S</span>
+        </Btn>
+        {/* Beside B/I/U/S and not behind the `compact` gate: a colour is inline formatting like
+            those four, not a document-sized construct like a table or an image. */}
         <TextColorPicker editor={editor} color={active?.textColor ?? null} />
         <Sep />
         <Btn title="Aufzählung" on={active?.bullet} onClick={() => chain().toggleBulletList().run()}>
@@ -1184,7 +1211,7 @@ function Btn({
       // (B, I, U, list, link, headings, table, emoji — a dozen in the roomy toolbar) between the
       // Typ field and the Notizen text itself, so reaching the field you were tabbing towards
       // meant pressing Tab a dozen more times. The buttons stay clickable, and the formatting
-      // that has a keyboard route keeps it — ⌘B/⌘I/⌘U are the editor's own shortcuts, handled
+      // that has a keyboard route keeps it — ⌘B/⌘I/⌘U/⌘⇧S are the editor's own shortcuts, handled
       // inside the text where the caret already is.
       tabIndex={-1}
       // Keep focus in the editor so an onBlur-to-save never fires on a toolbar click.

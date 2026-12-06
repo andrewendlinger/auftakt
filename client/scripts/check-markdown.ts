@@ -133,6 +133,13 @@ const corpus: Record<string, string> = {
   boldItalic: '***both at once***',
   underlineLegacy: 'An <u>underlined</u> phrase from an old note.',
   mixedMarks: '**bold and <u>underlined</u>** together.',
+  // „Durchgestrichen" (toolbar button since the dialect already carried StarterKit's strike).
+  strike: 'A ~~struck~~ word.',
+  strikeInBold: '**bold and ~~struck~~** together.',
+  strikeUnderlined: '~~<u>beides</u>~~ und *~~kursiv~~*',
+  strikeColored: '~~<span class="tc-rot">rot</span>~~ gestrichen.',
+  // The editor turns a *typed* `-->` into „→"; one that arrives in stored text stays three characters.
+  arrows: 'Probe → Konzert, und aus dem Import: Probe --> Konzert',
   bullets: '- one\n- two\n- three',
   nestedBullets: '- one\n- two\n   - nested a\n   - nested b\n- three',
   ordered: '1. first\n2. second\n3. third',

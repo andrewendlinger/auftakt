@@ -2160,12 +2160,12 @@ are not — they are `labels` in the window's own season `settings`, with a gene
   „Tabelle einfügen" and „Bild einfügen" — React then omits the attribute, so
   `getAttribute('aria-pressed')` is `null` there. A check written as „not pressed" (`!== 'true'`)
   is therefore satisfied by a button that can never be pressed at all, and by a typo in the
-  selector. Read it only on B/I/U, the two lists, „Überschrift 1/2/3", „Zitat", „Link …",
+  selector. Read it only on B/I/U/S, the two lists, „Überschrift 1/2/3", „Zitat", „Link …",
   „Schriftfarbe" and „Emoji" —
   and assert **both** sides, `'false'` before the click and `'true'` after: the attribute is the
   only thing that distinguishes „the toolbar noticed" from „the toolbar drew a dark button".
 - **The rich-text toolbar is not the same on every field.** `RichTextEditor`'s `compact` trims it
-  to B/I/U, Schriftfarbe, bullet, link and emoji — headings, ordered list, quote and the table
+  to B/I/U/S, Schriftfarbe, bullet, link and emoji — headings, ordered list, quote and the table
   button are simply absent. Only the contact-row note and the task-comment cell are compact;
   asserting on „Tabelle einfügen" anywhere else is fine, asserting on it there will always fail.
 - **„Schriftfarbe" is the one popover that is *not* portalled** (WP-62). It lives inside the
