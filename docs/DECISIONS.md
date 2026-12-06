@@ -3852,6 +3852,10 @@ packages that ship: each directory's production tree, plus `electron` (the runti
 `electron/*.ts` starts importing belongs in that list. Everything else stays visible in the weekly
 `.github/workflows/audit.yml`, which never fails, and in the repository's Dependabot alerts.
 
+The `tar` override went again once nothing native was left to compile (`node:sqlite`, #261), and
+with it the `ignore-scripts` it needed: `tar` 7 and its highs are back in the root lockfile, as
+build tooling this gate lets through.
+
 Dependabot's version updates moved from weekly to monthly the same day: dependency chores were
 ten of the last fourteen merged PRs. Security updates are not on that schedule and still arrive
 as soon as an advisory has a fix.

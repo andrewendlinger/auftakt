@@ -59,14 +59,12 @@ client/dist/
 *.pfx
 *.cer
 *.mobileprovision
-# Ignored everywhere, because an `.npmrc` is where a registry auth token ends up. Two
-# exceptions, both committed and both settings only: the repository root's
-# (`engine-strict=true`, `ignore-scripts=true`) and server/'s (`ignore-scripts=true` — see the
-# root file for why). Each negation is anchored with a leading slash so it applies to that file
-# alone: any other `.npmrc`, client/'s included, is still ignored.
+# Ignored everywhere, because an `.npmrc` is where a registry auth token ends up. The one
+# exception is the repository root, which is committed and holds a single line —
+# `engine-strict=true`. The negation is anchored with a leading slash so it applies to that
+# file alone: an `.npmrc` appearing in server/ or client/ is still ignored.
 .npmrc
 !/.npmrc
-!/server/.npmrc
 
 # logs / os
 *.log
