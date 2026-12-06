@@ -50,6 +50,14 @@ files:
   - package.json
   - '!**/node_modules/better-sqlite3/prebuilds/!(${platform})-*.node'
 
+# No native rebuild. better-sqlite3 is the only native production dependency, it is N-API
+# (one binary serves Node and Electron), and its binding.gyp compiles only with `force_build`
+# or when no prebuild exists — so @electron/rebuild only ever ran a no-op node-gyp, which still
+# downloaded and unpacked Electron's headers first. That unpacking pipes into tar as a Node
+# stream, which the tar 8 override (package.json `overrides`) removed. What ships is the
+# prebuild, and check:package asserts it.
+npmRebuild: false
+
 asar: true
 asarUnpack:
   - '**/node_modules/better-sqlite3/**'
