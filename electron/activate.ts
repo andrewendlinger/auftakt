@@ -24,7 +24,7 @@ export interface ActivatePlan<T> {
  * „On screen" is read off the windows, never from the `activate` event's `hasVisibleWindows`,
  * which is `true` while every window is minimized (Electron 43.3.0 / macOS 15.6, WP-67b — see
  * docs/DECISIONS.md „`hasVisibleWindows` lügt, wenn alles minimiert ist …"). `isMinimized()`, not
- * `isVisible()`, so a window that is merely hidden (Cmd+H) counts as on screen.
+ * `isVisible()`, so a window that is merely hidden (Cmd+H, or still on its way up) counts as on screen.
  *
  * Destroyed windows are dropped first: a closing window can still be in `getAllWindows()`.
  */
