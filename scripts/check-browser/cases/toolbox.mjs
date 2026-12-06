@@ -1,7 +1,7 @@
 /** AA–AC · the rich-text toolbar */
 
 import { sleep } from '../../lib/wait.mjs';
-import { clickIfThere, gone, open, pin, ready, scrollSettled, shown, until, windowContext } from '../browser.mjs';
+import { LINE_END, clickIfThere, gone, open, pin, ready, scrollSettled, shown, until, windowContext } from '../browser.mjs';
 import { UI } from '../config.mjs';
 import { handedOver } from '../fixtures.mjs';
 import { check } from '../report.mjs';
@@ -86,7 +86,7 @@ export async function runToolbox(fixtures) {
    * range it got back.
    */
   const selectTail = async (page, n) => {
-    await page.keyboard.press('End');
+    await page.keyboard.press(LINE_END);
     for (let i = 0; i < n; i++) await page.keyboard.press('Shift+ArrowLeft');
     return until(() => caretIn(page), (s) => !!s && s.to - s.from === n, 4000);
   };
@@ -156,7 +156,7 @@ export async function runToolbox(fixtures) {
     (await toolbarBtn(t, 'Fett').count()) === 1 && (await toolbarBtn(t, 'Zitat').count()) === 1,
   );
 
-  await t.keyboard.press('End');
+  await t.keyboard.press(LINE_END);
   await t.keyboard.type(` ${MARK_WORD}`);
   const markedRun = await selectTail(t, MARK_WORD.length);
   check(
@@ -253,7 +253,7 @@ export async function runToolbox(fixtures) {
   await t.reload();
   await ready(t);
   await openNote(t);
-  await t.keyboard.press('End');
+  await t.keyboard.press(LINE_END);
   await t.keyboard.type(' Aufbau <-- Probe --> Konzert');
   const arrowed = await until(() => docText(t), (s) => !!s && s.endsWith('Konzert'), 4000);
   check(
@@ -340,7 +340,7 @@ export async function runToolbox(fixtures) {
   const glyph = () => trigger.locator('span').first().getAttribute('class').catch(() => '');
 
   await openNote(t);
-  await t.keyboard.press('End');
+  await t.keyboard.press(LINE_END);
   await t.keyboard.type(` ${COLOR_WORD}`);
   const toPaint = await selectTail(t, COLOR_WORD.length);
   check('ein Lauf ist ausgewählt, auf den eine Farbe passt', toPaint?.text === COLOR_WORD, toPaint ? `„${toPaint.text}“` : 'keine Auswahl');
