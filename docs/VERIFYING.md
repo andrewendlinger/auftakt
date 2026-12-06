@@ -1883,8 +1883,8 @@ are not — they are `labels` in the window's own season `settings`, with a gene
 
   Point it at the *unpacked* copy (`Contents/Resources/app.asar.unpacked/node_modules/…`) and do a
   real `prepare`/`exec` round-trip, not just a `require`.
-- **better-sqlite3 has been N-API since v13**, so `@electron/rebuild` no longer writes a
-  `build/Release` — the shipped `prebuilds/<platform>-<arch>.node` *is* what loads. `electron-builder.yml`
+- **better-sqlite3 has been N-API since v13**, and `electron-builder.yml` sets `npmRebuild: false`,
+  so nothing writes a `build/Release` — the shipped `prebuilds/<platform>-<arch>.node` *is* what loads. `electron-builder.yml`
   excludes the other seven; if that exclude ever over-matches, the app dies at the first query.
 
 ## Fixture facts about the demo
