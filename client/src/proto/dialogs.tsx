@@ -1,13 +1,26 @@
 /**
- * The mockup's dialogs: „+ Bereich" catalog, the „+ Seite" type picker, „Neuer Typ…", and the
- * confirmation for „Als Vorlage für alle <Typ> übernehmen".
+ * The mockup's dialogs: „+ Bereich" catalog, the „+ Seite" type picker, „Neuer Typ…", the
+ * confirmation for „Als Vorlage für alle <Typ> übernehmen", and the searchable page picker behind
+ * every „Verschieben nach…" / „Hier auch zeigen…".
  */
-import { useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { withAlpha } from '../lib/colors';
 import { PlusIcon } from '../components/icons';
 import { KindIcon } from './bereiche';
-import { KIND_ORDER, KINDS, pageById, typeById, type BereichKind, type ID, type Page, type Season } from './model';
-import { Btn, MenuItem, Modal, Popover, TypeIcon } from './ui';
+import {
+  KIND_ORDER,
+  KINDS,
+  pageById,
+  pageColor,
+  pathTo,
+  treeOrder,
+  typeById,
+  type BereichKind,
+  type ID,
+  type Page,
+  type Season,
+} from './model';
+import { Btn, CodeBadge, MenuItem, Modal, Popover, TypeIcon } from './ui';
 
 // ---------------------------------------------------------------- + Bereich
 
@@ -43,7 +56,7 @@ export function Catalog({
                 <span className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-neutral-100 text-neutral-600 transition group-hover:bg-neutral-900 group-hover:text-white">
                   <KindIcon kind={k} />
                 </span>
-                <MiniSize w={m.w} h={m.h} />
+                <MiniSize w={m.w} />
               </div>
               <div>
                 <div className="text-sm font-semibold text-neutral-800">{m.label}</div>
@@ -62,17 +75,14 @@ export function Catalog({
   );
 }
 
-/** The start size as a tiny 12-column silhouette. */
-function MiniSize({ w, h }: { w: number; h: number }) {
+/** The start width as a tiny 12-column silhouette — the height follows the content. */
+function MiniSize({ w }: { w: number }) {
   return (
-    <span className="flex items-center gap-1.5 text-[10px] tabular-nums text-neutral-400" title={`Startgröße ${w} × ${h}`}>
-      <span className="relative h-4 w-12 rounded-sm bg-neutral-100">
-        <span
-          className="absolute left-0 top-0 rounded-sm bg-neutral-300"
-          style={{ width: `${(w / 12) * 100}%`, height: `${Math.min(1, h / 8) * 100}%` }}
-        />
+    <span className="flex items-center gap-1.5 text-[10px] tabular-nums text-neutral-400" title={`Startbreite ${w} von 12 Spalten`}>
+      <span className="relative h-2.5 w-12 rounded-sm bg-neutral-100">
+        <span className="absolute inset-y-0 left-0 rounded-sm bg-neutral-300" style={{ width: `${(w / 12) * 100}%` }} />
       </span>
-      {w}×{h}
+      {w}/12
     </span>
   );
 }
@@ -377,3 +387,133 @@ export function AdoptTemplateDialog({
     </Modal>
   );
 }
+
+// ---------------------------------------------------------------- the page picker
+
+/**
+ * The season's tree, searchable. Without a query: the whole tree, indented. With one: the
+ * matching pages with the path to them. ↑/↓ and Enter work; pages that cannot be picked say why.
+ */
+export function PageTreeList({
+  season,
+  selected,
+  onSelect,
+  disabledReason,
+  autoFocus = true,
+  maxHeight = 360,
+  onEnter,
+}: {
+  season: Season;
+  selected?: ID | null;
+  onSelect: (id: ID) => void;
+  disabledReason: (p: Page) => string | null;
+  autoFocus?: boolean;
+  maxHeight?: number;
+  /** Enter on the active row — defaults to selecting it. */
+  onEnter?: (id: ID) => void;
+}) {
+  const [q, setQ] = useState('');
+  const query = q.trim().toLowerCase();
+  const rows = useMemo(() => {
+    const all = treeOrder(season);
+    if (!query) return all;
+    return all.filter(({ page }) => page.name.toLowerCase().includes(query) || page.code?.toLowerCase().includes(query));
+  }, [season, query]);
+  const enabled = rows.filter(({ page }) => !disabledReason(page));
+  const [active, setActive] = useState<ID | null>(selected ?? null);
+  const listRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!enabled.some((r) => r.page.id === active)) setActive(enabled[0]?.page.id ?? null);
+  }, [enabled, active]);
+  useEffect(() => {
+    listRef.current?.querySelector(`[data-pick-page="${active}"]`)?.scrollIntoView({ block: 'nearest' });
+  }, [active]);
+
+  const step = (d: number) => {
+    const i = enabled.findIndex((r) => r.page.id === active);
+    const next = enabled[Math.max(0, Math.min(enabled.length - 1, i + d))];
+    if (next) setActive(next.page.id);
+  };
+
+  return (
+    <div data-page-picker>
+      <input
+        autoFocus={autoFocus}
+        value={q}
+        onChange={(e) => setQ(e.target.value)}
+        placeholder="Seite suchen…"
+        data-picker-search
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            step(1);
+          } else if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            step(-1);
+          } else if (e.key === 'Enter' && active) {
+            e.preventDefault();
+            (onEnter ?? onSelect)(active);
+          }
+        }}
+        className="mb-2 w-full rounded-lg border border-neutral-200 px-3 py-1.5 text-sm outline-none focus:border-neutral-400"
+      />
+      <div ref={listRef} className="proto-scroll overflow-y-auto rounded-lg border border-neutral-100 p-1" style={{ maxHeight }}>
+        {rows.length === 0 && <div className="px-2 py-3 text-sm text-neutral-400">Keine Seite heißt so.</div>}
+        {rows.map(({ page, depth }) => {
+          const reason = disabledReason(page);
+          const type = typeById(season, page.typeId);
+          const path = query ? pathTo(season, page.id).slice(1, -1) : [];
+          const isSel = selected === page.id;
+          const isActive = active === page.id;
+          return (
+            <button
+              key={page.id}
+              type="button"
+              disabled={!!reason}
+              data-pick-page={page.id}
+              onClick={() => onSelect(page.id)}
+              onMouseEnter={() => !reason && setActive(page.id)}
+              className={`flex w-full items-center gap-2 rounded-md py-1 pr-2 text-left text-sm disabled:cursor-default ${
+                isSel ? 'bg-neutral-900 text-white' : isActive ? 'bg-neutral-100' : ''
+              } ${reason ? 'text-neutral-300' : ''}`}
+              style={{ paddingLeft: 8 + (query ? 0 : depth * 14) }}
+            >
+              <TypeIcon icon={type.icon} color={type.color} size="sm" />
+              <span className="min-w-0 flex-1 truncate">
+                {page.name}
+                {path.length > 0 && <span className={`ml-1.5 text-xs ${isSel ? 'text-white/60' : 'text-neutral-400'}`}>in {path.map((p) => p.name).join(' › ')}</span>}
+              </span>
+              {page.code && <CodeBadge code={page.code} color={pageColor(season, page)} />}
+              {reason && <span className="shrink-0 text-[11px] text-neutral-400">{reason}</span>}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+export function PagePicker({
+  season,
+  title,
+  intro,
+  disabledReason,
+  onPick,
+  onClose,
+}: {
+  season: Season;
+  title: string;
+  intro?: React.ReactNode;
+  disabledReason: (p: Page) => string | null;
+  onPick: (id: ID) => void;
+  onClose: () => void;
+}) {
+  return (
+    <Modal title={title} onClose={onClose} width="max-w-lg">
+      {intro && <p className="mb-3 text-sm text-neutral-500">{intro}</p>}
+      <PageTreeList season={season} onSelect={onPick} disabledReason={disabledReason} />
+      <p className="mt-2 text-xs text-neutral-400">↑ ↓ wählen · Enter übernimmt · Esc bricht ab</p>
+    </Modal>
+  );
+}
+

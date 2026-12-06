@@ -38,9 +38,22 @@ export interface EditCtxValue {
   renaming: ID | null;
   setRenaming: (id: ID | null) => void;
   rename: (bereichId: ID, title: string) => void;
+  /** „⋯" on a Bereich while arranging: move it, copy it to another season … */
+  menu: (bereichId: ID, anchor: DOMRect) => void;
 }
 
 export const EditCtx = createContext<EditCtxValue | null>(null);
+
+/** What a Gruppe needs from the grid while arranging: lift a child out, and where a drop would land. */
+export interface GridCtxValue {
+  beginChild: (e: React.PointerEvent, groupId: ID, childId: ID) => void;
+  /** The child currently lifted out of its Gruppe (rendered as a ghost by the grid). */
+  hiddenChild: ID | null;
+  /** A Bereich hovering over a Gruppe: insert before child `index` (or at the end). */
+  groupDrop: { groupId: ID; index: number; full: boolean } | null;
+}
+
+export const GridCtx = createContext<GridCtxValue | null>(null);
 
 // ---------------------------------------------------------------- primitives
 
@@ -281,12 +294,26 @@ export function ToastHost() {
       <div
         key={t.id}
         data-toast
-        className="proto-toast pointer-events-auto flex items-center gap-3 rounded-xl bg-neutral-900 py-2 pl-4 pr-2 text-sm text-white shadow-2xl"
+        className="proto-toast pointer-events-auto flex max-w-[min(860px,92vw)] items-center gap-3 rounded-xl bg-neutral-900 py-2 pl-4 pr-2 text-sm text-white shadow-2xl"
       >
         <span>{t.message}</span>
+        {t.action && (
+          <button
+            type="button"
+            data-toast-action
+            className="rounded-lg px-2.5 py-1 font-semibold text-white/85 hover:bg-white/10"
+            onClick={() => {
+              t.action!.run();
+              toastStore.dismiss();
+            }}
+          >
+            {t.action.label}
+          </button>
+        )}
         {t.undo && (
           <button
             type="button"
+            data-toast-undo
             className="rounded-lg px-2.5 py-1 font-semibold text-sky-300 hover:bg-white/10"
             onClick={t.undo}
           >

@@ -1,9 +1,9 @@
 /**
- * Data model of the core-v2 click-mockup (increment A).
+ * Data model of the core-v2 click-mockup (increments A and B).
  *
- * Throwaway: nothing here is the real schema. It is shaped so increment B can grow into it —
- * `Page.alsoUnder` is the „erscheint auch hier" reference, content rows carry a `pageId` so they
- * can move between pages, and a `Season` is a self-contained database like today's SQLite file.
+ * Throwaway: nothing here is the real schema. `Page.alsoUnder` is the „erscheint auch hier"
+ * reference, content rows carry a `pageId` so they can move between pages, and a `Season` is a
+ * self-contained database like today's SQLite file — types, templates and the task setup included.
  */
 import { hexToHsl, hslToHex, projectShade } from '../lib/colors';
 
@@ -30,11 +30,16 @@ export interface BereichConfig {
 export interface Bereich {
   id: ID;
   kind: BereichKind;
-  /** Grid units on the 12-column grid. Ignored for the children of a Gruppe. */
+  /** Column and width on the 12-column grid. Ignored for the children of a Gruppe. */
   x: number;
-  y: number;
   w: number;
-  h: number;
+  /**
+   * Order, not position: the grid is masonry, so where a Bereich ends up vertically depends on
+   * how tall the ones above it are on *this* page. Sorted by (y, x); only the order is compared.
+   */
+  y: number;
+  /** A fixed height in px, set by dragging the resize handle vertically. Absent = as tall as its content. */
+  fixedH?: number;
   /** Own heading; falls back to the kind's label. A Notiz with a title is a „named text Bereich". */
   title?: string;
   config: BereichConfig;
@@ -88,6 +93,7 @@ export interface Task {
   status: TaskStatus;
   due?: string;
   owner?: string;
+  category?: string;
 }
 
 export type EventKind = 'Probe' | 'Konzert' | 'Anreise' | 'Presse' | 'Workshop' | 'Frist' | 'Treffen';
@@ -119,10 +125,32 @@ export interface DocLink {
   note?: string;
 }
 
-/** One season = one database, as today. Types and templates live inside it. */
+export interface StatusDef {
+  id: TaskStatus;
+  label: string;
+  cls: string;
+}
+
+export interface TaskColumn {
+  id: ID;
+  label: string;
+  kind: 'Text' | 'Zahl' | 'Auswahl' | 'Datum';
+}
+
+/** What a season is set up with besides its types: today's task statuses, categories and custom columns. */
+export interface SeasonSetup {
+  statuses: StatusDef[];
+  categories: string[];
+  columns: TaskColumn[];
+}
+
+/** One season = one database, as today. Types, templates and the task setup live inside it. */
 export interface Season {
   id: ID;
   label: string;
+  /** Free text, e.g. „10.–19. Juli 2026". */
+  period?: string;
+  setup: SeasonSetup;
   types: PageType[];
   pages: Page[];
   tasks: Task[];
@@ -138,23 +166,27 @@ export interface KindMeta {
   hint: string;
   /** Roll-up Bereiche get the „inkl. Unterseiten" toggle. */
   rollup: boolean;
+  /** Start width in columns, and the narrowest it may be resized to. */
   w: number;
-  h: number;
   minW: number;
-  minH: number;
+  /** Height in px before the content has been measured — only ever seen for a frame. */
+  est: number;
 }
 
 export const KINDS: Record<BereichKind, KindMeta> = {
-  aufgaben: { label: 'Aufgaben', hint: 'Aufgabentabelle mit Status, Fälligkeit und Zuständigen', rollup: true, w: 8, h: 8, minW: 4, minH: 3 },
-  termine: { label: 'Termine', hint: 'Proben, Konzerte, Anreisen und Fristen', rollup: true, w: 5, h: 5, minW: 3, minH: 2 },
-  kontakte: { label: 'Kontakte', hint: 'Ansprechpersonen mit Rolle, E-Mail und Telefon', rollup: false, w: 4, h: 4, minW: 3, minH: 2 },
-  links: { label: 'Links & Dokumente', hint: 'Verträge, Rider, Pläne, Tabellen', rollup: false, w: 4, h: 4, minW: 3, minH: 2 },
-  notiz: { label: 'Notiz', hint: 'Freier Text mit eigenem Namen, z. B. „Technik & Ablauf"', rollup: false, w: 4, h: 4, minW: 2, minH: 2 },
-  unterseiten: { label: 'Unterseiten', hint: 'Karten der Seiten darunter, nach Typ filterbar', rollup: true, w: 12, h: 5, minW: 3, minH: 3 },
-  aufmerksamkeit: { label: 'Braucht Aufmerksamkeit', hint: 'Überfälliges und bald Fälliges', rollup: true, w: 6, h: 5, minW: 3, minH: 3 },
-  statistik: { label: 'Statistik', hint: 'Fortschritt, offen, überfällig, bald fällig', rollup: true, w: 12, h: 3, minW: 3, minH: 3 },
-  gruppe: { label: 'Gruppe', hint: 'Ein Kasten, der mehrere Bereiche zusammenfasst', rollup: false, w: 6, h: 6, minW: 4, minH: 3 },
+  aufgaben: { label: 'Aufgaben', hint: 'Aufgabentabelle mit Status, Fälligkeit und Zuständigen', rollup: true, w: 8, minW: 4, est: 320 },
+  termine: { label: 'Termine', hint: 'Proben, Konzerte, Anreisen und Fristen', rollup: true, w: 5, minW: 3, est: 200 },
+  kontakte: { label: 'Kontakte', hint: 'Ansprechpersonen mit Rolle, E-Mail und Telefon', rollup: false, w: 4, minW: 3, est: 160 },
+  links: { label: 'Links & Dokumente', hint: 'Verträge, Rider, Pläne, Tabellen', rollup: false, w: 4, minW: 3, est: 160 },
+  notiz: { label: 'Notiz', hint: 'Freier Text mit eigenem Namen, z. B. „Technik & Ablauf"', rollup: false, w: 4, minW: 2, est: 140 },
+  unterseiten: { label: 'Unterseiten', hint: 'Karten der Seiten darunter, nach Typ filterbar', rollup: true, w: 12, minW: 3, est: 200 },
+  aufmerksamkeit: { label: 'Braucht Aufmerksamkeit', hint: 'Überfälliges und bald Fälliges', rollup: true, w: 6, minW: 3, est: 220 },
+  statistik: { label: 'Statistik', hint: 'Fortschritt, offen, überfällig, bald fällig', rollup: true, w: 12, minW: 3, est: 130 },
+  gruppe: { label: 'Gruppe', hint: 'Ein Kasten, der mehrere Bereiche zusammenfasst', rollup: false, w: 6, minW: 4, est: 220 },
 };
+
+/** Kinds that only *show* something (their content belongs to other pages or is computed). */
+export const VIEW_KINDS: BereichKind[] = ['unterseiten', 'aufmerksamkeit', 'statistik'];
 
 export const KIND_ORDER: BereichKind[] = [
   'aufgaben',
@@ -168,6 +200,7 @@ export const KIND_ORDER: BereichKind[] = [
   'gruppe',
 ];
 
+/** Fallback statuses — a season's own live in `Season.setup.statuses`. */
 export const STATUS: Record<TaskStatus, { label: string; cls: string }> = {
   offen: { label: 'Offen', cls: 'bg-neutral-100 text-neutral-600' },
   arbeit: { label: 'In Arbeit', cls: 'bg-sky-100 text-sky-800' },
@@ -184,6 +217,30 @@ export const EVENT_KIND_COLOR: Record<EventKind, string> = {
   Frist: '#525252',
   Treffen: '#475569',
 };
+
+// ---------------------------------------------------------------- content items
+
+export type ItemKind = 'task' | 'event' | 'contact' | 'link';
+export type Coll = 'tasks' | 'events' | 'contacts' | 'links';
+
+export const ITEM_META: Record<ItemKind, { coll: Coll; bereich: BereichKind; label: string; plural: string }> = {
+  task: { coll: 'tasks', bereich: 'aufgaben', label: 'Aufgabe', plural: 'Aufgaben' },
+  event: { coll: 'events', bereich: 'termine', label: 'Termin', plural: 'Termine' },
+  contact: { coll: 'contacts', bereich: 'kontakte', label: 'Kontakt', plural: 'Kontakte' },
+  link: { coll: 'links', bereich: 'links', label: 'Link', plural: 'Links' },
+};
+
+export type AnyItem = Task | Ev | Contact | DocLink;
+
+export function findItem(s: Season, kind: ItemKind, id: ID): AnyItem | undefined {
+  return (s[ITEM_META[kind].coll] as AnyItem[]).find((x) => x.id === id);
+}
+
+export function itemLabel(kind: ItemKind, item: AnyItem): string {
+  if (kind === 'contact') return (item as Contact).name;
+  if (kind === 'link') return (item as DocLink).label;
+  return (item as Task | Ev).title;
+}
 
 // ---------------------------------------------------------------- ids
 
@@ -256,6 +313,28 @@ export function isWithin(s: Season, a: ID, b: ID): boolean {
   return false;
 }
 
+/** The page and everything below it, the page first. */
+export function subtree(s: Season, id: ID): Page[] {
+  const p = pageById(s, id);
+  return p ? [p, ...descendants(s, id)] : [];
+}
+
+/** Pages shown *also* under `id` — references, not children. */
+export function refsUnder(s: Season, id: ID): Page[] {
+  return s.pages.filter((p) => p.alsoUnder.includes(id)).sort((a, b) => a.name.localeCompare(b.name, 'de'));
+}
+
+/** Every page in sidebar order with its depth, the root first. */
+export function treeOrder(s: Season): { page: Page; depth: number }[] {
+  const out: { page: Page; depth: number }[] = [];
+  const walk = (p: Page, depth: number) => {
+    out.push({ page: p, depth });
+    for (const c of childrenOf(s, p.id)) walk(c, depth + 1);
+  };
+  walk(rootPage(s), 0);
+  return out;
+}
+
 /**
  * A page's accent: its own colour, else a deterministic shade of the nearest coloured ancestor
  * (today's project-shade rule, generalised to any depth), else its type's colour.
@@ -282,20 +361,49 @@ export function layoutOf(s: Season, page: Page): Bereich[] {
   return page.layout ?? typeById(s, page.typeId).template;
 }
 
+/** Reading order of a layout: by order key, then column. */
+export function ordered<T extends { x: number; y: number }>(items: T[]): T[] {
+  return [...items].sort((a, b) => a.y - b.y || a.x - b.x);
+}
+
+/** Compare layouts by what the user sees: order, columns, widths, fixed heights — not raw keys. */
 function canon(items: Bereich[]): string {
-  const norm = (b: Bereich): unknown => ({
+  const norm = (b: Bereich, i: number): unknown => ({
     id: b.id,
     kind: b.kind,
+    rank: i,
     x: b.x,
-    y: b.y,
     w: b.w,
-    h: b.h,
+    fixedH: b.fixedH ?? null,
     title: b.title ?? null,
     rollup: !!b.config.rollup,
     filter: [...(b.config.typeFilter ?? [])].sort(),
-    children: (b.children ?? []).map(norm),
+    children: (b.children ?? []).map((c) => norm(c, 0)),
   });
-  return JSON.stringify([...items].sort((a, b) => a.id.localeCompare(b.id)).map(norm));
+  return JSON.stringify(ordered(items).map(norm));
+}
+
+/** Find a Bereich anywhere in a layout — top level or inside a Gruppe. */
+export function findBereich(items: Bereich[], id: ID): { b: Bereich; groupId: ID | null } | undefined {
+  for (const b of items) {
+    if (b.id === id) return { b, groupId: null };
+    for (const c of b.children ?? []) if (c.id === id) return { b: c, groupId: b.id };
+  }
+  return undefined;
+}
+
+/** The first Bereich of a kind, top level or inside a Gruppe. */
+export function bereichOfKind(items: Bereich[], kind: BereichKind): Bereich | undefined {
+  for (const b of ordered(items)) {
+    if (b.kind === kind) return b;
+    for (const c of b.children ?? []) if (c.kind === kind) return c;
+  }
+  return undefined;
+}
+
+/** Re-number order keys 0, 1, 2 … in reading order. */
+export function renumbered(items: Bereich[]): Bereich[] {
+  return ordered(items).map((b, i) => ({ ...b, y: i }));
 }
 
 export function sameLayout(a: Bereich[], b: Bereich[]): boolean {

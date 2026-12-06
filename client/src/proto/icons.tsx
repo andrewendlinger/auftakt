@@ -131,3 +131,23 @@ export function ResetIcon({ className = 'h-3.5 w-3.5' }: P) {
     </svg>
   );
 }
+
+/** The macOS alias arrow: a curved arrow out of a corner — „this is a reference, not the thing". */
+export function AliasIcon({ className = 'h-3.5 w-3.5' }: P) {
+  return (
+    <svg className={className} {...common}>
+      <path d="M6 18V13a5 5 0 0 1 5-5h7" />
+      <path d="M14 4l4 4-4 4" />
+    </svg>
+  );
+}
+
+/** Two overlapping windows — „in neuem Fenster öffnen". */
+export function WindowsIcon({ className = 'h-3.5 w-3.5' }: P) {
+  return (
+    <svg className={className} {...common}>
+      <rect x="8" y="8" width="13" height="11" rx="2" />
+      <path d="M16 8V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h3" />
+    </svg>
+  );
+}

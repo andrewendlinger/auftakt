@@ -6,21 +6,29 @@
  * it nothing on the page can be moved. The first change to a page that follows its type's
  * template gives the page its own layout; a change that makes it equal to the template again
  * hands it back to the template.
+ *
+ * The page itself can be picked up by the icon in its header — onto a page in the sidebar (move
+ * it there) or into another window's sidebar (copy or move it to that window's season).
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { withAlpha } from '../lib/colors';
-import { ArrowLeftIcon, ArrowRightIcon, PencilIcon, PlusIcon } from '../components/icons';
+import { ArrowLeftIcon, ArrowRightIcon, PencilIcon, PlusIcon, XIcon } from '../components/icons';
 import { Catalog, AdoptTemplateDialog } from './dialogs';
-import { firstFit, settle } from './gridLayout';
+import { beginDrag, pageDropProps, useDropHover } from './dnd';
+import { flow, shortestFit } from './gridLayout';
 import { Grid } from './Grid';
-import { ResetIcon, TemplateIcon } from './icons';
+import { AliasIcon, ResetIcon, TemplateIcon } from './icons';
+import { contentMenu, pageMenu } from './menus';
 import {
   bereichTitle,
   cloneLayout,
   KINDS,
   layoutOf,
+  ordered,
+  pageById,
   pageColor,
   pathTo,
+  renumbered,
   typeById,
   uid,
   type Bereich,
@@ -28,9 +36,12 @@ import {
   type ID,
   type Page,
 } from './model';
+import { overlay } from './overlay';
 import {
   adoptAsTemplate,
+  moveBereichToPage,
   patchPage,
+  removeReference,
   renameBereich,
   resetToTemplate,
   setLayout,
@@ -82,7 +93,7 @@ export function PageView({ page, scroller }: { page: Page; scroller: HTMLElement
 
   const remove = (id: ID) => {
     const b = layout.find((x) => x.id === id);
-    const next = settle(layout.filter((x) => x.id !== id)) as Bereich[];
+    const next = renumbered(layout.filter((x) => x.id !== id));
     setLayoutUndoable(season.id, page.id, next, `„${b ? bereichTitle(season, b) : 'Bereich'}" entfernt`);
   };
 
@@ -94,7 +105,6 @@ export function PageView({ page, scroller }: { page: Page; scroller: HTMLElement
       x: 0,
       y: 0,
       w: m.w,
-      h: m.h,
       title: kind === 'notiz' ? 'Neue Notiz' : kind === 'gruppe' ? 'Neue Gruppe' : undefined,
       config: kind === 'aufmerksamkeit' || kind === 'statistik' ? { rollup: true } : {},
       children: kind === 'gruppe' ? [] : undefined,
@@ -102,16 +112,51 @@ export function PageView({ page, scroller }: { page: Page; scroller: HTMLElement
     if (catalog?.groupId) {
       const next = cloneLayout(layout);
       const g = next.find((x) => x.id === catalog.groupId);
-      if (g) g.children = [...(g.children ?? []), { ...fresh, x: 0, y: 0, w: 0, h: 0, children: undefined }];
+      if (g) g.children = [...(g.children ?? []), { ...fresh, x: 0, y: 0, w: 0, children: undefined }];
       commit(next);
       setHighlight(catalog.groupId);
     } else {
-      const pos = firstFit(layout, fresh.w, fresh.h);
-      commit([...layout, { ...fresh, ...pos }]);
+      // Where it would sit highest, by the heights the tiles have on screen right now.
+      const placed = flow(
+        ordered(layout).map((b, i) => ({
+          id: b.id,
+          x: b.x,
+          w: b.w,
+          key: i,
+          h: document.querySelector<HTMLElement>(`[data-tile="${b.id}"]`)?.offsetHeight ?? KINDS[b.kind].est,
+        })),
+      );
+      const x = shortestFit(placed, fresh.w);
+      commit([...layout, { ...fresh, x, y: layout.length }]);
       setHighlight(fresh.id);
       if (kind === 'notiz' || kind === 'gruppe') setRenaming(fresh.id);
     }
     setCatalog(null);
+  };
+
+  const bereichMenu = (id: ID, anchor: DOMRect) => {
+    const b = layout.find((x) => x.id === id);
+    if (!b) return;
+    overlay.open({
+      type: 'menu',
+      anchor,
+      title: bereichTitle(season, b),
+      entries: [
+        ...contentMenu({ kind: 'bereich', seasonId: season.id, pageId: page.id, id }),
+        ...(b.fixedH !== undefined
+          ? [
+              {
+                label: 'Höhe automatisch',
+                hint: 'So hoch wie der Inhalt',
+                tag: 'auto-height',
+                separator: true,
+                run: () => commit(layout.map((x) => (x.id === id ? { ...x, fixedH: undefined } : x))),
+              },
+            ]
+          : []),
+        { label: 'Entfernen', tag: 'remove', separator: b.fixedH === undefined, run: () => remove(id) },
+      ],
+    });
   };
 
   const removeFromGroup = (groupId: ID, childId: ID) => {
@@ -122,11 +167,14 @@ export function PageView({ page, scroller }: { page: Page; scroller: HTMLElement
     setLayoutUndoable(season.id, page.id, next, `„${child ? bereichTitle(season, child) : 'Bereich'}" aus der Gruppe entfernt`);
   };
 
+  const bereichMenuRef = useRef(bereichMenu);
+  bereichMenuRef.current = bereichMenu;
   const editCtx = useMemo(
     () => ({
       renaming,
       setRenaming,
       rename: (bereichId: ID, title: string) => renameBereich(season.id, page.id, bereichId, title),
+      menu: (bereichId: ID, anchor: DOMRect) => bereichMenuRef.current(bereichId, anchor),
     }),
     [renaming, season.id, page.id],
   );
@@ -146,7 +194,9 @@ export function PageView({ page, scroller }: { page: Page; scroller: HTMLElement
         <div className="ml-auto flex items-center gap-2">
           {editing ? (
             <>
-              <span className="hidden text-xs text-neutral-400 2xl:inline">Ziehen verschiebt · Ecke ändert die Größe · Esc beendet</span>
+              <span className="hidden text-xs text-neutral-400 2xl:inline">
+                Ziehen verschiebt · auf eine Seite im Baum ziehen bringt ihn dorthin · Ecke: Breite, nach unten: feste Höhe · Esc beendet
+              </span>
               <Btn variant="subtle" onClick={() => setCatalog({ groupId: null })} data-add-bereich>
                 <PlusIcon className="h-4 w-4" /> Bereich
               </Btn>
@@ -158,15 +208,28 @@ export function PageView({ page, scroller }: { page: Page; scroller: HTMLElement
               </Btn>
             </>
           ) : (
-            <Btn
-              variant="subtle"
-              onClick={() => setEditing(true)}
-              disabled={cols < 12}
-              title={cols < 12 ? 'Zum Anordnen das Fenster breiter ziehen' : 'Bereiche anordnen, hinzufügen, entfernen'}
-              data-edit
-            >
-              <PencilIcon className="h-3.5 w-3.5" /> Bearbeiten
-            </Btn>
+            <>
+              <Btn
+                variant="subtle"
+                onClick={() => setEditing(true)}
+                disabled={cols < 12}
+                title={cols < 12 ? 'Zum Anordnen das Fenster breiter ziehen' : 'Bereiche anordnen, hinzufügen, entfernen'}
+                data-edit
+              >
+                <PencilIcon className="h-3.5 w-3.5" /> Bearbeiten
+              </Btn>
+              <Btn
+                variant="ghost"
+                className="px-2.5!"
+                data-page-menu
+                title="Verschieben, auch zeigen, in andere Saison …"
+                onClick={(e) =>
+                  overlay.open({ type: 'menu', anchor: e.currentTarget.getBoundingClientRect(), title: page.name, entries: pageMenu(season, page.id) })
+                }
+              >
+                ⋯
+              </Btn>
+            </>
           )}
         </div>
       </div>
@@ -181,7 +244,17 @@ export function PageView({ page, scroller }: { page: Page; scroller: HTMLElement
         <div className="flex flex-wrap items-start justify-between gap-4 px-6 pb-5 pt-5">
           <div className="flex min-w-0 flex-1 items-start gap-4">
             <span
-              className="mt-0.5 inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl text-2xl shadow-sm ring-2 ring-white"
+              draggable={page.parentId !== null}
+              data-page-drag={page.id}
+              onDragStart={(e) => beginDrag(e, { kind: 'page', seasonId: season.id, id: page.id, pageId: page.id, label: page.name, icon: type.icon })}
+              title={
+                page.parentId !== null
+                  ? 'Ziehen: auf eine Seite im Baum (verschieben) oder in ein Fenster mit einer anderen Saison (kopieren/verschieben)'
+                  : undefined
+              }
+              className={`mt-0.5 inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl text-2xl shadow-sm ring-2 ring-white ${
+                page.parentId !== null ? 'cursor-grab active:cursor-grabbing' : ''
+              }`}
               style={{ background: withAlpha(color, 0.22) }}
             >
               {type.icon}
@@ -201,6 +274,32 @@ export function PageView({ page, scroller }: { page: Page; scroller: HTMLElement
                 }}
               />
               <PageNotes notes={page.notes ?? ''} onSave={(notes) => patchPage(season.id, page.id, { notes })} />
+              {page.alsoUnder.length > 0 && (
+                <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-neutral-500" data-also-under-list>
+                  <AliasIcon className="h-3.5 w-3.5 text-sky-700" />
+                  Erscheint auch unter
+                  {page.alsoUnder.map((u) => {
+                    const up = pageById(season, u);
+                    if (!up) return null;
+                    return (
+                      <span key={u} data-also-under={u} className="inline-flex items-center gap-1 rounded-full bg-white/80 py-0.5 pl-2 pr-1 ring-1 ring-black/5">
+                        <button type="button" className="font-medium text-neutral-700 hover:underline" onClick={() => go(u)}>
+                          {up.name}
+                        </button>
+                        <button
+                          type="button"
+                          data-remove-ref={u}
+                          title="Verweis entfernen — die Seite bleibt, wo sie ist"
+                          className="rounded-full p-0.5 text-neutral-400 hover:bg-neutral-200 hover:text-neutral-700"
+                          onClick={() => removeReference(season.id, page.id, u)}
+                        >
+                          <XIcon className="h-3 w-3" />
+                        </button>
+                      </span>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           </div>
           <TemplateMarker
@@ -222,6 +321,7 @@ export function PageView({ page, scroller }: { page: Page; scroller: HTMLElement
           onRemove={remove}
           onAddToGroup={(groupId) => setCatalog({ groupId })}
           onRemoveFromGroup={removeFromGroup}
+          onToPage={(id, pageId) => moveBereichToPage(season.id, page.id, id, pageId)}
           onColumns={setCols}
         />
       </EditCtx.Provider>
@@ -319,6 +419,7 @@ function TemplateMarker({
 
 function Breadcrumbs({ trail, onGo }: { trail: Page[]; onGo: (id: ID) => void }) {
   const { season } = useSeason();
+  const hover = useDropHover();
   const iconBtn = 'rounded-lg px-1.5 py-1 text-neutral-400 transition hover:bg-neutral-200/60 hover:text-neutral-700';
   return (
     <nav className="flex min-w-0 flex-wrap items-center gap-2 text-sm text-neutral-500" data-breadcrumbs>
@@ -335,7 +436,14 @@ function Breadcrumbs({ trail, onGo }: { trail: Page[]; onGo: (id: ID) => void })
           const last = i === trail.length - 1;
           const t = typeById(season, p.typeId);
           return (
-            <span key={p.id} className="flex items-center gap-1" data-crumb={p.id}>
+            <span
+              key={p.id}
+              className={`flex items-center gap-1 rounded-md ${
+                hover?.pageId === p.id ? (hover.tone === 'invalid' ? 'ring-2 ring-red-300' : 'bg-sky-50 ring-2 ring-sky-500') : ''
+              }`}
+              data-crumb={p.id}
+              {...pageDropProps(season, p)}
+            >
               {last ? (
                 <span className="inline-flex items-center gap-1.5 rounded-md px-1 font-medium text-neutral-800">
                   <TypeIcon icon={t.icon} color={t.color} size="sm" />

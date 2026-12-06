@@ -1,21 +1,34 @@
 /**
  * The mockup's shell: the dark top bar with the season switcher, the page tree on the left, the
  * page on the right. Seasons stay separate databases; switching one swaps the whole tree.
+ *
+ * Each browser window is pinned to its own season (sessionStorage), like the real app's
+ * per-window seasons; „In neuem Fenster" in the switcher opens a second one. All windows share one
+ * store, so a page copied in one appears in the other at once.
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ChevronRightIcon } from '../components/icons';
+import { ChevronRightIcon, PlusIcon } from '../components/icons';
 import { NewPageMenu, NewTypeDialog } from './dialogs';
-import { SidebarIcon } from './icons';
+import { SidebarIcon, WindowsIcon } from './icons';
 import { pageById, rootPage, type ID } from './model';
+import { overlay } from './overlay';
+import { OverlayHost } from './OverlayHost';
 import { PageView } from './PageView';
 import { Sidebar } from './Sidebar';
-import { createPage, createType, navigate, resetMockup, setSidebarOpen, useProto, useRoute } from './store';
+import { createPage, createType, navigate, openWindow, resetMockup, setSidebarOpen, useProto, useRoute, useUi, windowSeason } from './store';
 import { Btn, Popover, SeasonCtx, ToastHost, type SeasonCtxValue } from './ui';
 
 export function App() {
   const st = useProto();
+  const { sidebarOpen } = useUi();
   const route = useRoute();
-  const seasonId = route.seasonId && st.seasons[route.seasonId] ? route.seasonId : st.seasonOrder[0]!;
+  const pinned = windowSeason();
+  const seasonId =
+    route.seasonId && st.seasons[route.seasonId]
+      ? route.seasonId
+      : pinned && st.seasons[pinned]
+        ? pinned
+        : st.seasonOrder[0]!;
   const season = st.seasons[seasonId]!;
   const page = pageById(season, route.pageId) ?? rootPage(season);
   const [scroller, setScroller] = useState<HTMLElement | null>(null);
@@ -23,8 +36,9 @@ export function App() {
   const [newPage, setNewPage] = useState<{ parentId: ID; anchor: DOMRect } | null>(null);
   const [newType, setNewType] = useState<{ after?: (typeId: ID) => void } | null>(null);
 
+  // Also pins the season for this window when it was opened on a link (navigate writes the pin first).
   useEffect(() => {
-    if (route.seasonId !== seasonId || route.pageId !== page.id) navigate(seasonId, page.id, true);
+    navigate(seasonId, page.id, true);
   }, [route.seasonId, route.pageId, seasonId, page.id]);
 
   useEffect(() => {
@@ -58,9 +72,9 @@ export function App() {
   return (
     <SeasonCtx.Provider value={ctx}>
       <div className="flex h-full flex-col">
-        <TopBar sidebarOpen={st.sidebarOpen} />
+        <TopBar sidebarOpen={sidebarOpen} />
         <div className="flex min-h-0 flex-1">
-          {st.sidebarOpen && <Sidebar currentId={page.id} />}
+          {sidebarOpen && <Sidebar currentId={page.id} />}
           <main ref={setScroller} className="proto-scroll relative min-w-0 flex-1 overflow-y-auto" data-main>
             <PageView key={`${season.id}:${page.id}`} page={page} scroller={scroller} />
           </main>
@@ -97,6 +111,7 @@ export function App() {
           }}
         />
       )}
+      <OverlayHost windowSeasonId={season.id} />
       <ToastHost />
     </SeasonCtx.Provider>
   );
@@ -117,7 +132,7 @@ function TopBar({ sidebarOpen }: { sidebarOpen: boolean }) {
       <span className="text-lg font-bold tracking-tight">Auftakt</span>
       <SeasonSwitcher />
       <span className="ml-auto hidden rounded-full border border-white/15 px-2.5 py-0.5 text-[11px] font-medium text-white/55 md:inline">
-        Klick-Mockup · Kern v2 · Inkrement A
+        Klick-Mockup · Kern v2 · Inkrement B
       </span>
       <ResetButton />
     </header>
@@ -148,24 +163,52 @@ function SeasonSwitcher() {
             const s = st.seasons[sid]!;
             const on = sid === current.id;
             return (
-              <button
-                key={sid}
-                type="button"
-                data-season={sid}
-                className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm hover:bg-neutral-100"
-                onClick={() => {
-                  setAnchor(null);
-                  if (!on) navigate(sid, rootPage(s).id);
-                }}
-              >
-                <span className="w-4 text-neutral-500">{on ? '✓' : ''}</span>
-                <span className={on ? 'font-semibold' : ''}>{s.label}</span>
-                <span className="ml-auto text-xs text-neutral-400">{s.pages.length} Seiten</span>
-              </button>
+              <div key={sid} className="group flex items-center gap-1 rounded-lg hover:bg-neutral-100">
+                <button
+                  type="button"
+                  data-season={sid}
+                  className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-left text-sm"
+                  onClick={() => {
+                    setAnchor(null);
+                    if (!on) navigate(sid, rootPage(s).id);
+                  }}
+                >
+                  <span className="w-4 shrink-0 text-neutral-500">{on ? '✓' : ''}</span>
+                  <span className="min-w-0">
+                    <span className={`block truncate ${on ? 'font-semibold' : ''}`}>{s.label}</span>
+                    {s.period && <span className="block truncate text-[11px] text-neutral-400">{s.period}</span>}
+                  </span>
+                  <span className="ml-auto shrink-0 text-xs text-neutral-400">{s.pages.length} Seiten</span>
+                </button>
+                <button
+                  type="button"
+                  data-open-window={sid}
+                  title={`${s.label} in einem neuen Fenster öffnen — z. B. neben diesem, um Seiten hinüberzuziehen`}
+                  className="mr-1 rounded-md p-1.5 text-neutral-400 opacity-0 transition hover:bg-white hover:text-neutral-800 group-hover:opacity-100"
+                  onClick={() => {
+                    setAnchor(null);
+                    openWindow(sid);
+                  }}
+                >
+                  <WindowsIcon />
+                </button>
+              </div>
             );
           })}
-          <div className="mx-2 mb-1 mt-1.5 border-t border-neutral-100 pt-1.5 text-[11px] leading-snug text-neutral-400">
-            Jede Saison bleibt eine eigene Datenbank. Seiten zwischen Saisons kopieren oder verschieben kommt in Inkrement B.
+          <div className="my-1 border-t border-neutral-100" />
+          <button
+            type="button"
+            data-new-season
+            className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm font-medium text-neutral-700 hover:bg-neutral-100"
+            onClick={() => {
+              setAnchor(null);
+              overlay.open({ type: 'new-season' });
+            }}
+          >
+            <PlusIcon className="h-3.5 w-3.5" /> Neue Saison…
+          </button>
+          <div className="mx-2 mb-1 mt-1 text-[11px] leading-snug text-neutral-400">
+            Jede Saison bleibt eine eigene Datenbank. Jedes Fenster zeigt seine eigene Saison; ⧉ öffnet eine daneben.
           </div>
         </Popover>
       )}

@@ -1,25 +1,28 @@
 /**
- * Fictional sample data for the mockup — two seasons, each its own little database.
+ * Fictional sample data for the mockup — three seasons, each its own little database.
  *
  * Contains Andre's example verbatim as reachable paths:
  *   Demofest 2026 › Projekt X › Künstler A › Projekt Z
  *   Demofest 2026 › Projekt X › Künstler B › Projekt Y
- * next to today's usual shape (Festival › Künstler › Projekte) and an artist with no project yet.
+ * next to today's usual shape (Festival › Künstler › Projekte), an artist with no project yet and
+ * one with six. Demofest 2027 has no Termine and no „Spielstätte" type (so copying the
+ * Tuchfabrik there creates the type); Demofest 2028 is empty — the obvious target to copy into.
  */
-import type { Bereich, Contact, DocLink, Ev, Page, PageType, Season, Task } from './model';
+import type { Bereich, Contact, DocLink, Ev, Page, PageType, Season, SeasonSetup, Task } from './model';
 import { dayOffset as d } from './model';
 
 // ---------------------------------------------------------------- default templates
 
-const B = (
-  id: string,
-  kind: Bereich['kind'],
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  extra: Partial<Bereich> = {},
-): Bereich => ({ id, kind, x, y, w, h, config: {}, ...extra });
+/** x and w in columns; y is the order key (see `Bereich.y`). Heights grow with the content. */
+const B = (id: string, kind: Bereich['kind'], x: number, y: number, w: number, extra: Partial<Bereich> = {}): Bereich => ({
+  id,
+  kind,
+  x,
+  y,
+  w,
+  config: {},
+  ...extra,
+});
 
 /**
  * Festival — the season's front page. Urgent first: what is late or due soon and what happens
@@ -28,11 +31,12 @@ const B = (
  * season documents beside them.
  */
 const festivalTemplate = (): Bereich[] => [
-  B('f-aufm', 'aufmerksamkeit', 0, 0, 7, 6, { config: { rollup: true } }),
-  B('f-termine', 'termine', 7, 0, 5, 6, { title: 'Nächste Termine', config: { rollup: true } }),
-  B('f-kuenstler', 'unterseiten', 0, 6, 12, 5, { config: { rollup: true, typeFilter: ['kuenstler'] } }),
-  B('f-aufgaben', 'aufgaben', 0, 11, 8, 8, { title: 'Festival-Aufgaben' }),
-  B('f-docs', 'links', 8, 11, 4, 8, { title: 'Dokumente' }),
+  B('f-aufm', 'aufmerksamkeit', 0, 0, 7, { config: { rollup: true } }),
+  // A whole season's Termine would run the rail far down the page — the template fixes its height.
+  B('f-termine', 'termine', 7, 0, 5, { title: 'Nächste Termine', fixedH: 468, config: { rollup: true } }),
+  B('f-kuenstler', 'unterseiten', 0, 6, 12, { config: { rollup: true, typeFilter: ['kuenstler'] } }),
+  B('f-aufgaben', 'aufgaben', 0, 11, 8, { title: 'Festival-Aufgaben' }),
+  B('f-docs', 'links', 8, 11, 4, { title: 'Dokumente' }),
 ];
 
 /**
@@ -41,10 +45,10 @@ const festivalTemplate = (): Bereich[] => [
  * roll-ups by default: in real use they were hidden on most artist pages; „+ Bereich" has them.
  */
 const kuenstlerTemplate = (): Bereich[] => [
-  B('k-projekte', 'unterseiten', 0, 0, 8, 5, { title: 'Projekte', config: { typeFilter: ['projekt'] } }),
-  B('k-kontakte', 'kontakte', 8, 0, 4, 5),
-  B('k-aufgaben', 'aufgaben', 0, 5, 8, 8),
-  B('k-docs', 'links', 8, 5, 4, 8, { title: 'Dokumente' }),
+  B('k-projekte', 'unterseiten', 0, 0, 8, { title: 'Projekte', config: { typeFilter: ['projekt'] } }),
+  B('k-kontakte', 'kontakte', 8, 0, 4),
+  B('k-aufgaben', 'aufgaben', 0, 5, 8),
+  B('k-docs', 'links', 8, 5, 4, { title: 'Dokumente' }),
 ];
 
 /**
@@ -54,34 +58,85 @@ const kuenstlerTemplate = (): Bereich[] => [
  * page in real use, so they are not here.
  */
 const projektTemplate = (): Bereich[] => [
-  B('p-technik', 'notiz', 0, 0, 7, 6, { title: 'Technik & Ablauf' }),
-  B('p-termine', 'termine', 7, 0, 5, 3),
-  B('p-kontakte', 'kontakte', 7, 3, 5, 3),
-  B('p-aufgaben', 'aufgaben', 0, 6, 8, 8),
-  B('p-docs', 'links', 8, 6, 4, 8, { title: 'Dokumente' }),
+  B('p-technik', 'notiz', 0, 0, 7, { title: 'Technik & Ablauf' }),
+  B('p-termine', 'termine', 7, 0, 5),
+  B('p-kontakte', 'kontakte', 7, 3, 5),
+  B('p-aufgaben', 'aufgaben', 0, 6, 8),
+  B('p-docs', 'links', 8, 6, 4, { title: 'Dokumente' }),
 ];
 
 /** A user-defined type, seeded so the mockup shows one — and a Gruppe in a template. */
 const spielstaetteTemplate = (): Bereich[] => [
-  B('s-anfahrt', 'notiz', 0, 0, 6, 4, { title: 'Anfahrt & Zugang' }),
-  B('s-kontakte', 'kontakte', 6, 0, 6, 4),
-  B('s-technik', 'gruppe', 0, 4, 12, 5, {
+  B('s-anfahrt', 'notiz', 0, 0, 6, { title: 'Anfahrt & Zugang' }),
+  B('s-kontakte', 'kontakte', 6, 0, 6),
+  B('s-technik', 'gruppe', 0, 4, 12, {
     title: 'Technik',
     children: [
-      B('s-buehne', 'notiz', 0, 0, 0, 0, { title: 'Bühne & Strom' }),
-      B('s-plaene', 'links', 0, 0, 0, 0, { title: 'Pläne' }),
+      B('s-buehne', 'notiz', 0, 0, 0, { title: 'Bühne & Strom' }),
+      B('s-plaene', 'links', 0, 0, 0, { title: 'Pläne' }),
     ],
   }),
-  B('s-aufgaben', 'aufgaben', 0, 9, 12, 6),
+  B('s-aufgaben', 'aufgaben', 0, 9, 12),
 ];
 
-function baseTypes(): PageType[] {
+/** The three types every season has from the start, with the default templates. */
+export function builtinTypes(): PageType[] {
   return [
     { id: 'festival', name: 'Festival', plural: 'Festivals', icon: '🎪', color: '#be123c', builtin: true, template: festivalTemplate() },
     { id: 'kuenstler', name: 'Künstler', plural: 'Künstler', icon: '🎤', color: '#2563eb', builtin: true, template: kuenstlerTemplate() },
     { id: 'projekt', name: 'Projekt', plural: 'Projekte', icon: '📋', color: '#059669', builtin: true, template: projektTemplate() },
+  ];
+}
+
+function baseTypes(): PageType[] {
+  return [
+    ...builtinTypes(),
     { id: 'spielstaette', name: 'Spielstätte', plural: 'Spielstätten', icon: '🏛️', color: '#b45309', builtin: false, template: spielstaetteTemplate() },
   ];
+}
+
+/** A fresh season's task setup — what „Einrichtung übernehmen" replaces with the source season's. */
+export function defaultSetup(): SeasonSetup {
+  return {
+    statuses: [
+      { id: 'offen', label: 'Offen', cls: 'bg-neutral-100 text-neutral-600' },
+      { id: 'arbeit', label: 'In Arbeit', cls: 'bg-sky-100 text-sky-800' },
+      { id: 'warten', label: 'Wartet', cls: 'bg-violet-100 text-violet-800' },
+      { id: 'erledigt', label: 'Erledigt', cls: 'bg-emerald-100 text-emerald-800' },
+    ],
+    categories: [],
+    columns: [],
+  };
+}
+
+/** Demofest's own setup, grown over the years — the thing nobody wants to rebuild every season. */
+function demofestSetup(): SeasonSetup {
+  return {
+    statuses: [
+      { id: 'offen', label: 'Offen', cls: 'bg-neutral-100 text-neutral-600' },
+      { id: 'arbeit', label: 'In Arbeit', cls: 'bg-sky-100 text-sky-800' },
+      { id: 'warten', label: 'Wartet auf Antwort', cls: 'bg-violet-100 text-violet-800' },
+      { id: 'erledigt', label: 'Erledigt', cls: 'bg-emerald-100 text-emerald-800' },
+    ],
+    categories: ['Verträge', 'Technik', 'Logistik', 'Presse', 'Finanzen', 'Programm'],
+    columns: [
+      { id: 'col-budget', label: 'Budget', kind: 'Zahl' },
+      { id: 'col-ort', label: 'Spielort', kind: 'Auswahl' },
+    ],
+  };
+}
+
+const CATEGORY_HINTS: [RegExp, string][] = [
+  [/vertrag|honorar|gegenzeichnen|gema/i, 'Verträge'],
+  [/rider|bühne|licht|flügel|technik|strom|toiletten|brandschutz|raumplan|instrumente/i, 'Technik'],
+  [/hotel|shuttle|reise|catering|helfer|anreise/i, 'Logistik'],
+  [/presse|plakat|anzeigen|programmheft|foto/i, 'Presse'],
+  [/förder|ticket|budget|abrechnen/i, 'Finanzen'],
+  [/programm|werkeinführung|ablauf|probenplan/i, 'Programm'],
+];
+
+function categorize(tasks: Task[]): Task[] {
+  return tasks.map((t) => ({ ...t, category: CATEGORY_HINTS.find(([re]) => re.test(t.title))?.[1] }));
 }
 
 // ---------------------------------------------------------------- builders
@@ -177,12 +232,12 @@ function season2026(): Season {
       },
       // Projekt X has its own layout: the template plus „Beteiligte Künstler" on top.
       layout: [
-        B('px-kuenstler', 'unterseiten', 0, 0, 12, 4, { title: 'Beteiligte Künstler', config: { typeFilter: ['kuenstler'] } }),
-        B('p-technik', 'notiz', 0, 4, 7, 6, { title: 'Technik & Ablauf' }),
-        B('p-termine', 'termine', 7, 4, 5, 3, { config: { rollup: true } }),
-        B('p-kontakte', 'kontakte', 7, 7, 5, 3),
-        B('p-aufgaben', 'aufgaben', 0, 10, 8, 8),
-        B('p-docs', 'links', 8, 10, 4, 8, { title: 'Dokumente' }),
+        B('px-kuenstler', 'unterseiten', 0, 0, 12, { title: 'Beteiligte Künstler', config: { typeFilter: ['kuenstler'] } }),
+        B('p-technik', 'notiz', 0, 4, 7, { title: 'Technik & Ablauf' }),
+        B('p-termine', 'termine', 7, 4, 5, { config: { rollup: true } }),
+        B('p-kontakte', 'kontakte', 7, 7, 5),
+        B('p-aufgaben', 'aufgaben', 0, 10, 8),
+        B('p-docs', 'links', 8, 10, 4, { title: 'Dokumente' }),
       ],
     }),
     page('ka', 'kuenstler', 'px', 0, 'Künstler A', {
@@ -208,7 +263,17 @@ function season2026(): Season {
         'p-technik': 'Moderation führt ein, danach durchgehend ca. 70 Minuten.\nAufstellung im Halbkreis, 8 Mikrofone auf Stativ.',
       },
     }),
-    page('tuch', 'spielstaette', 'fest26', 3, 'Alte Tuchfabrik', {
+    page('jso', 'kuenstler', 'fest26', 3, 'Jugendsinfonieorchester', {
+      color: '#0f8b8d',
+      notes: '80 Jugendliche, sechs Formate über das ganze Festival verteilt',
+    }),
+    page('jso1', 'projekt', 'jso', 0, 'Abschlusskonzert', { code: 'JSO1' }),
+    page('jso2', 'projekt', 'jso', 1, 'Kinderkonzert', { code: 'JSO2' }),
+    page('jso3', 'projekt', 'jso', 2, 'Offene Probe', { code: 'JSO3' }),
+    page('jso4', 'projekt', 'jso', 3, 'Kammermusik im Park', { code: 'JSO4' }),
+    page('jso5', 'projekt', 'jso', 4, 'Dirigierworkshop', { code: 'JSO5' }),
+    page('jso6', 'projekt', 'jso', 5, 'Instrumentenkarussell', { code: 'JSO6' }),
+    page('tuch', 'spielstaette', 'fest26', 4, 'Alte Tuchfabrik', {
       notes: 'Industriehalle, 420 Plätze unbestuhlt · Spielort für Projekt X',
       texts: {
         's-anfahrt':
@@ -264,6 +329,11 @@ function season2026(): Season {
   t('py', 'Ablauf Y mit der Moderation abstimmen', 'offen', 0, 'Mira');
   t('py', 'Catering Künstlergarderobe', 'erledigt', -1, 'Jonas');
 
+  t('jso', 'Probenräume für 80 Personen', 'arbeit', 6, 'Jonas');
+  t('jso1', 'Programmfolge mit der Dirigentin', 'offen', 10, 'Mira');
+  t('jso2', 'Moderation Kinderkonzert anfragen', 'offen', 12, 'Lena');
+  t('jso5', 'Teilnehmerliste schließen', 'offen', -1, 'Lena');
+
   t('tuch', 'Brandschutzbegehung', 'offen', 21, 'Tobias');
   t('tuch', 'Mobile Toiletten bestellen', 'arbeit', 15, 'Jonas');
 
@@ -314,12 +384,26 @@ function season2026(): Season {
     link('tuch', 'Hängepunkte', 'https://example.org/tuchfabrik-rigging.pdf'),
   ];
 
-  return { id: 's2026', label: 'Demofest 2026', types: baseTypes(), pages, tasks, events, contacts, links };
+  return {
+    id: 's2026',
+    label: 'Demofest 2026',
+    period: '10.–19. Juli 2026',
+    setup: demofestSetup(),
+    types: baseTypes(),
+    pages,
+    tasks: categorize(tasks),
+    events,
+    contacts,
+    links,
+  };
 }
 
 // ---------------------------------------------------------------- Demofest 2027
 
-/** Early planning: a smaller tree and — as in one real season — no Termine at all yet. */
+/**
+ * Early planning: a smaller tree and — as in one real season — no Termine at all yet. Set up
+ * before the Spielstätte type existed, so copying a Spielstätte here has to bring the type along.
+ */
 function season2027(): Season {
   const pages: Page[] = [
     page('fest27', 'festival', null, 0, 'Demofest 2027', { notes: 'Planung läuft · Zeitraum noch offen' }),
@@ -347,10 +431,38 @@ function season2027(): Season {
     link('fest27', 'Budget 2027 (Entwurf)', 'https://example.org/budget-2027'),
     link('nq27', 'Repertoireliste', 'https://example.org/nq-repertoire.pdf'),
   ];
-  return { id: 's2027', label: 'Demofest 2027', types: baseTypes(), pages, tasks, events: [], contacts, links };
+  return {
+    id: 's2027',
+    label: 'Demofest 2027',
+    period: 'Juli 2027, Zeitraum offen',
+    setup: demofestSetup(),
+    types: builtinTypes(),
+    pages,
+    tasks: categorize(tasks),
+    events: [],
+    contacts,
+    links,
+  };
+}
+
+// ---------------------------------------------------------------- Demofest 2028 (leer)
+
+/** Nothing but the festival page — the obvious target for „Kopieren nach Saison…". */
+function season2028(): Season {
+  return {
+    id: 's2028',
+    label: 'Demofest 2028 (leer)',
+    setup: defaultSetup(),
+    types: builtinTypes(),
+    pages: [page('fest28', 'festival', null, 0, 'Demofest 2028', { notes: 'Noch leer — Seiten aus 2026 oder 2027 hierher kopieren' })],
+    tasks: [],
+    events: [],
+    contacts: [],
+    links: [],
+  };
 }
 
 export function seedSeasons(): Season[] {
   n = 0;
-  return [season2026(), season2027()];
+  return [season2026(), season2027(), season2028()];
 }

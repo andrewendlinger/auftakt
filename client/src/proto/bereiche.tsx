@@ -2,13 +2,16 @@
  * What each Bereich shows. Believable, not functional: the task list ticks, the Notiz can be
  * typed into, everything else is read-only fake content drawn from the season's rows.
  *
- * Content belongs to *pages* (`pageId` on every row), a Bereich is only a view onto it — the
- * shape increment B needs to move rows between pages and to show a page „also here".
+ * Content belongs to *pages* (`pageId` on every row), a Bereich is only a view onto it. Every row
+ * — task, Termin, contact, link — can be dragged onto another page (natively, so also into a
+ * second window) and has a „⋯" with „Verschieben nach…" and the season moves.
  */
 import { useContext, useMemo, useState, type ReactNode } from 'react';
 import { daysUntil, formatTime, parseLocal, todayUtcMs, weekdayShort } from '../lib/dates';
 import { withAlpha } from '../lib/colors';
 import { LinkIcon, PencilIcon, PlusIcon } from '../components/icons';
+import { beginDrag, pageDropProps } from './dnd';
+import { contentMenu, refMenu } from './menus';
 import {
   bereichTitle,
   childrenOf,
@@ -16,21 +19,26 @@ import {
   duePhrase,
   EVENT_KIND_COLOR,
   initials,
+  itemLabel,
   KINDS,
   pageById,
   pageColor,
   pathTo,
+  refsUnder,
   STATUS,
   typeById,
+  type AnyItem,
   type Bereich,
   type ID,
+  type ItemKind,
   type Page,
   type Season,
   type Task,
 } from './model';
-import { AlertIcon, BoxIcon, CalendarIcon, CardsIcon, ChartIcon, CheckSquareIcon, NoteIcon, UsersIcon } from './icons';
+import { AliasIcon, AlertIcon, BoxIcon, CalendarIcon, CardsIcon, ChartIcon, CheckSquareIcon, NoteIcon, UsersIcon } from './icons';
+import { overlay, pointAnchor } from './overlay';
 import { addTask, setBereichConfig, setPageText, setTaskStatus } from './store';
-import { CodeBadge, EditCtx, EmptyLine, PageChip, Toggle, useSeason } from './ui';
+import { CodeBadge, EditCtx, EmptyLine, GridCtx, PageChip, Toggle, useSeason } from './ui';
 
 export interface BereichProps {
   b: Bereich;
@@ -38,6 +46,42 @@ export interface BereichProps {
   editing: boolean;
   /** Rendered pixel width — a Gruppe lays its children out side by side only when there is room. */
   width: number;
+  /** As tall as the content (the default) — or a fixed height, with the content scrolling inside. */
+  auto: boolean;
+}
+
+const ITEM_ICON: Record<ItemKind, string> = { task: '☑︎', event: '📅', contact: '👤', link: '🔗' };
+
+/** Drag source + right-click menu for one content row. */
+function useItem(kind: ItemKind, item: AnyItem) {
+  const { season } = useSeason();
+  const target = { kind, seasonId: season.id, id: item.id } as const;
+  return {
+    row: {
+      draggable: true,
+      'data-item': `${kind}:${item.id}`,
+      onDragStart: (e: React.DragEvent) =>
+        beginDrag(e, { kind, seasonId: season.id, id: item.id, pageId: item.pageId, label: itemLabel(kind, item), icon: ITEM_ICON[kind] }),
+      onContextMenu: (e: React.MouseEvent) => {
+        e.preventDefault();
+        overlay.open({ type: 'menu', anchor: pointAnchor(e), title: itemLabel(kind, item), entries: contentMenu(target) });
+      },
+    },
+    menu: (
+      <button
+        type="button"
+        data-item-menu={`${kind}:${item.id}`}
+        title="Verschieben, kopieren …"
+        aria-label="Weitere Aktionen"
+        className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-neutral-400 opacity-0 transition hover:bg-neutral-100 hover:text-neutral-800 focus-visible:opacity-100 group-hover:opacity-100"
+        onClick={(e) =>
+          overlay.open({ type: 'menu', anchor: e.currentTarget.getBoundingClientRect(), title: itemLabel(kind, item), entries: contentMenu(target) })
+        }
+      >
+        ⋯
+      </button>
+    ),
+  };
 }
 
 /** The pages a Bereich draws from: the page alone, or the page and everything under it. */
@@ -49,7 +93,7 @@ function scopeOf(season: Season, page: Page, b: Bereich): Set<ID> {
 
 // ---------------------------------------------------------------- the card around every Bereich
 
-export function BereichCard({ b, page, editing, width, inGroup = false, onAddToGroup, onRemoveChild }: BereichProps & {
+export function BereichCard({ b, page, editing, width, auto, inGroup = false, onAddToGroup, onRemoveChild }: BereichProps & {
   inGroup?: boolean;
   onAddToGroup?: (anchor: DOMRect) => void;
   onRemoveChild?: (childId: ID) => void;
@@ -70,21 +114,26 @@ export function BereichCard({ b, page, editing, width, inGroup = false, onAddToG
       }
     />
   );
-  const body = <BereichBody b={b} page={page} editing={editing} width={width} onAddToGroup={onAddToGroup} onRemoveChild={onRemoveChild} />;
+  const body = (
+    <BereichBody b={b} page={page} editing={editing} width={width} auto={auto} onAddToGroup={onAddToGroup} onRemoveChild={onRemoveChild} />
+  );
   if (inGroup) {
     return (
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <div className={`flex min-w-0 flex-1 flex-col ${auto ? '' : 'min-h-0'}`}>
         <div className="mb-2 flex items-center justify-between gap-2">
           <h3 className="truncate text-xs font-semibold uppercase tracking-wide text-neutral-400">{title}</h3>
           {controls}
         </div>
-        <div className={`proto-scroll min-h-0 flex-1 ${editing ? 'overflow-hidden' : 'overflow-y-auto'}`}>{body}</div>
+        <div className={auto ? '' : `proto-scroll min-h-0 flex-1 ${editing ? 'overflow-hidden' : 'overflow-y-auto'}`}>{body}</div>
       </div>
     );
   }
   return (
     <div
-      className={`flex h-full flex-col rounded-2xl bg-white shadow-sm ring-1 ring-black/5 ${b.kind === 'gruppe' ? 'bg-neutral-50/80' : ''}`}
+      data-card={b.id}
+      className={`flex flex-col rounded-2xl bg-white shadow-sm ring-1 ring-black/5 ${auto ? '' : 'h-full'} ${
+        b.kind === 'gruppe' ? 'bg-neutral-50/80' : ''
+      }`}
     >
       <div className="flex items-center justify-between gap-2 px-4 pb-2 pt-3">
         {edit && edit.renaming === b.id ? (
@@ -115,12 +164,27 @@ export function BereichCard({ b, page, editing, width, inGroup = false, onAddToG
                 <PencilIcon className="h-3.5 w-3.5" />
               </button>
             )}
+            {editing && edit && (
+              <button
+                type="button"
+                data-bereich-menu={b.id}
+                title="Verschieben, kopieren …"
+                aria-label="Weitere Aktionen"
+                className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-base leading-none text-neutral-400 hover:bg-neutral-100 hover:text-neutral-700"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => edit.menu(b.id, e.currentTarget.getBoundingClientRect())}
+              >
+                ⋯
+              </button>
+            )}
           </h2>
         )}
         {controls}
       </div>
       <div
-        className={`proto-scroll min-h-0 flex-1 px-4 pb-3 ${editing ? 'pointer-events-none overflow-hidden' : 'overflow-y-auto'}`}
+        className={`px-4 pb-3 ${auto ? '' : 'proto-scroll min-h-0 flex-1'} ${
+          editing ? `pointer-events-none ${auto ? '' : 'overflow-hidden'}` : auto ? '' : 'overflow-y-auto'
+        }`}
       >
         {body}
       </div>
@@ -190,12 +254,42 @@ function OwnerDot({ name }: { name?: string }) {
   );
 }
 
-function Aufgaben({ b, page }: BereichProps) {
+function TaskRow({ t, sub, page }: { t: Task; sub: boolean; page: Page }) {
   const { season, go } = useSeason();
+  const { row, menu } = useItem('task', t);
+  const done = t.status === 'erledigt';
+  const days = daysUntil(t.due, todayUtcMs());
+  const late = !done && days != null && days < 0;
+  const owner = pageById(season, t.pageId);
+  const status = season.setup.statuses.find((x) => x.id === t.status) ?? { ...STATUS[t.status], id: t.status };
+  return (
+    <li className="group flex items-center gap-2.5 py-1.5" data-task={t.id} {...row}>
+      {sub && <span className="ml-1.5 h-4 w-3 shrink-0 rounded-bl border-b-2 border-l-2 border-neutral-200" />}
+      <input
+        type="checkbox"
+        checked={done}
+        onChange={() => setTaskStatus(season.id, t.id, done ? 'offen' : 'erledigt')}
+        className="h-4 w-4 shrink-0 cursor-pointer accent-neutral-800"
+        aria-label={`${t.title} erledigt`}
+      />
+      <span className={`min-w-0 flex-1 truncate text-sm ${done ? 'text-neutral-400 line-through' : 'text-neutral-800'}`}>{t.title}</span>
+      {t.category && <span className="hidden shrink-0 text-[11px] text-neutral-400 xl:inline">{t.category}</span>}
+      {owner && owner.id !== page.id && <PageChip season={season} page={owner} onGo={go} />}
+      <span className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium ${status.cls}`}>{status.label}</span>
+      <span className={`w-28 shrink-0 text-right text-xs tabular-nums ${late ? 'font-medium text-amber-700' : 'text-neutral-400'}`}>
+        {done ? '' : duePhrase(days)}
+      </span>
+      <OwnerDot name={t.owner} />
+      {menu}
+    </li>
+  );
+}
+
+function Aufgaben({ b, page }: BereichProps) {
+  const { season } = useSeason();
   const [draft, setDraft] = useState('');
   const scope = scopeOf(season, page, b);
   const tasks = season.tasks.filter((t) => scope.has(t.pageId));
-  const today = todayUtcMs();
   const tops = tasks
     .filter((t) => !t.parentTaskId || !tasks.some((p) => p.id === t.parentTaskId))
     .sort((x, y) => {
@@ -204,38 +298,6 @@ function Aufgaben({ b, page }: BereichProps) {
       return dx - dy || (x.due ?? '9999').localeCompare(y.due ?? '9999');
     });
   const open = tasks.filter((t) => t.status !== 'erledigt').length;
-
-  const row = (t: Task, sub: boolean) => {
-    const done = t.status === 'erledigt';
-    const days = daysUntil(t.due, today);
-    const late = !done && days != null && days < 0;
-    const owner = pageById(season, t.pageId);
-    return (
-      <li key={t.id} className="group flex items-center gap-2.5 py-1.5" data-task={t.id}>
-        {sub && <span className="ml-1.5 h-4 w-3 shrink-0 rounded-bl border-b-2 border-l-2 border-neutral-200" />}
-        <input
-          type="checkbox"
-          checked={done}
-          onChange={() => setTaskStatus(season.id, t.id, done ? 'offen' : 'erledigt')}
-          className="h-4 w-4 shrink-0 cursor-pointer accent-neutral-800"
-          aria-label={`${t.title} erledigt`}
-        />
-        <span className={`min-w-0 flex-1 truncate text-sm ${done ? 'text-neutral-400 line-through' : 'text-neutral-800'}`}>
-          {t.title}
-        </span>
-        {owner && owner.id !== page.id && <PageChip season={season} page={owner} onGo={go} />}
-        <span className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium ${STATUS[t.status].cls}`}>
-          {STATUS[t.status].label}
-        </span>
-        <span
-          className={`w-28 shrink-0 text-right text-xs tabular-nums ${late ? 'font-medium text-amber-700' : 'text-neutral-400'}`}
-        >
-          {done ? '' : duePhrase(days)}
-        </span>
-        <OwnerDot name={t.owner} />
-      </li>
-    );
-  };
 
   return (
     <div>
@@ -249,8 +311,12 @@ function Aufgaben({ b, page }: BereichProps) {
           {tops.map((t) => (
             <li key={t.id} className="list-none">
               <ul>
-                {row(t, false)}
-                {tasks.filter((c) => c.parentTaskId === t.id).map((c) => row(c, true))}
+                <TaskRow t={t} sub={false} page={page} />
+                {tasks
+                  .filter((c) => c.parentTaskId === t.id)
+                  .map((c) => (
+                    <TaskRow key={c.id} t={c} sub page={page} />
+                  ))}
               </ul>
             </li>
           ))}
@@ -279,47 +345,53 @@ function Aufgaben({ b, page }: BereichProps) {
 // ---------------------------------------------------------------- Termine
 
 function Termine({ b, page }: BereichProps) {
-  const { season, go } = useSeason();
+  const { season } = useSeason();
   const scope = scopeOf(season, page, b);
-  const today = todayUtcMs();
   const events = season.events
     .filter((e) => scope.has(e.pageId))
     .sort((x, y) => x.start.localeCompare(y.start));
   if (events.length === 0) return <EmptyLine>Keine Termine.</EmptyLine>;
   return (
     <ul className="divide-y divide-neutral-100">
-      {events.map((e) => {
-        const p = parseLocal(e.start);
-        const past = (daysUntil(e.start, today) ?? 0) < 0;
-        const owner = pageById(season, e.pageId);
-        return (
-          <li key={e.id} className={`flex items-start gap-3 py-2 ${past ? 'opacity-50' : ''}`}>
-            <div className="w-14 shrink-0 text-center leading-tight">
-              <div className="text-[11px] font-medium uppercase text-neutral-400">{weekdayShort(e.start)}</div>
-              <div className="text-sm font-semibold tabular-nums text-neutral-700">
-                {p ? `${String(p.d).padStart(2, '0')}.${String(p.mo).padStart(2, '0')}.` : ''}
-              </div>
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span
-                  className="rounded px-1.5 py-px text-[10px] font-semibold"
-                  style={{ background: withAlpha(EVENT_KIND_COLOR[e.kind], 0.12), color: EVENT_KIND_COLOR[e.kind] }}
-                >
-                  {e.kind}
-                </span>
-                <span className="truncate text-sm font-medium text-neutral-800">{e.title}</span>
-                {owner && owner.id !== page.id && <PageChip season={season} page={owner} onGo={go} />}
-              </div>
-              <div className="mt-0.5 text-xs text-neutral-400">
-                {p?.hasTime ? `${formatTime(e.start)} Uhr` : 'ganztägig'}
-                {e.location && <span className="italic"> · 📍 {e.location}</span>}
-              </div>
-            </div>
-          </li>
-        );
-      })}
+      {events.map((e) => (
+        <EventRow key={e.id} e={e} page={page} />
+      ))}
     </ul>
+  );
+}
+
+function EventRow({ e, page }: { e: Season['events'][number]; page: Page }) {
+  const { season, go } = useSeason();
+  const { row, menu } = useItem('event', e);
+  const p = parseLocal(e.start);
+  const past = (daysUntil(e.start, todayUtcMs()) ?? 0) < 0;
+  const owner = pageById(season, e.pageId);
+  return (
+    <li className={`group flex items-start gap-3 py-2 ${past ? 'opacity-50' : ''}`} data-event={e.id} {...row}>
+      <div className="w-14 shrink-0 text-center leading-tight">
+        <div className="text-[11px] font-medium uppercase text-neutral-400">{weekdayShort(e.start)}</div>
+        <div className="text-sm font-semibold tabular-nums text-neutral-700">
+          {p ? `${String(p.d).padStart(2, '0')}.${String(p.mo).padStart(2, '0')}.` : ''}
+        </div>
+      </div>
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span
+            className="rounded px-1.5 py-px text-[10px] font-semibold"
+            style={{ background: withAlpha(EVENT_KIND_COLOR[e.kind], 0.12), color: EVENT_KIND_COLOR[e.kind] }}
+          >
+            {e.kind}
+          </span>
+          <span className="truncate text-sm font-medium text-neutral-800">{e.title}</span>
+          {owner && owner.id !== page.id && <PageChip season={season} page={owner} onGo={go} />}
+        </div>
+        <div className="mt-0.5 text-xs text-neutral-400">
+          {p?.hasTime ? `${formatTime(e.start)} Uhr` : 'ganztägig'}
+          {e.location && <span className="italic"> · 📍 {e.location}</span>}
+        </div>
+      </div>
+      {menu}
+    </li>
   );
 }
 
@@ -331,28 +403,36 @@ function Kontakte({ page }: BereichProps) {
   const list = season.contacts.filter((c) => c.pageId === page.id);
   if (list.length === 0) return <EmptyLine>Noch keine Kontakte.</EmptyLine>;
   return (
-    <ul className="space-y-2.5">
+    <ul className="space-y-1.5">
       {list.map((c) => (
-        <li key={c.id} className="flex items-start gap-2.5">
-          <span
-            className="mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[11px] font-bold"
-            style={{ background: withAlpha(color, 0.16), color }}
-          >
-            {initials(c.name)}
-          </span>
-          <div className="min-w-0 leading-snug">
-            <div className="truncate text-sm">
-              <span className="font-medium text-neutral-800">{c.name}</span>
-              <span className="text-neutral-400"> · {c.role}</span>
-            </div>
-            <div className="flex flex-wrap gap-x-3 text-xs">
-              {c.email && <span className="truncate text-sky-700">{c.email}</span>}
-              {c.phone && <span className="tabular-nums text-neutral-500">{c.phone}</span>}
-            </div>
-          </div>
-        </li>
+        <ContactRow key={c.id} c={c} color={color} />
       ))}
     </ul>
+  );
+}
+
+function ContactRow({ c, color }: { c: Season['contacts'][number]; color: string }) {
+  const { row, menu } = useItem('contact', c);
+  return (
+    <li className="group -mx-1 flex items-start gap-2.5 rounded-lg px-1 py-1 hover:bg-neutral-50" data-contact={c.id} {...row}>
+      <span
+        className="mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[11px] font-bold"
+        style={{ background: withAlpha(color, 0.16), color }}
+      >
+        {initials(c.name)}
+      </span>
+      <div className="min-w-0 flex-1 leading-snug">
+        <div className="truncate text-sm">
+          <span className="font-medium text-neutral-800">{c.name}</span>
+          <span className="text-neutral-400"> · {c.role}</span>
+        </div>
+        <div className="flex flex-wrap gap-x-3 text-xs">
+          {c.email && <span className="truncate text-sky-700">{c.email}</span>}
+          {c.phone && <span className="tabular-nums text-neutral-500">{c.phone}</span>}
+        </div>
+      </div>
+      {menu}
+    </li>
   );
 }
 
@@ -365,17 +445,25 @@ function Links({ page }: BereichProps) {
   return (
     <ul className="space-y-1">
       {list.map((l) => (
-        <li key={l.id} className="flex items-start gap-2.5 rounded-lg px-1 py-1.5 hover:bg-neutral-50">
-          <span className="mt-0.5 text-neutral-400">
-            <LinkIcon />
-          </span>
-          <div className="min-w-0">
-            <div className="truncate text-sm font-medium text-sky-700">{l.label}</div>
-            <div className="truncate text-xs text-neutral-400">{l.note ?? l.url.replace(/^https?:\/\//, '')}</div>
-          </div>
-        </li>
+        <LinkRow key={l.id} l={l} />
       ))}
     </ul>
+  );
+}
+
+function LinkRow({ l }: { l: Season['links'][number] }) {
+  const { row, menu } = useItem('link', l);
+  return (
+    <li className="group -mx-1 flex items-start gap-2.5 rounded-lg px-1 py-1.5 hover:bg-neutral-50" data-link={l.id} {...row}>
+      <span className="mt-0.5 text-neutral-400">
+        <LinkIcon />
+      </span>
+      <div className="min-w-0 flex-1">
+        <div className="truncate text-sm font-medium text-sky-700">{l.label}</div>
+        <div className="truncate text-xs text-neutral-400">{l.note ?? l.url.replace(/^https?:\/\//, '')}</div>
+      </div>
+      {menu}
+    </li>
   );
 }
 
@@ -433,7 +521,15 @@ function taskStats(season: Season, ids: Set<ID>) {
 
 function Unterseiten({ b, page }: BereichProps) {
   const { season, go, openNewPage } = useSeason();
-  const candidates = b.config.rollup ? descendants(season, page.id) : childrenOf(season, page.id);
+  const real = b.config.rollup ? descendants(season, page.id) : childrenOf(season, page.id);
+  // References („erscheint auch hier") show next to the real subpages — under this page, and with
+  // „alle Ebenen" under any page below it.
+  const refHosts = b.config.rollup ? [page, ...real] : [page];
+  const realIds = new Set(real.map((p) => p.id));
+  const refs = [...new Map(refHosts.flatMap((h) => refsUnder(season, h.id)).map((p) => [p.id, p])).values()].filter(
+    (p) => !realIds.has(p.id) && p.id !== page.id,
+  );
+  const candidates = [...real, ...refs];
   const filter = b.config.typeFilter ?? [];
   const shown = filter.length ? candidates.filter((p) => filter.includes(p.typeId)) : candidates;
   const typesPresent = useMemo(
@@ -474,10 +570,21 @@ function Unterseiten({ b, page }: BereichProps) {
       ) : (
         <div className="grid gap-3" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(190px, 1fr))' }}>
           {shown.map((p) => (
-            <SubpageCard key={p.id} season={season} page={p} from={page} showPath={!!b.config.rollup} onGo={go} />
+            <SubpageCard key={p.id} season={season} page={p} from={page} showPath={!!b.config.rollup} alias={!realIds.has(p.id)} onGo={go} />
           ))}
         </div>
       )}
+      <div className="mt-2 flex justify-end">
+        <button
+          type="button"
+          data-show-here={page.id}
+          title="Eine Seite, die woanders liegt, zusätzlich hier zeigen"
+          className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-medium text-neutral-400 hover:bg-neutral-100 hover:text-neutral-700"
+          onClick={() => overlay.open({ type: 'show-here', seasonId: season.id, pageId: page.id })}
+        >
+          <AliasIcon className="h-3 w-3" /> Hier auch zeigen…
+        </button>
+      </div>
     </div>
   );
 }
@@ -501,12 +608,15 @@ function SubpageCard({
   page,
   from,
   showPath,
+  alias,
   onGo,
 }: {
   season: Season;
   page: Page;
   from: Page;
   showPath: boolean;
+  /** Shown here by reference — it lives somewhere else. */
+  alias: boolean;
   onGo: (id: ID) => void;
 }) {
   const type = typeById(season, page.typeId);
@@ -515,19 +625,35 @@ function SubpageCard({
   const st = taskStats(season, new Set([page.id, ...below.map((d) => d.id)]));
   const path = pathTo(season, page.id);
   const between = path.slice(path.findIndex((p) => p.id === from.id) + 1, -1);
+  const home = pageById(season, page.parentId);
   const kids = childrenOf(season, page.id);
+  const shownUnder = page.alsoUnder.find((u) => u === from.id) ?? page.alsoUnder[0];
   return (
     <button
       type="button"
       onClick={() => onGo(page.id)}
+      onContextMenu={(e) => {
+        if (!alias || !shownUnder) return;
+        e.preventDefault();
+        overlay.open({ type: 'menu', anchor: pointAnchor(e), title: page.name, entries: refMenu(season, page.id, shownUnder) });
+      }}
       data-subpage-card={page.id}
-      className="group flex flex-col overflow-hidden rounded-xl bg-white text-left shadow-sm ring-1 ring-black/5 transition hover:-translate-y-px hover:shadow-md"
+      data-alias={alias || undefined}
+      {...pageDropProps(season, page)}
+      className={`group flex flex-col overflow-hidden rounded-xl bg-white text-left shadow-sm ring-1 transition hover:-translate-y-px hover:shadow-md ${
+        alias ? 'ring-dashed ring-black/10' : 'ring-black/5'
+      }`}
     >
-      <div className="h-1.5 w-full shrink-0" style={{ background: color }} />
+      <div className="h-1.5 w-full shrink-0" style={{ background: alias ? `repeating-linear-gradient(90deg, ${color} 0 8px, transparent 8px 12px)` : color }} />
       <div className="w-full p-3">
         <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-neutral-400">
           <span className="text-xs leading-none">{type.icon}</span>
           {type.name}
+          {alias && (
+            <span className="inline-flex items-center gap-0.5 normal-case tracking-normal text-sky-700" title="Verweis — die Seite liegt woanders">
+              <AliasIcon className="h-3 w-3" /> Verweis
+            </span>
+          )}
           {page.code && (
             <span className="ml-auto">
               <CodeBadge code={page.code} color={color} />
@@ -535,8 +661,11 @@ function SubpageCard({
           )}
         </div>
         <div className="mt-1 truncate font-semibold text-neutral-800">{page.name}</div>
-        {showPath && between.length > 0 && (
-          <div className="truncate text-[11px] text-neutral-400">in {between.map((p) => p.name).join(' › ')}</div>
+        {alias && home ? (
+          <div className="truncate text-[11px] text-neutral-400">liegt unter {home.name}</div>
+        ) : (
+          showPath &&
+          between.length > 0 && <div className="truncate text-[11px] text-neutral-400">in {between.map((p) => p.name).join(' › ')}</div>
         )}
         {page.notes && !showPath && <div className="mt-0.5 line-clamp-2 text-xs text-neutral-500">{page.notes}</div>}
         <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
@@ -626,37 +755,70 @@ function Statistik({ b, page }: BereichProps) {
 
 // ---------------------------------------------------------------- Gruppe
 
+/**
+ * A Gruppe: its children side by side when there is room, else stacked. While arranging, each
+ * child can be lifted out (the grid takes over the gesture), and a Bereich hovering the Gruppe
+ * shows where it would slot in.
+ */
 function Gruppe({
   b,
   page,
   editing,
   width,
+  auto,
   onAddToGroup,
   onRemoveChild,
 }: BereichProps & { onAddToGroup?: (anchor: DOMRect) => void; onRemoveChild?: (id: ID) => void }) {
-  const children = b.children ?? [];
+  const grid = useContext(GridCtx);
+  const children = (b.children ?? []).filter((c) => c.id !== grid?.hiddenChild);
   const row = width >= 560;
+  const drop = grid?.groupDrop?.groupId === b.id ? grid.groupDrop : null;
+  const bar = (where: 'before' | 'after') => (
+    <span
+      data-group-insert
+      className={`pointer-events-none absolute z-20 rounded-full ${drop?.full ? 'bg-red-400' : 'bg-sky-500'} ${
+        row
+          ? `bottom-0 top-0 w-1 ${where === 'before' ? '-left-[10px]' : '-right-[10px]'}`
+          : `left-0 right-0 h-1 ${where === 'before' ? '-top-2.5' : '-bottom-2'}`
+      }`}
+    />
+  );
   if (children.length === 0) {
     return (
-      <div className="flex h-full min-h-20 flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-neutral-200 text-sm text-neutral-400">
-        Leere Gruppe
-        {editing ? (
-          <span className="text-xs">Mit „+ in Gruppe" Bereiche hineinlegen</span>
-        ) : (
-          <span className="text-xs">Im Bearbeiten-Modus Bereiche hinzufügen</span>
+      <div
+        className={`flex h-full min-h-20 flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed text-sm ${
+          drop ? 'border-sky-400 bg-sky-50 text-sky-700' : 'border-neutral-200 text-neutral-400'
+        }`}
+      >
+        {drop ? 'Hier ablegen' : 'Leere Gruppe'}
+        {!drop && <span className="text-xs">{editing ? 'Einen Bereich hierher ziehen oder „+ in Gruppe"' : 'Im Bearbeiten-Modus Bereiche hineinziehen'}</span>}
+        {editing && onAddToGroup && !drop && (
+          <button
+            type="button"
+            data-add-to-group={b.id}
+            className="pointer-events-auto inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-neutral-500 hover:bg-neutral-100 hover:text-neutral-700"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => onAddToGroup(e.currentTarget.getBoundingClientRect())}
+          >
+            <PlusIcon className="h-3.5 w-3.5" /> in Gruppe
+          </button>
         )}
       </div>
     );
   }
   return (
-    <div className={`flex h-full gap-4 ${row ? 'flex-row' : 'flex-col'}`}>
+    <div className={`flex gap-4 ${row ? 'flex-row' : 'flex-col'} ${auto ? '' : 'h-full'}`}>
       {children.map((c, i) => (
         <div
           key={c.id}
-          className={`relative flex min-h-0 min-w-0 flex-1 flex-col ${
+          data-group-child={c.id}
+          className={`relative flex min-w-0 flex-1 flex-col ${auto ? '' : 'min-h-0'} ${
             i > 0 ? (row ? 'border-l border-neutral-200 pl-4' : 'border-t border-neutral-200 pt-3') : ''
-          }`}
+          } ${editing ? 'pointer-events-auto cursor-grab rounded-lg outline-1 outline-offset-4 outline-neutral-300 hover:outline-dashed' : ''}`}
+          onPointerDown={editing && grid ? (e) => grid.beginChild(e, b.id, c.id) : undefined}
         >
+          {drop && drop.index === i && bar('before')}
+          {drop && drop.index === children.length && i === children.length - 1 && bar('after')}
           {editing && onRemoveChild && (
             <button
               type="button"
@@ -669,14 +831,14 @@ function Gruppe({
               <span className="block h-0.5 w-2 rounded bg-white" />
             </button>
           )}
-          <BereichCard b={c} page={page} editing={editing} width={row ? width / children.length : width} inGroup />
+          <BereichCard b={c} page={page} editing={editing} width={row ? width / children.length : width} auto={auto} inGroup />
         </div>
       ))}
-      {editing && onAddToGroup && children.length < 4 && (
+      {editing && onAddToGroup && children.length < 4 && !drop && (
         <button
           type="button"
           data-add-to-group={b.id}
-          className="pointer-events-auto flex shrink-0 items-center justify-center gap-1 self-stretch rounded-xl border-2 border-dashed border-neutral-300 px-3 text-xs font-medium text-neutral-500 hover:border-neutral-400 hover:text-neutral-700"
+          className="pointer-events-auto flex shrink-0 items-center justify-center gap-1 self-stretch rounded-xl border-2 border-dashed border-neutral-300 px-3 py-2 text-xs font-medium text-neutral-500 hover:border-neutral-400 hover:text-neutral-700"
           onPointerDown={(e) => e.stopPropagation()}
           onClick={(e) => onAddToGroup(e.currentTarget.getBoundingClientRect())}
         >
