@@ -1,0 +1,349 @@
+/**
+ * Data model of the core-v2 click-mockup (increment A).
+ *
+ * Throwaway: nothing here is the real schema. It is shaped so increment B can grow into it —
+ * `Page.alsoUnder` is the „erscheint auch hier" reference, content rows carry a `pageId` so they
+ * can move between pages, and a `Season` is a self-contained database like today's SQLite file.
+ */
+import { hexToHsl, hslToHex, projectShade } from '../lib/colors';
+
+export type ID = string;
+
+export type BereichKind =
+  | 'aufgaben'
+  | 'termine'
+  | 'kontakte'
+  | 'links'
+  | 'notiz'
+  | 'unterseiten'
+  | 'aufmerksamkeit'
+  | 'statistik'
+  | 'gruppe';
+
+export interface BereichConfig {
+  /** Roll-up Bereiche: include every page below this one. Unterseiten: all levels, not only direct children. */
+  rollup?: boolean;
+  /** Unterseiten: only pages of these types (empty / absent = all). */
+  typeFilter?: ID[];
+}
+
+export interface Bereich {
+  id: ID;
+  kind: BereichKind;
+  /** Grid units on the 12-column grid. Ignored for the children of a Gruppe. */
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  /** Own heading; falls back to the kind's label. A Notiz with a title is a „named text Bereich". */
+  title?: string;
+  config: BereichConfig;
+  /** Gruppe only — exactly one level deep, so a child never has children. */
+  children?: Bereich[];
+}
+
+export interface PageType {
+  id: ID;
+  /** Einzahl, e.g. „Künstler". */
+  name: string;
+  /** Mehrzahl, e.g. „Künstler", „Projekte". */
+  plural: string;
+  icon: string;
+  color: string;
+  builtin: boolean;
+  /** The Bereiche a page of this type starts with, and where. */
+  template: Bereich[];
+}
+
+export interface Page {
+  id: ID;
+  typeId: ID;
+  /** The page's one home. `null` only for the season's root page. */
+  parentId: ID | null;
+  order: number;
+  name: string;
+  /** Short code badge (NQ1). Any type may carry one; Projekt pages usually do. */
+  code?: string;
+  color?: string;
+  notes?: string;
+  /** `null` = follows its type's template. Set as soon as the page's own layout is changed. */
+  layout: Bereich[] | null;
+  /** Increment B: pages this one is additionally shown under („erscheint auch hier"). */
+  alsoUnder: ID[];
+  /**
+   * Text of the page's named text Bereiche, keyed by Bereich id. The template decides where
+   * „Technik & Ablauf" sits; what it says belongs to the page.
+   */
+  texts: Record<ID, string>;
+}
+
+export type TaskStatus = 'offen' | 'arbeit' | 'warten' | 'erledigt';
+
+export interface Task {
+  id: ID;
+  pageId: ID;
+  /** One level of subtasks, as in practice. */
+  parentTaskId?: ID;
+  title: string;
+  status: TaskStatus;
+  due?: string;
+  owner?: string;
+}
+
+export type EventKind = 'Probe' | 'Konzert' | 'Anreise' | 'Presse' | 'Workshop' | 'Frist' | 'Treffen';
+
+export interface Ev {
+  id: ID;
+  pageId: ID;
+  title: string;
+  /** Naive local: `YYYY-MM-DD` (ganztägig) or `YYYY-MM-DDTHH:mm`. */
+  start: string;
+  kind: EventKind;
+  location?: string;
+}
+
+export interface Contact {
+  id: ID;
+  pageId: ID;
+  name: string;
+  role: string;
+  email?: string;
+  phone?: string;
+}
+
+export interface DocLink {
+  id: ID;
+  pageId: ID;
+  label: string;
+  url: string;
+  note?: string;
+}
+
+/** One season = one database, as today. Types and templates live inside it. */
+export interface Season {
+  id: ID;
+  label: string;
+  types: PageType[];
+  pages: Page[];
+  tasks: Task[];
+  events: Ev[];
+  contacts: Contact[];
+  links: DocLink[];
+}
+
+// ---------------------------------------------------------------- the Bereich catalog
+
+export interface KindMeta {
+  label: string;
+  hint: string;
+  /** Roll-up Bereiche get the „inkl. Unterseiten" toggle. */
+  rollup: boolean;
+  w: number;
+  h: number;
+  minW: number;
+  minH: number;
+}
+
+export const KINDS: Record<BereichKind, KindMeta> = {
+  aufgaben: { label: 'Aufgaben', hint: 'Aufgabentabelle mit Status, Fälligkeit und Zuständigen', rollup: true, w: 8, h: 8, minW: 4, minH: 3 },
+  termine: { label: 'Termine', hint: 'Proben, Konzerte, Anreisen und Fristen', rollup: true, w: 5, h: 5, minW: 3, minH: 2 },
+  kontakte: { label: 'Kontakte', hint: 'Ansprechpersonen mit Rolle, E-Mail und Telefon', rollup: false, w: 4, h: 4, minW: 3, minH: 2 },
+  links: { label: 'Links & Dokumente', hint: 'Verträge, Rider, Pläne, Tabellen', rollup: false, w: 4, h: 4, minW: 3, minH: 2 },
+  notiz: { label: 'Notiz', hint: 'Freier Text mit eigenem Namen, z. B. „Technik & Ablauf"', rollup: false, w: 4, h: 4, minW: 2, minH: 2 },
+  unterseiten: { label: 'Unterseiten', hint: 'Karten der Seiten darunter, nach Typ filterbar', rollup: true, w: 12, h: 5, minW: 3, minH: 3 },
+  aufmerksamkeit: { label: 'Braucht Aufmerksamkeit', hint: 'Überfälliges und bald Fälliges', rollup: true, w: 6, h: 5, minW: 3, minH: 3 },
+  statistik: { label: 'Statistik', hint: 'Fortschritt, offen, überfällig, bald fällig', rollup: true, w: 12, h: 3, minW: 3, minH: 3 },
+  gruppe: { label: 'Gruppe', hint: 'Ein Kasten, der mehrere Bereiche zusammenfasst', rollup: false, w: 6, h: 6, minW: 4, minH: 3 },
+};
+
+export const KIND_ORDER: BereichKind[] = [
+  'aufgaben',
+  'termine',
+  'kontakte',
+  'links',
+  'notiz',
+  'unterseiten',
+  'aufmerksamkeit',
+  'statistik',
+  'gruppe',
+];
+
+export const STATUS: Record<TaskStatus, { label: string; cls: string }> = {
+  offen: { label: 'Offen', cls: 'bg-neutral-100 text-neutral-600' },
+  arbeit: { label: 'In Arbeit', cls: 'bg-sky-100 text-sky-800' },
+  warten: { label: 'Wartet', cls: 'bg-violet-100 text-violet-800' },
+  erledigt: { label: 'Erledigt', cls: 'bg-emerald-100 text-emerald-800' },
+};
+
+export const EVENT_KIND_COLOR: Record<EventKind, string> = {
+  Probe: '#0369a1',
+  Konzert: '#be123c',
+  Anreise: '#b45309',
+  Presse: '#6d28d9',
+  Workshop: '#047857',
+  Frist: '#525252',
+  Treffen: '#475569',
+};
+
+// ---------------------------------------------------------------- ids
+
+export function uid(prefix = 'x'): ID {
+  return `${prefix}-${Math.random().toString(36).slice(2, 9)}`;
+}
+
+function hash(s: string): number {
+  let h = 0;
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
+  return Math.abs(h);
+}
+
+/** Stable per-id pseudo-random in [0, 1) — wobble phase, colour shade. */
+export function idNoise(id: string, salt = 0): number {
+  return (hash(`${id}:${salt}`) % 1000) / 1000;
+}
+
+// ---------------------------------------------------------------- tree
+
+export function pageById(s: Season, id: ID | null | undefined): Page | undefined {
+  return id ? s.pages.find((p) => p.id === id) : undefined;
+}
+
+export function typeById(s: Season, id: ID): PageType {
+  return s.types.find((t) => t.id === id) ?? s.types[0]!;
+}
+
+export function rootPage(s: Season): Page {
+  return s.pages.find((p) => p.parentId === null) ?? s.pages[0]!;
+}
+
+export function childrenOf(s: Season, id: ID): Page[] {
+  return s.pages.filter((p) => p.parentId === id).sort((a, b) => a.order - b.order);
+}
+
+/** Every page below `id`, depth-first in sidebar order. */
+export function descendants(s: Season, id: ID): Page[] {
+  const out: Page[] = [];
+  const walk = (pid: ID) => {
+    for (const c of childrenOf(s, pid)) {
+      out.push(c);
+      walk(c.id);
+    }
+  };
+  walk(id);
+  return out;
+}
+
+/** Root first, the page itself last. */
+export function pathTo(s: Season, id: ID): Page[] {
+  const out: Page[] = [];
+  let cur = pageById(s, id);
+  const seen = new Set<ID>();
+  while (cur && !seen.has(cur.id)) {
+    seen.add(cur.id);
+    out.unshift(cur);
+    cur = pageById(s, cur.parentId);
+  }
+  return out;
+}
+
+/** Is `a` the page `b` or somewhere below it? */
+export function isWithin(s: Season, a: ID, b: ID): boolean {
+  let cur = pageById(s, a);
+  while (cur) {
+    if (cur.id === b) return true;
+    cur = pageById(s, cur.parentId);
+  }
+  return false;
+}
+
+/**
+ * A page's accent: its own colour, else a deterministic shade of the nearest coloured ancestor
+ * (today's project-shade rule, generalised to any depth), else its type's colour.
+ */
+export function pageColor(s: Season, page: Page): string {
+  if (page.color) return page.color;
+  let cur = pageById(s, page.parentId);
+  while (cur) {
+    if (cur.color) return projectShade(cur.color, null, hash(page.id));
+    cur = pageById(s, cur.parentId);
+  }
+  return typeById(s, page.typeId).color;
+}
+
+/** A soft variant for large tinted areas. */
+export function lighten(hex: string, by: number): string {
+  const { h, s, l } = hexToHsl(hex);
+  return hslToHex({ h, s, l: Math.min(97, l + by) });
+}
+
+// ---------------------------------------------------------------- layouts and templates
+
+export function layoutOf(s: Season, page: Page): Bereich[] {
+  return page.layout ?? typeById(s, page.typeId).template;
+}
+
+function canon(items: Bereich[]): string {
+  const norm = (b: Bereich): unknown => ({
+    id: b.id,
+    kind: b.kind,
+    x: b.x,
+    y: b.y,
+    w: b.w,
+    h: b.h,
+    title: b.title ?? null,
+    rollup: !!b.config.rollup,
+    filter: [...(b.config.typeFilter ?? [])].sort(),
+    children: (b.children ?? []).map(norm),
+  });
+  return JSON.stringify([...items].sort((a, b) => a.id.localeCompare(b.id)).map(norm));
+}
+
+export function sameLayout(a: Bereich[], b: Bereich[]): boolean {
+  return canon(a) === canon(b);
+}
+
+export function cloneLayout(items: Bereich[]): Bereich[] {
+  return JSON.parse(JSON.stringify(items)) as Bereich[];
+}
+
+/** The heading a Bereich shows: its own title, or one derived from what it shows. */
+export function bereichTitle(s: Season, b: Bereich): string {
+  if (b.title) return b.title;
+  if (b.kind === 'unterseiten') {
+    const f = b.config.typeFilter ?? [];
+    if (f.length === 1) {
+      const t = typeById(s, f[0]!);
+      return b.config.rollup ? `Alle ${t.plural}` : t.plural;
+    }
+  }
+  return KINDS[b.kind].label;
+}
+
+// ---------------------------------------------------------------- dates
+
+const pad = (n: number) => String(n).padStart(2, '0');
+
+/** Today + `days`, as a naive local date, optionally with a time. */
+export function dayOffset(days: number, time?: string): string {
+  const t = new Date();
+  t.setDate(t.getDate() + days);
+  const d = `${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}`;
+  return time ? `${d}T${time}` : d;
+}
+
+export function duePhrase(days: number | null): string {
+  if (days == null) return '';
+  if (days < 0) return `überfällig ${-days} ${-days === 1 ? 'Tag' : 'Tage'}`;
+  if (days === 0) return 'heute fällig';
+  if (days === 1) return 'fällig morgen';
+  return `fällig in ${days} Tagen`;
+}
+
+export function initials(name: string): string {
+  return name
+    .split(/\s+/)
+    .filter((w) => /^[\p{L}]/u.test(w))
+    .slice(0, 2)
+    .map((w) => w[0]!.toUpperCase())
+    .join('');
+}
