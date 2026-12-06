@@ -14,6 +14,14 @@ import { chromium } from 'playwright-core';
 export const WIDE = { width: 1400, height: 1000 };
 
 /**
+ * The key that puts the caret at the end of the line. Playwright replays the host's own key
+ * bindings, and on macOS `End` is „scroll to the end of the document": once the page is tall
+ * enough to scroll, the caret stays where it was and what follows types or selects in the wrong
+ * place. A Mac user reaches the line end with ⌘→, which is what this sends there.
+ */
+export const LINE_END = process.platform === 'darwin' ? 'Meta+ArrowRight' : 'End';
+
+/**
  * The two viewports the smallest window the app allows really produces (WP-55, case L).
  *
  * `MINIMUM` is 624×560, but that is the *window*: `useContentSize` is false, so the frame comes

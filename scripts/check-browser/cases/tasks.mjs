@@ -1,7 +1,7 @@
 /** F–H · the three core paths: a task, a column, the editor */
 
 import { sleep } from '../../lib/wait.mjs';
-import { gone, open, ready, topDialog } from '../browser.mjs';
+import { LINE_END, gone, open, ready, topDialog } from '../browser.mjs';
 import { RUN, UI } from '../config.mjs';
 import { check } from '../report.mjs';
 import { api } from '../stack.mjs';
@@ -102,7 +102,7 @@ export async function runTasks(fixtures) {
   await note.locator('p').first().click();
   await d.locator('.rte-content.ProseMirror-focused').waitFor({ timeout: 8000 });
   const suffix = ` Nachtrag ${RUN}.`;
-  await d.keyboard.press('End');
+  await d.keyboard.press(LINE_END);
   await d.keyboard.type(suffix);
   // ⌘↵ / Ctrl+↵ is the editor's own save: it blurs itself, and blur is what commits (WP-49).
   // Clicking some neutral spot instead would make the case depend on what that spot is.

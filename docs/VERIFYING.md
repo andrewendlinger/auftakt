@@ -875,6 +875,12 @@ verified by hand, and the gate itself is written from this list.
   a clamp per keystroke: the empty field was written back as a 1 and the next digits appended, so
   clearing 14 and typing 60 stored 160. `ControlOrMeta+a` followed by typing never leaves the box
   empty and passes against exactly that — press Backspace first.
+- **`End` is not „end of line" on a Mac.** Playwright replays the host's key bindings, and on macOS
+  `End` is „scroll to the end of the document": once the page can scroll, the caret stays put and
+  whatever is typed or selected next lands in the wrong place. With nothing to scroll Chromium
+  falls back to moving the caret, so the same script passes on a short page and on Linux. Use
+  `LINE_END` (`scripts/check-browser/browser.mjs`), which sends ⌘→ on macOS. It is why three
+  colour assertions in case AB failed on every Mac run while Linux CI stayed green.
 - **A `mailto:` is fire-and-forget, so the feedback dialog produces no app state to assert on.**
   Its only observable is the URL handed to `openExternal`, and the real one opens a mail client
   on the machine running the script. Stub the bridge with an `openExternal` that *records* —

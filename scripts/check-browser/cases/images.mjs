@@ -2,7 +2,7 @@
 
 import { fetch } from '../../lib/http.mjs';
 import { sleep } from '../../lib/wait.mjs';
-import { clickIfThere, open, pin, ready, shown, until } from '../browser.mjs';
+import { LINE_END, clickIfThere, open, pin, ready, shown, until } from '../browser.mjs';
 import { API, RUN, UI } from '../config.mjs';
 import { handedOver } from '../fixtures.mjs';
 import { check } from '../report.mjs';
@@ -120,7 +120,7 @@ export async function runImages(fixtures) {
   // Onto a line of its own, which is where a hall plan goes — and which keeps a paragraph of plain
   // text in the note for later: `InlineNotes` opens on a click, a click lands at the element's
   // centre, and a 384 px picture sharing the paragraph *is* that centre (docs/VERIFYING.md).
-  await pic.keyboard.press('End');
+  await pic.keyboard.press(LINE_END);
   await pic.keyboard.press('Enter');
 
   // Through the button and the panel it opens, never by feeding the hidden `<input type="file">`:
@@ -522,7 +522,7 @@ export async function runImages(fixtures) {
     JSON.stringify(inEditor),
   );
 
-  await pic.keyboard.press('End');
+  await pic.keyboard.press(LINE_END);
   await pic.keyboard.type(` Nachtrag ${RUN}.`);
   await saveNote(pic, picReader);
   const notesAfter = await until(
@@ -650,7 +650,7 @@ export async function runImages(fixtures) {
   if (cellBox) await pic.mouse.dblclick(cellBox.x + 20, cellBox.y + 8);
   const cellOpen = await shown(pic.locator('.rte-content.ProseMirror-focused'), 8000);
   await sleep(200);
-  await pic.keyboard.press('End');
+  await pic.keyboard.press(LINE_END);
   // What is asserted is that the caret is **collapsed**, not where it is: a double click leaves a
   // word selected and typing into a selection replaces it, which on a one-line comment can be the
   // picture. Where it ends up is the click's own position — `End` runs against the selection the
