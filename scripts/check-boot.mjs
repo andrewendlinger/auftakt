@@ -4,19 +4,11 @@
  *
  *   npm run check:boot
  *
- * Three properties make this its own gate rather than a handful of cases over there (issue #115):
- *
- * 1. **The overlay only exists in a built bundle.** `#boot-overlay` in `client/index.html` is
- *    gated on `'%PROD%' !== 'true'`, and the dev server the browser gate drives reads `false`, so
- *    the node is removed before React mounts. This one therefore builds the client and serves it
- *    the way the packaged app does — from the real Express server, on its own port.
- * 2. **Its outcome is measured at runtime.** The frame watchdog decides per launch whether the
- *    gesture survives, so an outcome is not a property of the build. What this gate does about
- *    that is the whole design, below.
- * 3. **`reducedMotion: 'reduce'` removes it outright**, and that escape hatch is what every other
- *    driving script in `docs/VERIFYING.md` — `check:browser`'s whole suite among them —
- *    relies on to get past the overlay. A gate for the gesture cannot use it, and case L is here
- *    to make sure nobody breaks it for the others.
+ * Its own gate (issue #115; docs/DECISIONS.md „The boot gate asserts accounting, never a timing"):
+ * the overlay exists only in a built bundle (`'%PROD%' !== 'true'`), so this builds the client and
+ * serves it from the real Express server as the packaged app does; the frame watchdog decides the
+ * outcome per launch; and `reducedMotion: 'reduce'` — the escape hatch every other driving script
+ * relies on, which case L guards — removes it outright.
  *
  * **What is asserted, in three tiers.**
  *
@@ -34,34 +26,25 @@
  * abort" without an injected reason. A red therefore means the accounting changed, never that the
  * runner was busy.
  *
- * Four bounds do read a clock, and they are listed here because a bound nobody declared is how
- * this discipline rots. Three of them read the *CSS* clock, which is wall time the machine does
- * not move: a played gesture's `endMs − startMs` inside a 300 ms band (measured 2599 ms at full
- * speed against 2613 ms at 20× CPU throttling), the same quantity under 2500 ms for a run that
- * aborted, and `endMs < 7000`, which is the statement that a live reveal beats bootBail's dead
- * man's switch. The fourth is a floor of twenty judged frames on a played gesture: a 2.6 s
- * animation misses it only below about eight frames a second, where nothing else here would hold
- * either. The one genuinely machine-dependent thing — that a cold boot is ready inside the 1200 ms
- * deadline at all — is decided by the *cache* rather than by the machine (83 ms warm against
- * 1574 ms cold-and-throttled, see `docs/VERIFYING.md`), which is why case L2 runs first and leaves
- * the caches warm.
+ * Four bounds do read a clock, declared here because an undeclared bound is how this rots. Three
+ * read the *CSS* clock, wall time the machine does not move: a played gesture's `endMs − startMs`
+ * inside a 300 ms band (2599 ms at full speed, 2613 ms at 20× CPU throttling), the same under
+ * 2500 ms for an aborted run, and `endMs < 7000` — a live reveal beats bootBail's dead man's
+ * switch. The fourth is a floor of twenty judged frames on a played gesture, missed only below
+ * ~8 fps. Readiness inside the 1200 ms deadline is decided by the *cache*, not the machine (83 ms
+ * warm, 1574 ms cold-and-throttled; docs/VERIFYING.md), which is why case L2 runs first.
  *
- * **Injected shapes are sized from the cadence the run itself reports**, never absolutely: 50 ms
- * is a tolerated gap at 120 Hz and a `hitch` at 60. And every shape clears its threshold by a
- * computed margin — a shape sitting *on* `drops >= n/4` is flaky by construction, which cost four
- * reds in six runs before it was understood (docs/VERIFYING.md).
+ * **Injected shapes are sized from the cadence the run reports**, never absolutely (50 ms is
+ * tolerated at 120 Hz and a `hitch` at 60), and clear their threshold by a computed margin — a
+ * shape sitting *on* `drops >= n/4` is flaky by construction (docs/VERIFYING.md).
  *
- * **What it does not touch.** The animation itself, aesthetics, exact durations, anything that
- * needs the packaged app (the `app-log.jsonl` writer, its fallback lines, the German digest, the
- * one-time rename off the pre-WP-69 `boot-log.jsonl` and the filtering that keeps runtime lines
- * out of a boot summary are `client/src/lib/appLog.test.ts`'s, under `check:unit` — this gate runs
- * no Electron main and asserts against the report object the *page* produces, so none of that is
- * reachable from here), and the open WP-61b question of whether pre-rastering also makes the
- * following frames cheap — that is a trace pair on real hardware, not something a headless browser
- * can answer. This gate asserts the mechanism, never the benefit.
+ * **Not touched:** the animation, aesthetics, exact durations; anything that needs Electron main
+ * (the `app-log.jsonl` writer and digest are `client/src/lib/appLog.test.ts`'s — this gate asserts
+ * the report object the *page* produces); and whether pre-rastering makes later frames cheap
+ * (WP-61b), a trace pair on real hardware. It asserts the mechanism, never the benefit.
  *
- * It runs on :4327 with a throwaway data dir and needs neither :5317 nor `.demo`, so unlike
- * `check:browser` it can run beside a live `npm run demo`. It does rebuild `client/dist`.
+ * Runs on :4327 with a throwaway data dir, without :5317 or `.demo`, so it can run beside a live
+ * `npm run demo`. It does rebuild `client/dist`.
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -77,20 +60,16 @@ import { waitUntil } from './lib/wait.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
-// 4317 is the dev server; 4319/4321/4323/4325 belong to check-backup/dates/api/browser. Unlike
-// the browser gate there is no second port: the built client is served by this very server, which
-// is what the packaged app does — `AUFTAKT_CLIENT_DIST` also flips `isPackaged`, dropping the two
-// :5317 entries from ALLOWED_ORIGINS, so the origin under test is the production one.
+// 4317 is the dev server; 4319/4321/4323/4325 belong to check-backup/dates/api/browser. One port:
+// this server serves the built client, and `AUFTAKT_CLIENT_DIST` flips `isPackaged`, so the origin
+// under test is the production one.
 const PORT = 4327;
 const BASE = `http://localhost:${PORT}`;
 
 /**
- * The three constants this file computes its injected shapes against.
- *
- * A second copy, deliberately. They belong to `client/index.html`; keeping them here as well means
- * that moving one and not the other is a red (`assertBundle` below), rather than a gate that
- * quietly re-derives its own shapes from the changed value and goes on passing — which is exactly
- * how the `HITCH_MS` 50 → 58 revert would otherwise slip through case E3.
+ * The three constants the injected shapes are computed against — a deliberate second copy of
+ * `client/index.html`'s, so moving one is a red (`assertBundle`) rather than a gate that re-derives
+ * its shapes and passes (reverting WP-61's `HITCH_MS` 50 → 58, #90, would slip through case E3).
  */
 const HITCH_MS = 58;
 const WARM_FRAMES = 2;
@@ -119,19 +98,14 @@ const { check, count, pin } = createCheck();
 
 /**
  * Every assertion a full run makes, exactly — pinned only when nothing failed and nothing stood
- * down, so a machine whose cadence stands E/E2/E3 (or F) down is never a red. The total is
- * quoted in prose that cannot be typechecked; a new case moves this number too, deliberately.
+ * down, so a cadence that stands E/E2/E3 (or F) down is never a red. A new case moves it.
  */
 const EXPECTED_CHECKS = 210;
 
 /**
- * A case that could not be exercised, with the evidence for why.
- *
- * There are exactly two reasons and both are measurements, never a guess: a cadence too slow for
- * the shape the case needs, or an injected gap that overshot `HITCH_MS` because the runner added a
- * frame on top of it. Counted and printed twice — as it happens and in the summary — for the same
- * reason `check:browser` counts its reloads: „this run skipped its way to green" must never be
- * readable as „this run was green".
+ * A case that could not be exercised, with the measured reason: a cadence too slow for its shape,
+ * or an injected gap the runner pushed over `HITCH_MS`. Printed as it happens and in the summary,
+ * so „skipped its way to green" never reads as „green".
  */
 let notExercised = 0;
 /** Which cases stood down, so the summary can ask whether anything is left. */
@@ -143,31 +117,22 @@ function skipCase(name, why) {
 }
 
 /**
- * The cases that carry the drops arithmetic, and the reason there is a floor under standing down.
- *
- * Each of E, E2 and E3 may stand down on measured evidence, and each reason is sound on its own.
- * All three at once is not: on a runner whose median passes ~29 ms the tolerated band stops
- * holding two frame intervals, every one of them declines, and the gate would otherwise report a
- * clean green having asserted nothing whatever about WP-61b — „skipped its way to green", read as
- * „was green", which is the one outcome the counter above exists to prevent. So it is a check
- * rather than a note, and it fails.
+ * The cases that carry the drops arithmetic. Each of E, E2 and E3 may stand down on evidence; all
+ * three at once (a median past ~29 ms) would be a green that asserted nothing about WP-61b, so that
+ * is a failing check, not a note.
  */
 const DROPS_CASES = ['E', 'E2', 'E3'];
 
 // ---------------------------------------------------------------------------- the stack
 
 /**
- * Build the client here rather than requiring one.
- *
- * `vite build` is 0.4 s of rolldown; a stale `client/dist` is a silent false green, which is the
- * one failure mode a gate may not have. Announced because it overwrites whatever `npm run build`
- * left there.
+ * Build the client here rather than requiring one: it takes 0.4 s, and a stale `client/dist` is a
+ * silent false green. Announced, because it overwrites `npm run build`'s output.
  */
 function buildClient() {
   console.log('client wird gebaut (überschreibt client/dist) …');
   const t = Date.now();
-  // Output captured rather than inherited: a successful build's only message is rolldown's
-  // chunk-size advice, which is not this gate's news. A failed one prints everything it had.
+  // Captured, not inherited: a good build only prints chunk-size advice. A failure prints all.
   const built = spawnSync('npm', ['--prefix', 'client', 'run', 'build'], {
     cwd: root,
     encoding: 'utf8',
@@ -206,14 +171,12 @@ function startServer() {
         ...process.env,
         AUFTAKT_DATA_DIR: dataDir,
         AUFTAKT_PORT: String(PORT),
-        // The whole point: with this set the server serves `client/dist` at its own origin, exactly
-        // as the packaged app does, and `isPackaged` drops the dev origins from ALLOWED_ORIGINS.
+        // The point: the server serves `client/dist` at its own origin, as the packaged app does.
         AUFTAKT_CLIENT_DIST: join(root, 'client', 'dist'),
       },
       stdio: ['ignore', 'pipe', 'pipe'],
       shell: true,
-      // Own process group, so the whole tree goes down at once. `shell: true` means the pid held
-      // here belongs to the shell, with npm and tsx bound to :4327 underneath it (DBW-10).
+      // Own process group, so the whole shell/npm/tsx tree goes down at once (DBW-10).
       detached: process.platform !== 'win32',
     }),
   );
@@ -229,20 +192,16 @@ const waitForServer = () =>
   });
 
 /**
- * Believe nothing until the served document is the production overlay.
- *
- * Every case below is vacuous against a bundle whose `%PROD%` never got replaced — the overlay
- * would remove itself before React mounts and each report would read `skip / no-prod`, which is a
- * green-looking nothing. This is the cheap guard against that, and against the two constants the
- * injected shapes are computed from moving underneath this file.
+ * Believe nothing until the served document is the production overlay: against an unreplaced
+ * `%PROD%` every report reads `skip / no-prod`, a green-looking nothing. Also guards the constants
+ * the injected shapes are computed from.
  *
  * @returns {Promise<string>} the served index.html
  */
 async function assertBundle() {
   const html = await (await fetch(`${BASE}/`)).text();
-  // All three read literals out of the served document, which is fail-closed but assumes Vite goes
-  // on leaving an inline `<script>` in index.html alone. If it ever minifies one, all three fail
-  // at once and none of the three messages would say why — hence the shared hint.
+  // All three read literals out of an inline `<script>`; if Vite ever minifies it, all three fail
+  // at once — hence the shared hint.
   const hint = 'kein Treffer — wenn alle drei Zeilen rot sind, minifiziert der Build inzwischen das Inline-Skript';
   check('the served document carries the overlay', html.includes('id="boot-overlay"'), hint);
   check(
@@ -261,14 +220,9 @@ async function assertBundle() {
 }
 
 /**
- * The cap the main process applies to a report before it reaches `app-log.jsonl`, read out of
- * `electron/appLog.ts` so the two cannot drift.
- *
- * A renderer report that outgrows this is not a smaller diagnostic, it is *no* diagnostic: main
- * writes `{"outcome":"invalid-report"}` instead. Nothing else in the repository checks that the
- * report the overlay actually produces fits — `check:unit` exercises the writer against fixtures.
- * A regex that stops matching fails the case rather than passing it, which is why it is read here
- * and not defaulted.
+ * The cap main applies to a report before `app-log.jsonl`, read out of `electron/appLog.ts` so the
+ * two cannot drift: an oversized report becomes `{"outcome":"invalid-report"}`, and nothing else
+ * checks the real overlay's report fits. A regex that stops matching fails rather than defaults.
  */
 function reportCap() {
   const src = readFileSync(join(root, 'electron', 'appLog.ts'), 'utf8');
@@ -279,28 +233,21 @@ function reportCap() {
 // ---------------------------------------------------------------------------- the browser
 
 /**
- * Everything this gate observes from inside the page, installed with `addInitScript` — the only
- * moment early enough, since `data-boot` gets its first value while the document is parsed.
+ * Everything this gate observes from inside the page, via `addInitScript` — the only moment early
+ * enough, since `data-boot` is set while the document parses. Recorders, except where a case asks
+ * for a cause:
  *
- * Four jobs, all of them recorders rather than drivers except where a case asks for a cause:
+ * - the **bridge stub**: `bootSettled` is the channel main writes `app-log.jsonl` from, so the
+ *   report is captured there and compared with the `localStorage` copy. Omitted for case M.
+ * - the **phase log** (`data-boot`) and **class log**, sampled with the svg's visibility and every
+ *   animation's play state — what makes `.boot-show` assertable as a state.
+ * - **slot-addressable injection**: our rAF, registered from a `MutationObserver` microtask, runs
+ *   after the watchdog's in every frame from `data-boot="play"`, so blocking in callback *k*
+ *   inflates delta *k*; delta 1 is `warm` (docs/VERIFYING.md).
+ * - the two **dispatched pointerdowns**, the only way to hit the hold and show frames unraced.
  *
- * - the **bridge stub**, which is how the report is captured. `bootSettled` is the channel the
- *   Electron main process reads and `app-log.jsonl` is written from, so recording it is the
- *   faithful route; the `localStorage` copy is read afterwards and compared against it. The stub
- *   is omitted entirely for case M, which is what a plain browser looks like.
- * - the **phase log** (`data-boot`) and the **overlay's class log**, each sampled with the svg's
- *   computed visibility and the play state of every animation — that pair is what makes
- *   `.boot-show` assertable as a state instead of as a timestamp.
- * - **slot-addressable injection**: a `MutationObserver` callback is a microtask, so an observer
- *   registered here runs after the watchdog's own rAF in every frame from `data-boot="play"`
- *   onwards, and blocking inside our rAF callback *k* inflates measured delta *k*, where delta 1
- *   is `warm` (docs/VERIFYING.md).
- * - the two **dispatched pointerdowns**, which are the only way to hit the hold and the show
- *   frames without racing them.
- *
- * `observe(document, { subtree: true })` and not `observe(document.documentElement, …)`: there is
- * no `documentElement` yet when an init script runs, and the throw would take the rest of this
- * function with it — silently, since the overlay would still behave perfectly.
+ * `observe(document, …)`, not `document.documentElement`: there is none yet when an init script
+ * runs, and the throw would silently disable everything after it.
  *
  * @typedef {object} BootOpts what a case asks this harness to do to the boot it is about to take
  * @property {{ slot: number, ms: number }[]} [plan] frames to block, addressed by slot (delta 1 is
@@ -319,8 +266,7 @@ function pageHarness(opts) {
   w.__phase = [];
   w.__marks = [];
   if (opts.bridge) {
-    // Only `bootSettled` is a recorder; the rest is what the app touches during a boot, so that
-    // the presence of a bridge does not itself change the run under test.
+    // Only `bootSettled` records; the rest is what the app touches during a boot.
     w.auftakt = {
       bootSettled: (r) => {
         w.__boot.push(r);
@@ -394,12 +340,9 @@ let ctx = null;
 let reduceCtx = null;
 
 /**
- * One cold boot, harvested.
- *
- * A fresh page per case rather than a reload, because sessionStorage is per tab: a new page in the
- * same context is a cold start that still shares the context's HTTP and code caches, which is what
- * an installed app's second launch onwards looks like — and what keeps `readyMs` two orders of
- * magnitude clear of the 1200 ms deadline (docs/VERIFYING.md).
+ * One cold boot, harvested. A fresh page per case, not a reload (sessionStorage is per tab): a cold
+ * start sharing the context's HTTP and code caches, like an installed app's later launches, which
+ * keeps `readyMs` far from the 1200 ms deadline (docs/VERIFYING.md).
  *
  * @param {BootOpts} [opts]
  */
@@ -410,8 +353,8 @@ async function boot({ plan = [], mode = null, delayMs = 0, reduce = false, bridg
   page.on('pageerror', (e) => errs.push(e.message));
   await page.addInitScript(pageHarness, { plan, mode, bridge });
   if (delayMs > 0) {
-    // The bundle, held back — the only honest way to reach the deadline, the hold's failsafe and a
-    // hold long enough to click into. The emoji chunk and the stylesheet do not match this glob.
+    // The bundle, held back — the honest way to reach the deadline, the hold's failsafe and a hold
+    // long enough to click into. The emoji chunk and the stylesheet do not match this glob.
     await page.route('**/assets/index-*.js', async (route) => {
       await new Promise((r) => setTimeout(r, delayMs));
       await route.continue();
@@ -460,11 +403,8 @@ const showFrames = (g) =>
 const CAP = reportCap();
 
 /**
- * Tier (a): what every boot must satisfy, whatever door it left by.
- *
- * All of it is internal consistency or field discipline — nothing here reads a wall clock except
- * `endMs < 7000`, which is not a timing bound but the statement that a live reveal always beats
- * bootBail's dead man's switch (that delay moved 6000 → 7000 in WP-61b for exactly this reason).
+ * Tier (a): what every boot must satisfy, whatever door it left by. Only `endMs < 7000` reads a
+ * clock, and it is the statement that a live reveal beats bootBail (moved to 7000 in WP-61b).
  */
 function invariants(tag, g) {
   const r = g.r;
@@ -522,8 +462,8 @@ function invariants(tag, g) {
 // ---------------------------------------------------------------------------- the run
 
 /*
- * Refuse to run while anything holds :4327 — before the build, because a run that talks to a
- * stranger's server measures a bundle nobody built here.
+ * Refuse to run while anything holds :4327 — before the build, or the run measures a bundle
+ * nobody built here.
  */
 await requireFreePorts(
   [PORT],
@@ -541,8 +481,7 @@ try {
   await assertBundle();
   browser = await chromium.launch();
   ctx = await browser.newContext({ reducedMotion: 'no-preference', viewport: { width: 1400, height: 1000 } });
-  // Its own context, because `reducedMotion` is a context property — and contexts do not share a
-  // cache, which is why L runs last rather than as the warm-up.
+  // Its own context, since `reducedMotion` is per context — and caches are too, so L runs last.
   reduceCtx = await browser.newContext({ reducedMotion: 'reduce', viewport: { width: 1400, height: 1000 } });
 
   // ---- L2: a secondary window skips — and warms the caches for everything below ----------------
@@ -589,38 +528,22 @@ try {
   );
 
   /**
-   * The cadence this machine actually delivers, and the two gap sizes derived from it.
+   * The cadence this machine delivers, and the gap sizes derived from it. A block of `b` ms in an
+   * rAF callback yields a delta of `floor(b / med) * med`, so a gap of `k` intervals is asked for
+   * as `k * med + 1` (45 ms gives 41.7 at an 8.3 ms median, 33.3 at 16.7).
    *
-   * A block of `b` ms inside an rAF callback produces a delta of `floor(b / med) * med` — the
-   * frame it started in is lost and the panel presents the next one on its own grid — so a gap of
-   * `k` intervals is asked for as `k * med + 1`. Measured at both cadences this gate has run on:
-   * 45 ms gives 41.7 at an 8.3 ms median (five intervals) and 33.3 at 16.7 (two).
+   * `STEPS` is the most intervals still under `HITCH_MS` — three at 60 Hz, six at 120. `GAP_A` asks
+   * for that (the customer's 50.1 ms at 60 Hz) and `GAP_B` for about half, re-enacting his aborted
+   * window (50.1 + 33.3): the pair is what lets case E discriminate the WP-61b cap at both refresh
+   * rates, which neither a lone gap nor a hardcoded size can.
    *
-   * `STEPS` is the top of the tolerated band: the most intervals that still fit under `HITCH_MS`,
-   * which is **three** at 60 Hz and **six** at 120. `GAP_A` asks for exactly that — at 60 Hz it is
-   * the customer's 50.1 ms gap — and `GAP_B` for about half, so the pair re-enacts his aborted
-   * window (50.1 + 33.3) rather than two equal blocks. That pairing is what makes case E
-   * discriminate the WP-61b cap at *both* refresh rates; a lone gap cannot at 60 Hz, where capped
-   * and uncapped differ by one lost slot and no bound has room for both that and the runner's own
-   * noise. Hardcoded sizes cannot do it either: 45 ms is five intervals at 120 Hz and two at 60.
+   * `med + 0.2`, because `med` is reported to one decimal: reading 8.2 vs 8.3 flips
+   * `floor(57.9 / med)` between seven (58.3 ms real, over the bound) and six — one run in three.
+   * `STEPS_SAFE` is one interval lower, for case E2, which needs *late* gaps, so an overshoot in E
+   * and E3 cannot take the whole drops family down.
    *
-   * The `med + 0.2` is not decoration either. `med` is reported to one decimal and the true
-   * interval jitters under it, so a machine reading 8.2 one run and 8.3 the next flips
-   * `floor(57.9 / med)` between **seven** and six — and seven intervals of a real 8.33 ms frame is
-   * 58.3, over the bound. That happened: one run in three asked for 58.4 ms, all three drops cases
-   * stood down on the overshoot, and the family check below went red for arithmetic. The margin
-   * makes the choice stable across the reading's own noise.
-   *
-   * `STEPS_SAFE` is one interval lower, and it is what case E2 uses. E2 needs its gaps to be
-   * *late*, not to sit at the top of the band, so giving it the robust size means an unlucky
-   * overshoot in E and E3 can never take the whole drops family — and therefore the run — with it.
-   *
-   * The constant `HITCH_MS` itself is guarded by `assertBundle`'s declaration line, and that is
-   * the guarantee rather than a belt: WP-61 placed 58 at the midpoint *between* two steps a panel
-   * can produce, so the top step sits a hair from the value the constant had before it (50.0 at
-   * 120 Hz, 50.1 at 60) and whether a revert to 50 makes E and E3 abort is decided in the first
-   * decimal. Measured, it does at both cadences — that is a bonus, not something to rely on. The
-   * `abort:hitch` invariant is what catches a change to the judge that quotes the constant.
+   * `HITCH_MS` itself is guarded by `assertBundle`, not by E/E3 aborting on a revert to 50 — that
+   * is decided in the first decimal. The `abort:hitch` invariant catches a change to the judge.
    */
   const med = first.r?.frames?.med ?? 0;
   const STEPS = med > 0 ? Math.floor((HITCH_MS - 0.1) / (med + 0.2)) : 0;
@@ -629,9 +552,8 @@ try {
   const GAP_A = gap(STEPS);
   const GAP_B = gap(Math.ceil(STEPS / 2));
   const GAP_SAFE = gap(STEPS_SAFE);
-  // Below two intervals a gap cannot be billed as a lost slot at all, so the drops shapes would
-  // assert nothing. Stated as the arithmetic rather than as a millisecond threshold, and the cases
-  // stand down on it with the number rather than producing a red that means „slow panel".
+  // Below two intervals a gap cannot be billed as a lost slot, so the drops shapes stand down on
+  // the arithmetic, with the number, rather than go red for a slow panel.
   const gapsUsable = played && STEPS >= 2;
   console.log(
     `\n  Kadenz: med ${med} ms — die tolerierte Bandbreite fasst ${STEPS} Bilder;` +
@@ -639,30 +561,16 @@ try {
   );
 
   /**
-   * Did an injected gap land on the far side of `HITCH_MS` after all?
-   *
-   * The runner adding a frame on top of the block is the one thing that can turn a shape about the
-   * drops arithmetic into a shape about the hitch test, and the cases below stand down on it with
-   * the measured number rather than reporting a defect. The `abort:hitch` invariant still holds
-   * over such a run, so nothing goes unchecked — only the claim that needed a tolerated gap.
+   * Did an injected gap land past `HITCH_MS` after all (the runner added a frame)? The cases stand
+   * down on it with the number; the `abort:hitch` invariant still holds over such a run.
    */
   const overshot = (g) => (g.r?.frames?.worst ?? 0) >= HITCH_MS;
 
   /**
-   * Boot a shape, and if the run's own dropped frames put `drops` over the ceiling, boot it once
-   * more and believe the second reading.
-   *
-   * The ceiling is the only assertion here whose subject the runner also contributes to: capped,
-   * an injected gap bills one lost slot, and so does every frame the machine happens to drop
-   * beside it. A run on this machine measured `drops: 8` against two injected gaps and a ceiling
-   * of four — six late frames of its own — which is a red with no defect behind it, and no fixed
-   * ceiling separates that from the +5 an uncapped bill would add at 120 Hz.
-   *
-   * One re-measurement separates them, because the two differ in *reproducibility*: an uncapped
-   * sum is over the ceiling every single time, machine noise almost never twice running. Bounded
-   * to one retry, announced on its own line as it happens, and the second reading is what the
-   * assertion sees — so this can rescue a noisy run but never a defect. It is deliberately not a
-   * stand-down: nothing is skipped, the same claim is simply measured again.
+   * Boot a shape, and if `drops` is over the ceiling, boot it once more and believe the second
+   * reading. The ceiling is the one subject the runner contributes to (its own late frames are
+   * billed too); an uncapped bill is over it every time, machine noise almost never twice. One
+   * announced retry rescues a noisy run, never a defect — and skips nothing.
    */
   async function bootUnderCeiling(label, opts, ceiling) {
     let g = await boot(opts);
@@ -749,12 +657,10 @@ try {
         g.r?.outcome === 'play' && g.r?.why === 'done',
         `${g.r?.outcome}/${g.r?.why}, worst ${g.r?.frames?.worst}`,
       );
-      // Both bounds are exact arithmetic rather than a product of the *rounded* median: `2 * med`
-      // against a `med` reported to one decimal is how this line first went red on a 60 Hz runner,
-      // at 33.3 against a bound of 33.4. Below: each injected gap must have been billed as a lost
-      // slot at all (the judge saw them), and capped it bills exactly one — two frames of room for
-      // a stray late one of the runner's own. Uncapped the pair bills three at 60 Hz and seven at
-      // 120, which is what makes this the WP-61b canary at either rate.
+      // Exact arithmetic, not a product of the *rounded* median (33.3 against 33.4 once went red).
+      // Below: each gap was billed at all; capped, each bills one, leaving two frames of room for
+      // the runner's own. Uncapped the pair bills three at 60 Hz and seven at 120: the WP-61b
+      // canary.
       check(
         'E: both gaps were late enough to be billed, and each was billed once',
         (g.r?.frames?.drops ?? 0) >= 2 && (g.r?.frames?.drops ?? 99) <= 4,
@@ -766,14 +672,12 @@ try {
   // ---- E2: a fourth late frame in the same window still crosses ---------------------------------
   if (!gapsUsable) skipCase('E2', `die tolerierte Bandbreite fasst nur ${STEPS} Bilder (med ${med} ms)`);
   else {
-    // `GAP_SAFE`, not `GAP_A`: this case needs four *late* frames, not four frames at the top of
-    // the tolerated band, so it takes the size an overshoot cannot reach — which is what keeps the
-    // family check below satisfiable when E and E3 stand down.
+    // `GAP_SAFE`, not `GAP_A`: four *late* frames an overshoot cannot reach, so the family check
+    // stays satisfiable when E and E3 stand down.
     const g = await boot({ plan: [5, 7, 9, 11].map((slot) => ({ slot, ms: GAP_SAFE })) });
     invariants('E2', g);
-    // Four rather than three: three sits exactly on `drops >= n / 4` at an 8.3 ms median — the
-    // window needs `c >= 9.03` clean frames to close and the abort needs `c <= 9` — and was flaky
-    // two runs in six. docs/VERIFYING.md carries the arithmetic.
+    // Four, not three: three sits exactly on `drops >= n / 4` at an 8.3 ms median and was flaky
+    // (docs/VERIFYING.md carries the arithmetic).
     if (overshot(g)) skipCase('E2', `die eingespielte Lücke ist übergelaufen (${g.r?.frames?.worst} ≥ ${HITCH_MS})`);
     else
       check(
@@ -796,15 +700,10 @@ try {
         g.r?.outcome === 'play' && g.r?.why === 'done',
         `${g.r?.outcome}/${g.r?.why}, worst ${worst}`,
       );
-      // Uncapped this one gap alone bills `round(worst/med) - 1` — five at an 8.3 ms median, which
-      // is the 120 Hz false abort WP-61b repaired. Capped it bills one; the ceiling leaves two
-      // frames of room for a stray late one of the runner's own.
-      //
-      // The floor is not decoration. Without it the pair „plays to `done`" and „drops ≤ 3" is
-      // satisfied by a boot with **no gap in it at all** — so the one case that carries the 120 Hz
-      // half of the WP-61b canary would read green if the injection silently stopped running,
-      // which is this file's own war story (docs/VERIFYING.md, the init-script observer). E has
-      // the same floor for the same reason.
+      // Uncapped this gap bills `round(worst/med) - 1` — five at 8.3 ms, the 120 Hz false abort
+      // WP-61b repaired. Capped, one, with two frames of room. The floor (as in E) stops a boot
+      // with no gap at all — an injection that silently stopped (docs/VERIFYING.md, the
+      // init-script observer) — from passing.
       check(
         'E3: …and is billed once, not per slot it spans',
         (g.r?.frames?.drops ?? 0) >= 1 && (g.r?.frames?.drops ?? 99) <= 3,
@@ -815,22 +714,17 @@ try {
 
   // ---- F: cadence that degrades after two clean windows aborts ----------------------------------
   //
-  // The last shape here that was ever a hardcoded number, and it inverted its own outcome below
-  // ~34 Hz: a flat 30 ms block yields a delta of `floor(30 / med) * med`, which at a 33 ms median
-  // is 33 and at a 58 ms one is a `hitch` — so the run left by a door this case rejects, with no
-  // injected cause for the difference. Asked for in intervals now, like every other shape.
-  //
-  // `SLOW_FACTOR_STEPS` is the smallest number of intervals whose product with `med` clears the
-  // uniformly-slow test's *floor*: `nominal > max(SLOW_MS, quick * 1.35)`, where `quick` stays near
-  // `med` because the first 29 frames are clean, so the 1.35 term is satisfied by any k ≥ 2 and the
-  // floor is what decides. Two at 60 Hz (33.4 > 22), three at 120 (24.9 > 22).
+  // In intervals, like every shape: a flat 30 ms block inverted this case's outcome below ~34 Hz.
+  // `SLOW_FACTOR_STEPS` is the fewest intervals whose product with `med` clears the uniformly-slow
+  // test's floor, `nominal > max(SLOW_MS, quick * 1.35)` — with 29 clean frames first, `SLOW_MS`
+  // decides: two at 60 Hz (33.4 > 22), three at 120 (24.9 > 22).
   if (!gapsUsable) skipCase('F', `die tolerierte Bandbreite fasst nur ${STEPS} Bilder (med ${med} ms)`);
   else {
     const k = Math.max(2, Math.floor(SLOW_MS / med) + 1);
     if (k > STEPS) skipCase('F', `eine Verlangsamung um ${k} Bilder überschritte HITCH_MS (med ${med} ms)`);
     else {
-      // From slot 30, so `quick` has a low tenth percentile behind it before the median flips —
-      // uniform slowness from the first frame is the watchdog's documented blind spot, not a defect.
+      // From slot 30, so `quick` has a low tenth percentile first — slowness from frame one is the
+      // watchdog's documented blind spot.
       const block = Math.round(k * med) + 1;
       const g = await boot({ plan: Array.from({ length: 60 }, (_, i) => ({ slot: i + 30, ms: block })) });
       invariants('F', g);
@@ -839,11 +733,8 @@ try {
         g.r?.outcome === 'cross' && /^abort:(slow|drops)$/.test(g.r?.why),
         `${g.r?.outcome}/${g.r?.why}, ${k} Bilder à ${med} ms, med ${g.r?.frames?.med}, quick ${g.r?.frames?.quick}`,
       );
-      // Against the *gesture's* clock, not the run's: the injection starts at slot 30, whose wall
-      // time is `30 * med` and therefore four times longer at 30 Hz than at 120 — a fixed ceiling
-      // on `endMs` silently stops meaning anything on a slower runner. `endMs - startMs` is the
-      // same quantity case A bounds from below, and it is CSS wall time, which the machine does
-      // not move (2599 ms at full speed, 2613 ms at 20× throttling).
+      // Against the *gesture's* clock: slot 30's wall time scales with `med`, so a fixed `endMs`
+      // ceiling means nothing on a slow runner. `endMs - startMs` is CSS wall time (see header).
       check(
         'F: …and does not reach the gesture’s own fade',
         (g.r?.endMs ?? 9999) - (g.r?.startMs ?? 0) < 2500,

@@ -1,24 +1,14 @@
 /**
  * Regression guard for the date/timestamp convention: every stored timestamp and every date
- * window is naive local time. A standalone script, a sibling of `check-backup.mjs`, and the only
- * automated cover the convention has.
+ * window is naive local time. One `toISOString()` or bare `date('now')` reports the wrong calendar
+ * day between local midnight and the UTC offset, and archive, the export's „Erledigt am", backup
+ * folder names and the purge countdown inherit it. A standalone script by decision
+ * (docs/DECISIONS.md „No test framework — REVERSED"): it re-runs the whole server under two `TZ`
+ * values, a process boundary rather than a test case.
  *
- * **Standalone by decision, not by default.** This file used to open „there is no test framework
- * in this repo"; that has been false since 2026-08-06, when going commercial reversed it („No
- * test framework — REVERSED", `docs/DECISIONS.md`). That reversal added Vitest over the pure
- * modules and a committed browser gate, and left these scripts „exactly as they are". This one
- * in particular is unportable by construction: it proves itself by re-running the *whole* server
- * under two `TZ` values 25 hours apart, which is a process boundary, not a test case.
- *
- * It is worth having because `npm run typecheck` cannot see a single thing it catches. One
- * `toISOString()` or one bare `date('now')` silently reports the wrong calendar day between
- * local midnight and the UTC offset, and everything downstream (archive, „Erledigt am" in the
- * .xlsx export, backup folder names, the purge countdown) inherits it.
- *
- * No clock mocking needed. The run repeats under TZ=Pacific/Kiritimati (UTC+14) and
- * TZ=Pacific/Midway (UTC-11), 25 hours apart — at any instant at least one of them sits on a
- * different calendar day than UTC, so a UTC-anchored stamp or window is guaranteed to fail.
- * A zone that happens to share the UTC day reports itself as a weak run and proves nothing.
+ * No clock mocking: TZ=Pacific/Kiritimati (UTC+14) and TZ=Pacific/Midway (UTC-11) are 25 hours
+ * apart, so at any instant one sits on a different calendar day than UTC. A zone that happens to
+ * share the UTC day reports itself as a weak run.
  *
  *   npm run check:dates                     # both zones
  *   node scripts/check-dates.mjs <TZ>       # one zone (child mode, also usable directly)
@@ -80,10 +70,8 @@ const helper = (() => {
             console.log(JSON.stringify({a, b: fileStamp(), s: localStamp(), d: localDay()}));`],
     { encoding: 'utf8', env: process.env, cwd: join(REPO, 'server') },
   );
-  // The **last** line, because tsx may print a warning before the payload. A run that printed
-  // nothing at all is the helper having failed to start; the old `|| '{}'` swallow let the first
-  // assertion print a „FAIL" naming the wrong culprit before the next line threw a bare
-  // TypeError. Stop with the reason instead.
+  // The **last** line, because tsx may print a warning first. Nothing at all means the helper
+  // failed to start: stop with the reason rather than fail an assertion naming the wrong culprit.
   const lines = (out.stdout ?? '').trim().split('\n');
   const payload = lines[lines.length - 1];
   if (!payload) throw new Error(`tsx gab nichts aus (Status ${out.status})\n${out.stderr ?? ''}`);
@@ -164,10 +152,8 @@ function localStampOf(iso) {
 
 /* ---------- 2b. copying out of a season that was never migrated ---------- */
 
-// `erledigt_am` is the one stamp column COPY_COLS carries. Copy it out of a season that has
-// never been active — so never ran the conversion — and it lands in a target createSeason has
-// already marked `stamps_localtime = '1'`, where the migration will never look at it again.
-// A permanently 2h-wrong „erledigt am", with nothing left to repair it.
+// `erledigt_am` is the one stamp column COPY_COLS carries. Copied out of a never-migrated season
+// into a target already marked `stamps_localtime = '1'`, it would stay 2h wrong for good.
 {
   const dir = mkdtempSync(join(tmpdir(), 'auftakt-tz-copy-'));
   const script = `
@@ -206,11 +192,7 @@ function localStampOf(iso) {
 /* ---------- 3. the live API ---------- */
 
 const dataDir = mkdtempSync(join(tmpdir(), 'auftakt-tz-api-'));
-/**
- * Refuse to run when something already holds the port — same guard, same reasoning as
- * `check-backup.mjs`: a leaked server from an earlier run answers happily against its own
- * (long-deleted) data dir, and the failures that follow read as product bugs.
- */
+/** Refuse to run when something already holds the port (see `lib/ports.mjs`). */
 await requireFreePorts(
   [PORT],
   (port) =>
@@ -235,9 +217,7 @@ try {
   });
 
   /**
-   * `Response.json()` is typed `Promise<unknown>` and every assertion below reads a field off the
-   * result; narrowing each would mean restating the API's response shape inside the script whose
-   * job is to catch the server disagreeing with it.
+   * `any`, as in `lib/http.mjs`: narrowing would restate the response shapes this script checks.
    * @returns {Promise<any>}
    */
   const api = async (method, path, body) => {
@@ -267,11 +247,9 @@ try {
 
   // the dashboard's upcoming list (SDL-10)
   //
-  // The 14-day split moved to the client (client/src/lib/eventGroups.ts, covered by check:unit), so
-  // the server computes no offset here any more and the +14/+15 edge is no longer its property.
-  // What it still owns is the *today* edge — „from today onwards, running multi-day events
-  // included" — and that is exactly the comparison a bare date('now') gets wrong, in both
-  // directions: Kiritimati (UTC+14) would let „gestern" in, Midway (UTC-11) would drop „heute".
+  // The 14-day split is the client's (lib/eventGroups.ts, check:unit). The server owns the *today*
+  // edge — „from today onwards, running multi-day events included" — which a bare date('now') gets
+  // wrong both ways: Kiritimati would let „gestern" in, Midway would drop „heute".
   const mk = (title, start_at, /** @type {string | null} */ end_at = null) =>
     api('POST', '/events', { artist_id: artist.id, type: 'Auftritt', title, start_at, end_at, all_day: 1 });
   await mk('heute', dayOffset(0));
@@ -301,10 +279,8 @@ try {
   check('the purge countdown is 30 days, not 29 (PGS-12)', daysLeft === 30, `${daysLeft} (purge_at ${row.purge_at})`);
 
   // backup folder names (ELP-09/DBW-09)
-  // Created here rather than left to the run: since WP-65 a backup refuses a configured folder
-  // that does not exist instead of recreating it, because that is how a renamed or unplugged one
-  // was silently replaced by an empty one. The picker only ever hands over a folder that exists,
-  // so creating it is what makes this harness match the product's caller.
+  // Created first: since WP-65 a backup refuses a folder that does not exist, and the picker only
+  // ever hands over one that does.
   const backupDir = join(dataDir, 'backups');
   mkdirSync(backupDir, { recursive: true });
   const b1 = await api('POST', '/backup', { dir: backupDir });

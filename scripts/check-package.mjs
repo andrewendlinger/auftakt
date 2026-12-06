@@ -1,17 +1,8 @@
 /**
- * Structural smoke test for a packaged build. Runs in CI right after electron-builder, before
- * the artifact can reach a release.
- *
- * It exists because of a blind spot rather than a past defect: `npm run typecheck` reads source,
- * and the four `check:*` scripts drive the server from source too. Nothing looked at what
- * electron-builder actually put inside the app. A `files` glob that stops matching, an asar that
- * omits the server bundle, a native module that creeps back in without the unpacking it needs —
- * every one of those produces a green build, a complete-looking release, and an app that dies on
- * launch for the user. This is the cheapest check that sees them.
- *
- * Deliberately not a launch test. Launching the packaged app needs a display, which the macOS and
- * Windows runners do not have, and the failures worth catching here are structural — the bundle is
- * missing or in the wrong place, which is visible without running anything.
+ * Structural smoke test for a packaged build, run in CI right after electron-builder. Every other
+ * gate reads source; this looks at what electron-builder packed — a `files` glob that stops
+ * matching or a native module creeping back gives a green build and an app that dies on launch.
+ * Not a launch test: the runners have no display, and these failures are visible without one.
  *
  *   node scripts/check-package.mjs
  */
@@ -61,9 +52,8 @@ console.log(`\nPaket-Struktur\n\n  ${resources}\n`);
 const asar = join(resources, 'app.asar');
 check('the app is packed into app.asar', existsSync(asar));
 
-// `@electron/asar` comes in with electron-builder; resolve it from there rather than adding a
-// dependency this script is the only user of. Its programmatic `listPackage` rather than the
-// `asar` bin: no child process, and the paths come back already normalised.
+// `@electron/asar`, resolved from electron-builder rather than added as a dependency; its
+// `listPackage` rather than the bin, so no child process and normalised paths.
 const require = createRequire(join(root, 'package.json'));
 /** @type {string[]} */
 let entries = [];
@@ -72,9 +62,7 @@ let extractFile;
 try {
   const { listPackage, extractFile: extract } = require('@electron/asar');
   extractFile = extract;
-  // `{ isPack: false }` is optional at runtime but required by the type. Passing it explicitly
-  // rather than casting the call away: `isPack: true` would annotate each entry with its offset
-  // and size, which is not what the assertions below compare against.
+  // `{ isPack: false }` is required by the type; `true` would annotate entries with offsets.
   entries = listPackage(asar, { isPack: false }).map((/** @type {string} */ e) =>
     e.replace(/\\/g, '/'),
   );
@@ -84,9 +72,8 @@ try {
 }
 check('app.asar is not empty', entries.length > 0, `${entries.length} Einträge`);
 
-// The bundles `files` in electron-builder.yml is supposed to include. `main.cjs` is the entry
-// point named by package.json#main — if it is absent the app cannot start at all — and since
-// WP-69g it is a two-line loader in front of `main.bundle.cjs`, so both have to be here.
+// The bundles `files` in electron-builder.yml must include. `main.cjs` is package.json#main, and
+// since WP-69g a two-line loader in front of `main.bundle.cjs`, so both.
 for (const path of [
   '/electron/dist/main.cjs',
   '/electron/dist/main.bundle.cjs',
@@ -98,13 +85,8 @@ for (const path of [
   check(`app.asar contains ${path}`, entries.includes(path));
 }
 
-// The source maps, pinned rather than assumed. They are what makes a stack in the runtime log
-// (WP-69) name `server/src/db.ts:1529` instead of a column of a 3.3 MB bundle, and they only
-// work if they travel *with* the app: Node reads the `.map` next to the file it is mapping, at
-// throw time, on the customer's machine. Nothing else in the build would notice their absence —
-// the app starts and runs perfectly without them, and the loss shows up months later as an
-// unreadable stack in a diagnostics bundle somebody is waiting on. A `files` glob that stops
-// matching `*.map`, or an esbuild option that stops emitting one, goes red here.
+// The source maps, pinned: a runtime-log stack (WP-69) is readable only if the `.map` travels with
+// the app, and nothing else would notice it missing — the app runs fine without one.
 for (const path of [
   '/electron/dist/main.bundle.cjs.map',
   '/electron/dist/preload.cjs.map',
@@ -114,26 +96,16 @@ for (const path of [
 }
 
 /**
- * One packed file's text, by the same leading-slash path the entry list uses.
- *
- * **The separator swap is the whole point, and it is Windows-only.** `@electron/asar` walks its
- * archive with `p.split(path.sep)` (`filesystem.js:60`), so a POSIX path resolves on macOS —
- * where `sep` *is* `/` — and finds nothing on Windows, where the whole string is read as one
- * node name. The entry list this takes its argument from is POSIX-shaped, because that is how
- * asar stores it, so this is the one place the two conventions meet.
- *
- * It cost the v0.12.0 tag build: `check:package` runs only on a tag or a dispatch, so the
- * assertion above it („app.asar contains …", a string match on the entry list) went green on
- * every PR while the extraction beneath it had never once run on Windows.
+ * One packed file's text, by the same leading-slash path the entry list uses. The separator swap is
+ * the point, and Windows-only: `@electron/asar` splits on `path.sep` (`filesystem.js:60`), so the
+ * POSIX-shaped entry path finds nothing on Windows (it cost the v0.12.0 tag build).
  */
 function packed(/** @type {string} */ path) {
   return extractFile(asar, path.replace(/^\//, '').split('/').join(sep)).toString('utf8');
 }
 
-// The loader is the mechanism, not a wrapper worth tidying away. Node caches a file's source
-// map while compiling it, so the call cannot stand inside the bundle it is meant to map (see
-// scripts/build.mjs); a "simplification" that folds these two lines back into main.ts would keep
-// every assertion above green and silently return main-process stacks to bundle positions.
+// The loader is the mechanism, not a wrapper to tidy away (see scripts/build.mjs): folded back
+// into main.ts, every assertion above stays green and main-process stacks lose their maps.
 const loader = packed('/electron/dist/main.cjs');
 check(
   'the entry loader enables source maps before requiring the bundle',
@@ -145,10 +117,8 @@ check(
     .join(' '),
 );
 
-// `sourcesContent: false` in scripts/build.mjs, asserted where it matters. The esbuild default
-// embeds every source file's full text into the map, which would put the whole TypeScript source
-// of the server and of main inside each installer — ~4 MB of download, and precisely the sources
-// the `no TypeScript sources` check below exists to keep out of the package.
+// `sourcesContent: false` in scripts/build.mjs, asserted: the default would embed the TypeScript
+// sources the `no TypeScript sources` check below keeps out.
 for (const path of [
   '/electron/dist/main.bundle.cjs.map',
   '/server/dist/index.mjs.map',
@@ -156,8 +126,7 @@ for (const path of [
   check(`${path} carries no embedded sources`, !packed(path).includes('"sourcesContent"'));
 }
 
-// Nothing should ship the sources or a stray node_modules tree — that is the `files` allowlist
-// leaking, and it is how an installer quietly doubles in size.
+// No sources and no stray node_modules tree — that is the `files` allowlist leaking.
 for (const [label, prefix] of [
   ['no TypeScript sources', '/server/src/'],
   ['no client sources', '/client/src/'],
@@ -165,10 +134,8 @@ for (const [label, prefix] of [
   check(label, !entries.some((e) => e.startsWith(prefix)));
 }
 
-// SQLite is Node's built-in `node:sqlite`, so the app ships no native module at all — nothing to
-// rebuild for Electron's ABI and nothing to unpack. A `.node` appearing anywhere (packed, where it
-// cannot be dlopen'd, or unpacked) means a native dependency came back without the packaging it
-// needs, and a packed node_modules means the root `dependencies` grew again.
+// SQLite is `node:sqlite`, so the app ships no native module: a `.node` anywhere means a native
+// dependency came back, and a packed node_modules that the root `dependencies` grew again.
 const unpacked = `${asar}.unpacked`;
 
 /** Every file under `dir`, relative and slash-normalised. */

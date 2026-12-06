@@ -1,20 +1,11 @@
-/**
- * The child process a gate runs its server — or its whole dev stack — in, and the four things
- * every one of them needs around it.
- *
- * All of it is scar tissue, and each piece has a finding behind it (DBW-10, DBW-11).
- */
+/** The child process a gate runs its server or dev stack in, and what it needs (DBW-10, DBW-11). */
 import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { sleep } from './wait.mjs';
 
 /**
- * Keep the tail of a child's output, for the failure messages that would otherwise say nothing.
- *
- * „Server kam nicht hoch" is useless on its own; the reason is always in the child's stdout, and
- * by the time anybody reads the failure the child is gone. `limit` caps what is retained because
- * the stack `check-browser` runs is a Vite that prints on every request — an uncapped buffer there
- * grows for the length of the run and is then dumped into a terminal.
+ * Keep the tail of a child's output for failure messages — „Server kam nicht hoch" is useless
+ * without it. `limit` caps it for `check-browser`'s Vite, which prints on every request.
  *
  * @param {number} [limit] characters to keep; `Infinity` for the gates whose child is quiet
  */
@@ -40,25 +31,14 @@ export function tailLog(limit = Infinity) {
 }
 
 /**
- * A child spawned into **its own process group**, with the kill, the cleanup, the shutdown and
- * the signal wiring that has to go with one.
+ * A child spawned into its own process group, with the kill, cleanup, shutdown and signal wiring
+ * that go with one.
  *
- * **Why a group at all (DBW-10).** The gates that go through `npm --prefix server run …` or
- * through `scripts/demo.mjs` spawn with `shell: true`, so the pid held here belongs to the shell,
- * with npm and the tsx/node process actually bound to the port underneath it. `child.kill()` only
- * ever signals the top of that chain and leaves reaping the rest to whatever the shell and npm
- * happen to forward — nothing at all on Windows, where it cannot reach a grandchild. A survivor
- * makes the next run either talk to a stale server pointing at this run's deleted temp dir, or
- * wait out its whole start timeout against EADDRINUSE and fail with „Server kam nicht hoch"
- * though nothing is broken. So: `detached` on POSIX and a negative pid, `taskkill /t` on Windows.
- *
- * **Why the signal handlers (DBW-11).** A run stays alive for tens of seconds to minutes, so
- * Ctrl-C during one is normal. Without a listener Node terminates via the default signal action,
- * never emits `'exit'`, and `cleanup` never runs: the server keeps the port and the temp dirs stay
- * behind, once per interrupted run.
- *
- * The caller keeps its own reference to the child — the gates read `exitCode`, attach a log and
- * wait on `'exit'` — and hands it over with `adopt`.
+ * A group (DBW-10), because with `shell: true` the pid is the shell's, and `child.kill()` never
+ * reaches the npm/tsx process holding the port; a survivor breaks the next run. So `detached` on
+ * POSIX and a negative pid, `taskkill /t` on Windows. Signal handlers (DBW-11), because without one
+ * Ctrl-C never emits `'exit'` and `cleanup` never runs. The caller keeps its reference to the
+ * child and hands it over with `adopt`.
  *
  * @param {{ graceMs: number, cleanup?: () => void }} opts `graceMs` is how long `shutdown` waits
  *   for the group to actually be gone before dropping the temp dirs: the server re-creates its
