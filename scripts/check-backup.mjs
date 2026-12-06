@@ -30,7 +30,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createCheck } from './lib/check.mjs';
-import { request } from './lib/http.mjs';
+import { fetch, request } from './lib/http.mjs';
 import { requireFreePorts } from './lib/ports.mjs';
 import { group } from './lib/server.mjs';
 import { openDb, pragma } from './lib/sqlite.mjs';
@@ -322,7 +322,10 @@ const incoming = join(workDir, 'incoming.db');
     .join(';\n');
   db.exec(schema);
   const ins = db.prepare('INSERT INTO artists (name, notes) VALUES (?, ?)');
+  // One transaction, not 2000 commits with an fsync each: on a slow CI disk those took 6.5 s.
+  db.exec('BEGIN');
   for (let i = 0; i < 2000; i++) ins.run(`Importiert ${i}`, 'x'.repeat(300));
+  db.exec('COMMIT');
   // One long-expired soft-deleted row — the item a user imports an old backup to recover.
   // Marked rather than added, so the 2000-row count below still holds.
   db.prepare(`UPDATE artists SET deleted_at = datetime('now', 'localtime', '-60 days') WHERE name = ?`).run(

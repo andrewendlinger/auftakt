@@ -6,6 +6,25 @@
  */
 
 /**
+ * `fetch` on a connection of its own. Gates import it under the global's name, so every call
+ * to the server a gate booted goes through it, including ones added later.
+ *
+ * The global `fetch` keeps each socket open after its response and hands it to the next request.
+ * A gate whose event loop is blocked longer than the server's keep-alive timeout (Node's 5 s) —
+ * check-backup building a fixture database synchronously on a slow runner — never sees the server
+ * close that socket, sends its next request into it and fails with „other side closed" against a
+ * server that is up. `Connection: close` ends every connection with its response, so nothing is
+ * left to go stale. A server that really died still fails: the fresh connect is refused.
+ *
+ * @type {typeof globalThis.fetch}
+ */
+export const fetch = (input, init = {}) => {
+  const headers = new Headers(init.headers);
+  headers.set('connection', 'close');
+  return globalThis.fetch(input, { ...init, headers });
+};
+
+/**
  * `body` is `any` on purpose, and so is the parsed response.
  *
  * `Response.json()` is typed `Promise<unknown>`, and every assertion in these gates reads a field

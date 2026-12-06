@@ -6,7 +6,7 @@
  */
 import { spawn } from 'node:child_process';
 import { join } from 'node:path';
-import { request } from '../lib/http.mjs';
+import { fetch, request } from '../lib/http.mjs';
 import { group, tailLog } from '../lib/server.mjs';
 import { waitUntil } from '../lib/wait.mjs';
 import { API, PORT, UI, root } from './config.mjs';

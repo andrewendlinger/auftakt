@@ -70,6 +70,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
 import { createCheck } from './lib/check.mjs';
+import { fetch } from './lib/http.mjs';
 import { requireFreePorts } from './lib/ports.mjs';
 import { group, tailLog } from './lib/server.mjs';
 import { waitUntil } from './lib/wait.mjs';
