@@ -43,12 +43,12 @@ only visible there.
 ### Rendering the card
 
 `APP_VERSION` is injected from the root `package.json` at build time (`client/vite.config.ts:29`)
-and `CHANGELOG.md` is imported `?raw` (`client/src/lib/changelog.ts:37`), so both must already be
+and `CHANGELOG.md` is imported `?raw` (`CHANGELOG_MD` in `client/src/lib/changelog.ts`), so both must already be
 in place. The order is: **bump → write the entry → render → show → revise → then commit.**
 
 **The trap that makes the card invisible.** `changelogAnnouncement` returns `null` when the seen
-version is `null` — a first start is deliberately greeted with nothing (`lib/changelog.ts:130-135`)
-— and `AnnouncementOverlay.tsx:98` then *silently* records the current version. A fresh `.demo` has
+version is `null` — a first start is deliberately greeted with nothing (`changelogAnnouncement` in `lib/changelog.ts`)
+— and the `version === null` effect in `AnnouncementOverlay.tsx` then *silently* records the current version. A fresh `.demo` has
 no seen version, so without the patch below you get no card and no error, and the same is true of
 any real installation that has never confirmed one.
 

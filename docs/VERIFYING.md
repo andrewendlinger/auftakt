@@ -778,7 +778,7 @@ verified by hand, and the gate itself is written from this list.
   open `InlineInput` is **wider than the value it commits** — `min-w-48` for a text cell, `w-40`
   for the date one. So the moment an editor closes, the table gets 70–150 px narrower; and because
   `InlineInput` only closes when its write's blanket `invalidate()` resolves
-  (`InlineInput.tsx:112` → `hooks.ts:946`), on a run with this gate's ~25 open windows that
+  (`InlineInput`'s `write` → `useUndoablePatch` in `hooks.ts`), on a run with this gate's ~25 open windows that
   arrives *seconds* after the server already has the value. A case that waits on the API — as AM's
   `until(() => ccValues(…))` does — therefore starts its next gesture with the editors still open
   behind it. Reach a late column with `scrollIntoViewIfNeeded` and the wrapper is at its right-hand
