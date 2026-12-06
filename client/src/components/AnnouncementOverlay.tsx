@@ -10,37 +10,21 @@ import { Fireworks } from './Fireworks';
 import { Markdown } from './Markdown';
 
 /**
- * „Was ist neu" after an update, and dated announcements from the local configuration (WP-63).
+ * „Was ist neu" after an update, and dated announcements from the local configuration (WP-63) —
+ * docs/ARCHITECTURE.md „Announcements: two triggers, one card, inert by default". Renders `null`
+ * unless there is something to show, which on a fresh database (what `check:browser` drives) there
+ * never is: an unexpected overlay would swallow every click in the gate.
  *
- * **Two triggers, one card.** The version half compares the running build against the last one
- * this installation confirmed and renders the matching `CHANGELOG.md` entries — Windows updates
- * silently through electron-updater, so without it the app changes under the user and nothing
- * ever says what changed. The dated half comes from the registry's `announcements` key, matched
- * server-side (`server/src/lib/announcements.ts`) so the client owns no date logic at all.
- *
- * **It renders `null` unless there is something to show, and on almost every installation there
- * never is.** That is not a nicety: `npm run check:browser` drives a freshly seeded demo
- * database, and an unexpected full-screen overlay there would swallow every click in the gate.
- * A fresh database is a first start, a first start initialises the marker silently, and there is
- * no `announcements` key — so the feature is inert end to end, which the gate asserts.
- *
- * Mounted in `main.tsx` **inside** `<ErrorBoundary>` as a sibling of `<Routes>`: it has to
- * survive navigation (it is not a page), and a defect in it has to land on the German fallback
- * panel rather than in a blank window.
- *
- * Not built on `Modal`, and the reasons are all structural rather than cosmetic: the card has no
- * title bar and no ✕, a canvas layer sits *behind* it, the scrim changes colour with
- * `celebrate`, and it has to render above the toasts (`z-50`) rather than below them at
- * `Modal`'s `z-40`. What it does take from `Modal` is the contract — it registers as a dialog
- * layer, so ⌘F/⌘K stay out (`registerModalLayer`), closes on Escape and on the backdrop, and
- * hands focus to the confirm button.
+ * Mounted in `main.tsx` inside `<ErrorBoundary>`, beside `<Routes>`: it survives navigation, and a
+ * defect lands on the German fallback panel. Not built on `Modal` — no title bar or ✕, a canvas
+ * behind it, a scrim that changes with `celebrate`, a layer above the toasts — but it keeps
+ * `Modal`'s contract: a registered dialog layer (⌘F/⌘K stay out), Escape and backdrop close it,
+ * focus starts on confirm.
  */
 export function AnnouncementOverlay() {
   /**
-   * A one-shot read. `staleTime: Infinity` + no focus refetch on purpose: this is a startup
-   * question, and the app-wide `refetchOnWindowFocus` would otherwise re-ask it every time the
-   * user came back to the window. Confirming writes the marker, so a genuine refetch would
-   * answer the same thing anyway — but only after a round trip in which the card would flash.
+   * A one-shot startup question: `staleTime: Infinity` and no focus refetch, or the card would
+   * flash through a round trip each time the user came back to the window.
    */
   const { data } = useQuery({
     queryKey: ['announcements'],
@@ -51,19 +35,14 @@ export function AnnouncementOverlay() {
 
   const [dismissed, setDismissed] = useState<ReadonlySet<string>>(() => new Set());
   const cardRef = useRef<HTMLDivElement>(null);
-  // mousedown and mouseup must *both* land outside the card, exactly as `Modal` requires: a drag
-  // that starts on the message and ends on the backdrop is a text selection, not a dismissal
-  // (TTU-17).
+  // mousedown and mouseup must both land outside the card, as in `Modal`: a drag ending on the
+  // backdrop is a text selection, not a dismissal (TTU-17).
   const downOutside = useRef(false);
 
   /**
-   * No canvas when the user has asked for less motion — the card alone, on a slightly lighter
-   * scrim (a near-black screen with nothing happening on it reads as a defect).
-   *
-   * Read live rather than once, because Playwright's `emulateMedia` and the OS setting can both
-   * change under a mounted page. Deliberately unrelated to the boot gesture's own
-   * reduced-motion escape hatch in `client/index.html`, which every driving script depends on
-   * and which nothing here touches.
+   * No canvas when the user asked for less motion — the card alone, on a lighter scrim. Read live:
+   * Playwright's `emulateMedia` and the OS setting can change under a mounted page. Unrelated to
+   * the boot gesture's reduced-motion escape in `client/index.html`.
    */
   const [reduced, setReduced] = useState(
     () => typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches,
@@ -83,33 +62,18 @@ export function AnnouncementOverlay() {
   const current = queue[0] ?? null;
 
   /**
-   * The first start ever: nothing has recorded a version, so record one and say nothing.
-   *
-   * Someone who has just installed the app needs no list of what used to be different — and the
-   * same is true for the release that introduces this mechanism, since „never seen a version"
-   * and „installed before the marker existed" are the same state and nothing can tell them
-   * apart. From the next update on, the card has a real answer.
-   *
-   * Failure is silent by design. This is a marker, not the user's data: a failed write costs one
-   * unnecessary card on the next start, and a German toast about it at the moment the app opens
-   * would be worse than the thing it reports.
+   * The first start ever: record a version and say nothing — a fresh install needs no list of
+   * what used to differ. Silent on failure: a lost marker costs one extra card next start, less
+   * than a toast as the app opens.
    */
   useEffect(() => {
     if (data?.version === null) void api.announcements.seen({ version: APP_VERSION }).catch(() => {});
   }, [data]);
 
   /**
-   * The marker is registry-wide, so confirming is a cross-window event.
-   *
-   * Two windows side by side both show the same dated card — the feed is one file, not one
-   * window's state — and without this, confirming in one left the other standing, so the user
-   * dismissed the same greeting twice. `useInvalidateAll` is the module every other write in the
-   * app reaches for: it posts the one versioned signal on the BroadcastChannel and invalidates
-   * locally, and the receiving window refetches rather than being told a value (`lib/broadcast.ts`,
-   * the listener in `main.tsx`). Its feed then answers „nothing due" and the card goes.
-   *
-   * **After the POST, never beside it.** A refetch racing the write reads the state from before
-   * the marker was stamped, and the other window would put the card straight back up.
+   * The marker is registry-wide, so confirming is a cross-window event: `useInvalidateAll`
+   * broadcasts, and another window showing the same card refetches „nothing due". After the POST,
+   * never beside it — a refetch racing the write would put the card straight back up.
    */
   const invalidateAll = useInvalidateAll();
 
@@ -121,8 +85,7 @@ export function AnnouncementOverlay() {
     void api.announcements
       .seen(what)
       .then(() => invalidateAll())
-      // Silent by design, as above: this is a marker, and a German toast at the moment the app
-      // opens would be worse than the thing it reports. The local card is already gone either way.
+      // Silent by design, as above; the local card is gone either way.
       .catch(() => {});
   }, [current, invalidateAll]);
 
@@ -133,18 +96,10 @@ export function AnnouncementOverlay() {
   }, [current]);
 
   /**
-   * Escape closes the card — but only while this really is the top layer.
-   *
-   * The guard is not theoretical. The feed is a round trip, so the card can arrive *after* the
-   * user has opened a dialog, and from that moment the overlay is the only layer anyone can act
-   * on: `z-[60]` against `Modal`'s `z-40`, and this `fixed inset-0` container takes every pointer
-   * event whether or not the scrim is dark enough to hide what is behind it (an ordinary card
-   * dims by `bg-black/30` and the dialog stays legible — it is unreachable, not invisible). One
-   * keystroke used to reach both handlers, so the card went **and** the dialog closed behind it.
-   * `ANNOUNCEMENT_DEPTH` settles it: this layer is the top one, `Modal` stands down, and the key
-   * answers the layer the user is actually able to answer. The `preventDefault` is the belt to
-   * that braces — the convention `Modal`'s own Escape comment describes, for any other window
-   * listener that does not consult depth at all.
+   * Escape closes the card only while it is the top layer. The card can arrive after a dialog
+   * opened, and is then the only layer anyone can act on (it takes every pointer event); one
+   * keystroke used to close both. `ANNOUNCEMENT_DEPTH` makes `Modal` stand down; `preventDefault`
+   * covers window listeners that do not consult depth.
    */
   useEffect(() => {
     if (!current) return;
@@ -158,17 +113,9 @@ export function AnnouncementOverlay() {
   }, [current, dismiss]);
 
   /**
-   * Tab cycles inside the card, exactly as it does inside a `Modal`.
-   *
-   * `aria-modal="true"` promises a screen reader that nothing behind this exists; without the
-   * cycle a keyboard user still walks straight out of it and lands on a link on the page below,
-   * invisible behind a full-screen backdrop. That is the state `Modal`'s own Tab handler exists
-   * to prevent, and the body here is Markdown — a link in an announcement is one keystroke away
-   * from being the thing focus escapes through.
-   *
-   * `tabbables` is `Modal`'s, not a second copy, and the depth comparison is the same one Escape
-   * makes above: while this card is up it is the topmost layer, so a dialog underneath stands
-   * down and Tab cycles here rather than in something the backdrop is hiding.
+   * Tab cycles inside the card, as in a `Modal`: `aria-modal` promises nothing behind exists, and
+   * focus must not walk out to a link hidden behind the backdrop. `Modal`'s `tabbables`, and the
+   * same depth test as Escape.
    */
   useEffect(() => {
     if (!current) return;
@@ -200,15 +147,9 @@ export function AnnouncementOverlay() {
 
   return (
     <div
-      // `no-print`, or it prints on page 1 of the Cmd-P sheets. `z-[60]`: the toast layer is at
-      // z-50 and was the ceiling until this.
-      //
-      // **Anchored, not centred.** The card has a fold („Außerdem"), and a centred box splits
-      // every height change evenly between its two edges: opening it grew the card by 58px and
-      // slid its top edge up by 29, so the text the reader was already looking at moved while
-      // they were reading it. Anchoring the top means the fold only ever extends downwards.
-      // `pt-[20vh]` rather than the top of the screen — it keeps the resting position within
-      // ~50px of where centring used to put it, so nothing else about the card looks different.
+      // `no-print`, or it prints on page 1 of the Cmd-P sheets; `z-[60]`, above the toasts.
+      // Anchored, not centred: a centred card's top edge slides up when a fold („Außerdem")
+      // opens, under the reader's eyes. `pt-[20vh]` stays near where centring put it.
       className="no-print fixed inset-0 z-[60] flex items-start justify-center px-6 pb-16 pt-[20vh]"
       role="dialog"
       aria-modal="true"
@@ -242,14 +183,9 @@ export function AnnouncementOverlay() {
         // Keyed, so a second queued card remounts: the confirm button's `autoFocus` fires again
         // and a long set of release notes does not open scrolled to where the last one was.
         key={current.id}
-        // The ceiling follows the anchor above: the card starts at 20vh, so 80vh less what the
-        // bottom has to keep free is everything it can have before it has to scroll. Left at
-        // `100vh-6rem` it would run off the screen instead — which a centred card could never
-        // do, and a long catch-up (several releases in one card) does.
-        //
-        // The 4rem is the dismiss hint below, not a margin: it is `bottom-8` and a line tall,
-        // and it is painted *after* this card, so a ceiling that merely fits on screen puts it
-        // on top of the last line of the notes. Centring used to keep them apart by accident.
+        // The ceiling follows the anchor: from 20vh, 80vh less 4rem is all it gets before it
+        // scrolls. The 4rem keeps clear the dismiss hint below (`bottom-8`, painted after this
+        // card), which would otherwise cover the last line of a long note.
         className={`relative flex max-h-[calc(80vh-4rem)] w-[min(38rem,100%)] flex-col overflow-y-auto rounded-2xl bg-white px-8 pb-6 pt-8 shadow-[0_24px_70px_rgba(0,0,0,0.28)] ${
           tone.centered ? 'text-center' : ''
         }`}

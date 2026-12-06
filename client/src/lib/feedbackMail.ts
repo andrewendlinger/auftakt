@@ -1,52 +1,31 @@
 /**
- * What leaves the app when somebody reports something (WP-54, reshaped by WP-66 and WP-75).
- *
- * The artefact is the **file**: `save-diagnostics` writes `Auftakt-Diagnose-<ref>.txt` to the
- * desktop and the customer attaches it to a mail they write themselves. This module composes
- * the two texts around it — what goes into that file's „Meldung" section, and the optional
- * `mailto:` for whoever has a mail client set up. Everything here is pure, so `check:unit` can
- * hold the encoding and the length budget rather than a browser.
- *
- * WP-75 took the questions out. There is no kind, no area and no required answer any more —
- * one optional box, and a report that is written whether or not anything was typed into it —
- * so what a mail carries is short by construction and the ladder that used to spend a mail's
- * budget field by field is two rungs (`mailBody`).
+ * What leaves the app when somebody reports something (WP-54, WP-66, WP-75). The artefact is the
+ * file `save-diagnostics` writes to the desktop (`Auftakt-Diagnose-<ref>.txt`), which the customer
+ * attaches to their own mail; this module composes its „Meldung" text and the optional `mailto:`.
+ * Pure, so `check:unit` holds the encoding and the length budget. One optional box since WP-75 —
+ * docs/DECISIONS.md „Zwei Klicks bis zum Bericht — die Fragen sind gestrichen".
  */
 
 /** Where feedback goes. One address, hardcoded: there is one maintainer and no intake service. */
 export const FEEDBACK_TO = 'auftakt@e-mail.de';
 
 /**
- * How long the finished `mailto:` may get.
- *
- * On Windows the URL goes through ShellExecute, which is not dependable much past 2 KB, and
- * clients truncate silently rather than refuse. What has to be measured is the *encoded*
- * length: `encodeURIComponent` spends 3 characters on every newline and 6 on every umlaut,
- * so a German body is far longer than its character count suggests.
+ * How long the finished `mailto:` may get: Windows passes it through ShellExecute, not dependable
+ * much past 2 KB, and clients truncate silently. Measured encoded — a newline costs 3 characters,
+ * an umlaut 6.
  */
 export const MAILTO_MAX_CHARS = 1900;
 
 /**
- * The optional note's `maxLength`, in typed characters.
- *
- * Sized against the **file**, not against the mail: the note's home is the bundle's „Meldung"
- * section, main caps what it takes there at `BOOT_REPORT_MAX_CHARS` (4096), and a cap the
- * person can feel is one they can write a report inside. The mail is the derived copy and
- * carries as much of it as a `mailto:` can — `mailBody` clips its own copy and marks the cut,
- * where the customer can see it in their compose window before they send.
- *
- * That is the WP-75 reversal of the per-keystroke fit: while a *required* answer had to travel
- * in the mail, the budget had to be enforced in the box the person was typing in, because
- * nothing else carried their words. The file carries them now.
+ * The optional note's `maxLength`, sized for the file, not the mail: main caps the bundle's
+ * „Meldung" at `BOOT_REPORT_MAX_CHARS` (4096). The mail is the derived copy, which `mailBody` clips
+ * visibly in the compose window.
  */
 export const FEEDBACK_NOTE_MAX = 2000;
 
 /**
- * The „Meldung" of a report nobody wrote a word into — the default case since WP-75.
- *
- * The section is where the customer's own words go, so an empty one reads as a file that lost
- * them. It says instead that there are none, in the same voice as `CRASH_REPORT_TEXT` (the
- * other auto-generated „Meldung"), and asks for the one sentence that cannot be collected.
+ * The „Meldung" of a report with no words in it, the default since WP-75. An empty section would
+ * read as a file that lost them; this says so in `CRASH_REPORT_TEXT`'s voice and asks for a sentence.
  */
 export const FEEDBACK_NO_NOTE =
   'Ohne eigenen Text gespeichert: Der Bericht wurde in Auftakt über „Feedback senden“ angelegt.\n' +
@@ -55,17 +34,10 @@ export const FEEDBACK_NO_NOTE =
 /* ---- the report's own name ---------------------------------------------------------- */
 
 /**
- * `AF-YYMMDDHHMM` — what makes two reports from the same screen tellable apart.
- *
- * Every mail out of this dialog used to have the same subject, so an inbox of them could not
- * be sorted, and a reply could not name which one it answered. The stamp is minute
- * resolution in **naive local time**, the convention `shared/time.ts` sets for everything
- * else the app stamps; `now` is passed in rather than read here so the tests can pin it.
- *
- * It also names the diagnostics file, which is what lets a mail and a loose attachment on a
- * desktop find each other. That makes it the one renderer value that reaches a filename, so
- * the main process re-checks the shape on its own terms before using it — `isBundleRef` in
- * `electron/diagnostics.ts`, deliberately not imported from here (X-02).
+ * `AF-YYMMDDHHMM` — tells reports apart in an inbox and threads a reply. Minute resolution in naive
+ * local time (`shared/time.ts`); `now` is passed in so tests can pin it. It also names the
+ * diagnostics file, the one renderer value that reaches a filename, so main re-checks the shape
+ * itself — `isBundleRef` in `electron/diagnostics.ts`, deliberately not imported from here (X-02).
  */
 export function feedbackRef(now: Date): string {
   const p = (n: number) => String(n).padStart(2, '0');
@@ -73,12 +45,9 @@ export function feedbackRef(now: Date): string {
 }
 
 /**
- * What `save-diagnostics` puts in the bundle's „Meldung": the note, or the stand-in above.
- *
- * Nothing else — no reference, no machine line, no attach instruction. The bundle already
- * carries all three around this text, and a file telling its reader to attach that same file
- * is nonsense. It is also the key the dialog remembers a written bundle under, so what it
- * returns has to depend on the note and on nothing else.
+ * What `save-diagnostics` puts in the bundle's „Meldung": the note or the stand-in above, nothing
+ * else — the bundle carries the rest. Also the key the dialog remembers a written bundle under, so
+ * it must depend on the note alone.
  */
 export function feedbackReport(note: string): string {
   return note.trim() || FEEDBACK_NO_NOTE;
@@ -112,38 +81,22 @@ function platformLabel(platform: string): string {
   return platform;
 }
 
-/**
- * Reference and version — what an inbox shows without opening anything.
- *
- * Kind and area used to lead it too. They were two clicks the customer had to spend before
- * they could say anything (WP-75), and what they filed the report under is answerable from
- * the report itself: the attached bundle names the version, the machine and every boot, and
- * the reference is what a reply is threaded on.
- */
+/** Reference and version — what an inbox shows without opening anything. */
 export function feedbackSubject(ctx: FeedbackContext): string {
   return `${ctx.ref ? `[${ctx.ref}] ` : ''}Auftakt-Feedback${ctx.version ? ` (v${ctx.version})` : ''}`;
 }
 
 /**
- * The body: the one thing left to do, then what the person wrote, then the machine.
- *
- * A mail client opens on the first line, so that line is the only instruction the reader
- * still has to act on. Everything below is headed, because a note and a technical block
- * separated by nothing but blank lines is one paragraph to a reader in a hurry, which is what
- * a support mail is read by. „Meldung" is the bundle's own heading for the same text, so the
- * file and the mail say the same thing under the same word.
- *
- * The decoration is `!!` and `---` rather than `===`, `##` or box-drawing characters for a
- * reason that is not taste: `encodeURIComponent` leaves `!` and `-` alone and spends three
- * characters on `=` or `#` and nine on `─`, against the budget below. `---` is also not the
- * `-- ` several clients read as a signature delimiter and fold away.
+ * The body: the one thing left to do, then what the person wrote, then the machine — the client
+ * opens on the first line, and everything below is headed („Meldung" is the bundle's word too).
+ * `!!` and `---`, not `===`/`##`/box drawing: `encodeURIComponent` leaves `!` and `-` alone, and
+ * `---` is not the `-- ` signature delimiter clients fold away.
  */
 export function feedbackBody(note: string, ctx: FeedbackContext): string {
   const parts: string[] = [];
 
-  // First, in capitals, addressed to the customer rather than the maintainer: it is the one
-  // step no program can take for them (RFC 6068 gives a `mailto:` no way to attach), and
-  // every earlier place it was said is a place it could be scrolled past.
+  // First and in capitals: the one step no program can take for the customer (RFC 6068 gives a
+  // `mailto:` no way to attach).
   if (ctx.attachment) {
     parts.push(
       `!! BITTE NOCH ANHÄNGEN: ${ctx.attachment}\n` +
@@ -151,15 +104,13 @@ export function feedbackBody(note: string, ctx: FeedbackContext): string {
     );
   }
 
-  // The person's words ride along even though the file carries them too: this is what the
-  // compose window shows, and a customer who has just written a sentence and sees a mail
-  // without it in has every reason to think it was lost.
+  // The note rides along although the file carries it: a compose window without the sentence
+  // just written looks like it was lost.
   const said = note.trim();
   if (said) parts.push(`--- Meldung\n${said}`);
 
   const technical = ['--- Technische Angaben (bitte stehen lassen)'];
-  // „(bitte stehen lassen)" marks what is not theirs to tidy — every sentence asking the
-  // reader to decide something is a sentence that can be decided wrong.
+  // „(bitte stehen lassen)" marks what is not theirs to tidy.
   if (ctx.ref) technical.push(`Kennung: ${ctx.ref}`);
   // `system` already names the OS, so it stands in for the platform label rather than
   // following it — otherwise every mail says „Windows · Windows 11".
@@ -169,8 +120,7 @@ export function feedbackBody(note: string, ctx: FeedbackContext): string {
   } else if (machine) {
     technical.push(machine);
   }
-  // Only when nothing was attached. With the file there it is the same data twice, and the
-  // half in the mail is the truncated one — five folded lines against the whole log.
+  // Only without an attachment, which carries the whole log rather than five folded lines.
   if (ctx.diagnostics && !ctx.attachment) technical.push(ctx.diagnostics);
   parts.push(technical.join('\n'));
 
@@ -189,13 +139,9 @@ function clip(text: string, max: number): string {
 }
 
 /**
- * The body as the URL will really carry it: two rungs, machine before person.
- *
- * The whole ladder used to be four rungs deep, because a required three-field report and a
- * boot digest fought over 1900 encoded characters (`docs/DECISIONS.md`). Since WP-75 the file
- * carries the report and the note is optional, so what is left is the ordering principle: the
- * digest is spendable — it is in the attachment in full, or it is a machine's guess at what
- * matters — and a word the person wrote is spent last and marked.
+ * The body as the URL will really carry it: two rungs, machine before person. The digest is
+ * spendable — in the attachment in full, or a machine's guess — and the person's words go last,
+ * marked.
  */
 function mailBody(note: string, ctx: FeedbackContext): string {
   const subject = feedbackSubject(ctx);
@@ -204,8 +150,7 @@ function mailBody(note: string, ctx: FeedbackContext): string {
   const full = feedbackBody(note, ctx);
   if (fits(full)) return full;
 
-  // 1 · the digest. With a file attached there is none in the body to begin with, so this
-  // rung only ever fires on the branch where no bundle was written.
+  // 1 · the digest — only ever in the body when no bundle was written.
   const lean = { ...ctx, diagnostics: '' };
   const withoutDigest = feedbackBody(note, lean);
   if (fits(withoutDigest)) return withoutDigest;

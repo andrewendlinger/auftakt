@@ -7,9 +7,8 @@ import { resizeToDataUrl } from '../lib/image';
 import { rovingItem, useRovingFocus } from '../lib/rovingFocus';
 import { useErrorToast, useGuardedAction } from '../hooks';
 
-// Viewport-relative, not a fixed rem cap: on a large window the old max-w-2xl left every
-// entity dialog at 42rem no matter how much room there was. The upper bounds stop form
-// fields drifting uncomfortably far from their labels on a very wide monitor.
+// Viewport-relative, so a large window gets a wider dialog; the rem caps keep fields near their
+// labels on a very wide monitor.
 const MODAL_WIDTH = {
   md: 'w-[min(34rem,92vw)]',
   lg: 'w-[min(64rem,92vw)]',
@@ -17,13 +16,9 @@ const MODAL_WIDTH = {
 } as const;
 
 /**
- * Nesting depth of the `Modal` a subtree sits in — 0 outside any dialog.
- *
- * Escape used to close *every* open Modal at once: each one registered its own unconditional
- * `window` listener, so dismissing `ColumnEditModal` also tore down „Spalten verwalten"
- * underneath it and threw away the option edits (TTU-16). Only the topmost layer may act, and
- * depth is how we identify it — deliberately *not* a mount-order stack, because React runs
- * effects child-first and would register a nested dialog before its own parent.
+ * Nesting depth of the `Modal` a subtree sits in — 0 outside any dialog. Only the topmost layer
+ * may act on Escape (TTU-16). Depth, not a mount-order stack: React runs effects child-first and
+ * would register a nested dialog before its parent.
  */
 const ModalDepthCtx = createContext(0);
 
@@ -31,23 +26,16 @@ const ModalDepthCtx = createContext(0);
 const openModals = new Map<object, number>();
 
 /**
- * Is any dialog up? For app-global shortcuts, which must not reach past a backdrop.
- *
- * A window listener that moves focus — ⌘F/⌘K into the search field — would otherwise tear a
- * dialog's focus trap open from the outside and leave the caret behind the backdrop, the exact
- * state `Modal`'s focus effect exists to prevent. Read at keydown time from the same map the
- * Escape and Tab handlers use, so „a dialog is open" has one definition.
+ * Is any dialog up? For app-global shortcuts like ⌘F/⌘K, which must not move focus behind a
+ * backdrop. Reads the same map as Escape and Tab, so „a dialog is open" has one definition.
  */
 export function anyModalOpen(): boolean {
   return openModals.size > 0;
 }
 
 /**
- * The depth of the topmost open layer — 0 when nothing is open at all.
- *
- * Escape and Tab are handled by whichever layer *is* the top, so this comparison is made in three
- * places (`Modal`'s two handlers and `AnnouncementOverlay`'s). One function rather than three
- * inline loops: they must agree, and „topmost" is the whole rule.
+ * The depth of the topmost open layer — 0 when nothing is open. The one test `Modal`'s Escape and
+ * Tab handlers and `AnnouncementOverlay`'s share.
  */
 export function topModalDepth(): number {
   let top = 0;
@@ -56,34 +44,16 @@ export function topModalDepth(): number {
 }
 
 /**
- * The depth the announcement overlay registers at (WP-63) — **above every `Modal`**, because it
- * renders above every Modal.
- *
- * Depth is how this file decides who owns Escape and Tab, so it has to agree with the z-order or
- * the keyboard answers a layer the user cannot act on. The overlay is `z-[60]` against `Modal`'s
- * `z-40`, and its own `fixed inset-0` container takes every pointer event — so while a card is up
- * it is the only layer anyone can reach. That is the reason, and it is deliberately not „the
- * dialog is hidden": only a `celebrate` card darkens the screen that far, and an ordinary one
- * dims by `bg-black/30`, under which a dialog stays perfectly legible and still cannot be
- * touched. The arrangement happens by itself, because the feed is a round trip: the card can
- * arrive *after* a dialog is already open. Registering below (this was 0) meant one Escape
- * reached both handlers — neither layer marks the key — so the card went **and** the dialog
- * closed behind it, or a dirty form raised „Änderungen verwerfen?" at `z-40`, behind a card the
- * user was still reading and could not answer it from. A number rather than „highest wins" so
- * nesting still works normally underneath: `ModalDepthCtx` counts 1, 2, 3, and nothing gets near
- * this.
+ * The depth the announcement overlay registers at (WP-63) — above every `Modal`, because it renders
+ * above every Modal and depth decides who owns Escape and Tab; see docs/ARCHITECTURE.md
+ * „Announcements: two triggers, one card, inert by default". A fixed number, so `ModalDepthCtx`'s
+ * 1, 2, 3 nest normally underneath.
  */
 export const ANNOUNCEMENT_DEPTH = 1000;
 
 /**
- * Register a layer as „a dialog is open" at a given depth. `Modal` calls it with its own nesting
- * depth; the announcement overlay calls it with `ANNOUNCEMENT_DEPTH`, needing its own markup (no
- * title bar, a canvas behind the card, above the toasts) but being every bit as modal as the rest.
- *
- * Without it, ⌘F/⌘K would move focus into the search field behind a full-screen backdrop, which
- * is exactly the state `anyModalOpen()` exists to prevent — and it would render *under* the
- * overlay, at `z-50`. Registering keeps „a dialog is open" with one definition instead of two
- * that can disagree.
+ * Register a layer as „a dialog is open" at a depth: `Modal` with its nesting depth, the
+ * announcement overlay with `ANNOUNCEMENT_DEPTH`. Returns the unregister.
  */
 export function registerModalLayer(depth: number): () => void {
   const token = {};
@@ -96,17 +66,10 @@ export function registerModalLayer(depth: number): () => void {
 const FOCUSABLE = 'a[href], button, input, select, textarea, [contenteditable="true"], [tabindex]';
 
 /**
- * What Tab can reach inside `root`, in tab order — DOM order, since nothing here uses a positive
- * `tabIndex`.
- *
- * Exported for the announcement overlay (WP-63), which is a dialog layer without being a `Modal`
- * and needs the same answer: two spellings of „what can Tab reach" would eventually disagree, and
- * the `[inert]`/`getClientRects()`/`tabIndex >= 0` rules below are the whole substance of it.
- *
- * `tabIndex >= 0` is what drops the rich-text toolbar (its buttons opt out with `-1`), `[inert]`
- * drops the whole form while „Änderungen verwerfen?" is up, and `getClientRects()` drops what is
- * rendered but not shown. A disabled „Speichern" has to go too, or the cycle would wrap one
- * element early while a save is blocked.
+ * What Tab can reach inside `root`, in DOM order (nothing uses a positive `tabIndex`); shared with
+ * the announcement overlay (WP-63), and mirrored by `scripts/check-browser/probes.mjs`.
+ * `tabIndex >= 0` drops the rich-text toolbar, `[inert]` the form under „Änderungen verwerfen?",
+ * `getClientRects()` what is not shown, and a disabled „Speichern" must go or the cycle wraps early.
  */
 export function tabbables(root: HTMLElement | null): HTMLElement[] {
   if (!root) return [];
@@ -145,14 +108,13 @@ export function Modal({
   const cardRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const footerRef = useRef<HTMLDivElement>(null);
-  // Whatever had focus as the dialog rendered — the button that opened it. Captured in a lazy
-  // initializer, not an effect: by the time effects run, a child `autoFocus` (or the focus
-  // effect below) has already moved focus into the card and the opener is unrecoverable.
+  // The opener. A lazy initializer, not an effect: by then a child `autoFocus` or the focus effect
+  // below has already moved focus into the card.
   const [opener] = useState(() =>
     document.activeElement instanceof HTMLElement ? document.activeElement : null,
   );
-  // mousedown and mouseup must *both* land on the backdrop. A drag that starts on the dialog's
-  // own text and ends outside it is a text selection, not a dismissal (TTU-17).
+  // mousedown and mouseup must both land on the backdrop: a drag out of the dialog's text is a
+  // selection, not a dismissal (TTU-17).
   const downOnBackdrop = useRef(false);
   // Read from the (stable) window listener, so it never needs to re-register on a keystroke.
   const dirtyRef = useRef(dirty);
@@ -177,21 +139,10 @@ export function Modal({
   }, [onClose, depth]);
 
   /**
-   * Tab cycles inside the dialog instead of walking out the back of it.
-   *
-   * Without this, Tab past „Speichern" left the dialog entirely and landed on whatever was behind
-   * the backdrop — a link on the artist page, a button in a card the user cannot even see, with
-   * the modal still open over it. From there Tab wandered the whole page and the form was only
-   * reachable again with the mouse.
-   *
-   * The forward wrap goes to the first field of the *body*, not to the ✕ above it: after
-   * „Speichern" the next thing anyone wants is the first field again. ✕ keeps its place in the
-   * natural order — Shift+Tab from the first field still reaches it — and it is the third way out
-   * anyway, next to Abbrechen and Escape.
-   *
-   * Only the topmost dialog cycles (`depth`, as with Escape), and only while focus is in this
-   * card or nowhere: `PillSelect`'s option menu portals to `document.body` and runs its own
-   * arrow-key contract (RTE-11), so pulling focus back out of it would break the field it serves.
+   * Tab cycles inside the dialog instead of walking out the back of it. The forward wrap goes to
+   * the body's first field, not the ✕, which Shift+Tab still reaches. Only the topmost dialog
+   * cycles, and only while focus is in this card or nowhere: `PillSelect`'s menu portals to
+   * `document.body` with its own arrow-key contract (RTE-11).
    */
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
@@ -207,9 +158,8 @@ export function Modal({
       if (!first || !last) return;
       // While the confirm question is up the body is `inert`, so this falls back to its buttons.
       const start = tabbables(bodyRef.current)[0] ?? first;
-      // Focus dropped to the body — the emoji picker and the link bar both leave it there when
-      // they close (RTE-02). Tab should come back into the dialog, not start at the top of the
-      // page behind it.
+      // Focus dropped to the body (the emoji picker and link bar leave it there, RTE-02): Tab
+      // comes back into the dialog.
       if (loose || (e.shiftKey ? active === first : active === last)) {
         e.preventDefault();
         (e.shiftKey ? last : start).focus();
@@ -220,17 +170,9 @@ export function Modal({
   }, [depth]);
 
   /**
-   * The dialog places focus itself when it opens: the first tabbable of the *body* — the first
-   * field, the thing the user came to type into — then of the footer, then the ✕. Never nothing:
-   * focus left behind the backdrop means the next Enter presses whatever button just opened the
-   * dialog and opens it a second time.
-   *
-   * A dialog that wants a different first stop marks that element `autoFocus`. React commits
-   * child `autoFocus` during the mutation phase, before any effect runs, so the `contains` check
-   * below sees it and stays out of the way — the field is the override, deliberately not a prop
-   * on `Modal`. Confirm dialogs have no body tabbables at all and land on the footer's
-   * „Abbrechen": the keystroke that reaches the question answers it, and the safe answer is the
-   * one Enter lands on — the same rule the „Änderungen verwerfen?" overlay below applies.
+   * The dialog places focus when it opens — body, then footer, then ✕; never nothing, or the next
+   * Enter reopens it from the opener (docs/DECISIONS.md „The dialog layer owns the keyboard", WP-42).
+   * A child `autoFocus` overrides: React commits it before any effect, so `contains` sees it.
    */
   useEffect(() => {
     const card = cardRef.current;
@@ -238,12 +180,9 @@ export function Modal({
       (tabbables(bodyRef.current)[0] ?? tabbables(footerRef.current)[0] ?? tabbables(card)[0])?.focus();
     }
     return () => {
-      // Hand focus back to the opener — but only when closing would otherwise drop it. At
-      // passive-cleanup time the card is already detached and focus has fallen to <body>, which
-      // is the arm that fires on a real close; the contains-arm keeps this correct if the effect
-      // ever becomes a layout effect. Focus the user moved elsewhere — a `PillSelect` menu
-      // portalled to document.body (RTE-11), another window's field — is never stolen, and an
-      // opener that died with its popover or season is skipped by `isConnected`.
+      // Back to the opener only when closing would drop focus: at passive cleanup the card is
+      // detached and focus is on <body>; the contains-arm covers a future layout effect. Focus the
+      // user moved elsewhere (a `PillSelect` menu, RTE-11) is never stolen; a dead opener is skipped.
       const active = document.activeElement;
       const inCard = cardRef.current !== null && cardRef.current.contains(active);
       if (opener?.isConnected && (inCard || !active || active === document.body)) opener.focus();
@@ -340,8 +279,7 @@ export function Label({ children }: { children: ReactNode }) {
 const inputCls =
   'w-full rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-sm text-neutral-800 outline-none transition focus:border-neutral-500 focus:ring-2 focus:ring-neutral-900/5';
 
-// Swapped in rather than appended: two `border-*` utilities on one element are resolved by
-// stylesheet order, not by the order they appear in the class attribute.
+// Swapped, not appended: two `border-*` utilities resolve by stylesheet order, not class order.
 const invalidInputCls = inputCls.replace('border-neutral-300', 'border-red-400');
 
 type Invalidatable = { invalid?: boolean };
@@ -360,12 +298,8 @@ export function TextInput({
 }
 
 /**
- * Plain multi-line text.
- *
- * Not `FieldType: 'textarea'`, which is the rich-text editor below and stores HTML. This is
- * for text that leaves the app *as text* — the feedback mail's body (WP-54). Same shell as
- * `TextInput` so the two cannot drift apart visually; callers add `rows` and, where the
- * dialog can afford it, `resize-y`.
+ * Plain multi-line text, for text that leaves the app as text (the feedback note, WP-54) — not
+ * `FieldType: 'textarea'`, which is the rich-text editor. `TextInput`'s shell; callers add `rows`.
  */
 export function TextArea({
   invalid,
@@ -381,29 +315,20 @@ export function TextArea({
 }
 
 /**
- * Inputs whose native picker reports `value === ''` for anything it considers incomplete, so
- * Enter pressed halfway through typing submits the empty string rather than the digits on
- * screen — in the event dialog that wrote „Datum offen" over a stored date and dropped both
- * clock times (WP-40).
+ * Inputs whose native picker reports `value === ''` while incomplete, so a mid-typing Enter would
+ * submit a clear (WP-40).
  */
 const NO_ENTER_TYPES = new Set(['date', 'time', 'datetime-local', 'month', 'week']);
 
 /**
- * „Enter saves" for a single-line input: `onKeyDown={onEnterKey(submit)}`.
- *
- * Per input, never on the dialog or the grid around it — a `RichTextEditor` reads Enter as a
- * paragraph, and `PillSelect`/`PillsField` re-implement the keyboard contract of the `<select>`
- * they replaced, Enter included (RTE-11). Neither may see it.
- *
- * The picker types above are excluded here rather than at each call site: the rule is about the
- * input, the input knows its own type, and `e.currentTarget.type` reads `'text'` for one with no
- * `type` attribute. A caller that has to remember the exclusion is a caller that can forget it.
+ * „Enter saves" for a single-line input: `onKeyDown={onEnterKey(submit)}`. Per input, never on the
+ * dialog or grid — `RichTextEditor` and `PillSelect`/`PillsField` own their Enter (RTE-11). The
+ * picker types are excluded here, not at each call site, so no caller can forget them.
  */
 export function onEnterKey(run: () => void) {
   return (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key !== 'Enter' || NO_ENTER_TYPES.has(e.currentTarget.type)) return;
-    // While an input method is composing, Enter *confirms the candidate* and means nothing to the
-    // form: saving there stores the half-composed text and swallows the confirmation.
+    // While an input method is composing, Enter confirms the candidate, not the form.
     if (e.nativeEvent.isComposing) return;
     e.preventDefault();
     run();
@@ -411,12 +336,8 @@ export function onEnterKey(run: () => void) {
 }
 
 /**
- * The reason a disabled primary button cannot be clicked, in the footer's left slot.
- *
- * In the footer and not next to the field it is about: the dialog body scrolls, so with a long
- * form open that line is off screen and the button is greyed out with no reason given anywhere —
- * the RTE-10 symptom this exists to prevent. Shared so the wording and the placement cannot
- * drift between the dialogs that block a save.
+ * The reason a disabled primary button cannot be clicked, in the footer's left slot — not by the
+ * field, which a scrolling body can hide (RTE-10).
  */
 export function FooterHint({ children }: { children: ReactNode }) {
   return <p className="mr-auto self-center text-xs text-neutral-500">{children}</p>;
@@ -451,13 +372,8 @@ export type FieldType =
   | 'image';
 
 /**
- * `type: 'pills'` — a one-click alternative to `'select'` for a short, coloured option list.
- * A `<select>` (and `PillSelect`, which is a popover too) costs two clicks to set a value and
- * throws the option's colour away on the way; a row of pills is one click and shows the palette
- * the list is grouped by. Clicking the selected pill again clears the field, which is why the
- * option list needs no "—" entry.
- *
- * Only worth it while the list is short enough to scan — a long one wants the popover back.
+ * `type: 'pills'` — a one-click alternative to `'select'` for a short, coloured option list that
+ * keeps the colours visible. Clicking the selected pill again clears the field, so no "—" entry.
  */
 function PillsField({
   value,
@@ -512,9 +428,8 @@ function ImageField({ value, onChange }: { value: string; onChange: (v: string) 
     try {
       onChange(await resizeToDataUrl(file));
     } catch (err) {
-      // `accept="image/*"` matches plenty the browser cannot decode — an iPhone .heic above
-      // all. Without this the promise rejected, the avatar stayed the 🎭 placeholder, and the
-      // only trace was the dev console: to the user the picker just did nothing (CCL-14).
+      // `accept="image/*"` admits what the browser cannot decode (an iPhone .heic), which
+      // otherwise failed silently (CCL-14).
       report(err, 'Bild konnte nicht gelesen werden.');
     } finally {
       setBusy(false);
@@ -556,10 +471,9 @@ function ImageField({ value, onChange }: { value: string; onChange: (v: string) 
 }
 
 /**
- * Colour input for `type: 'color'`. When the field is empty but the entity still renders a
- * colour (a project inherits a shade of its artist's colour), `fallback` is that effective
- * colour — previewing it keeps the swatch honest, and the dashed border plus hint separate
- * "inherits" from "explicitly set". Without a `fallback` this behaves as it always did.
+ * Colour input for `type: 'color'`. `fallback` is the colour an empty field still renders (a
+ * project inherits a shade of its artist's), previewed with a dashed border and hint for
+ * „inherits" versus „explicitly set".
  */
 function ColorField({
   value,
@@ -619,10 +533,8 @@ export interface FieldDef {
   required?: boolean;
   placeholder?: string;
   span2?: boolean;
-  /** For `type: 'color'`: the colour that actually renders when the field is left empty.
-   *  Previewed as a dashed "inherited" swatch instead of a hardcoded grey. Omit when an
-   *  empty value really does mean "no colour" (contacts, links) or when the column is
-   *  NOT NULL and the DB default is the grey we already show (artists). */
+  /** For `type: 'color'`: the colour that renders when the field is empty. Omit where empty means
+   *  „no colour" (contacts, links) or the column is NOT NULL with the grey default (artists). */
   fallback?: string;
   /** Sentence shown under an inherited colour field, explaining where the colour comes from. */
   fallbackHint?: string;
@@ -647,14 +559,9 @@ export function RecordFormModal({
   onSubmit: (values: Record<string, string | null>) => void | Promise<void>;
   onClose: () => void;
   /**
-   * Destructive action for the record being edited — rendered hard left in the footer, away
-   * from Abbrechen/Speichern. Deleting a record is rare and heavy next to the everyday edit,
-   * so it lives one dialog in rather than on the page behind it, where a stray click lands on
-   * the surface the user looks at most (WP-34).
-   *
-   * The slot is only the button. Whatever confirmation it needs is the caller's, because only
-   * the caller knows what the record costs — see `DeleteRecordAction` in EntityButtons.tsx,
-   * which opens a nested `Modal` over this one.
+   * Destructive action for the record being edited, hard left in the footer, away from
+   * Abbrechen/Speichern (WP-34). Only the button: its confirmation is the caller's
+   * (`DeleteRecordAction` in EntityButtons.tsx opens a nested `Modal`).
    */
   danger?: ReactNode;
 }) {
@@ -669,27 +576,21 @@ export function RecordFormModal({
   }, [fields, initial]);
   const [vals, setVals] = useState<Values>(initialVals);
   const [busy, setBusy] = useState(false);
-  // The in-flight guard is a *ref*, not the `busy` state below it: „Enter saves" reaches `submit`
-  // directly, and a burst of repeat-key events inside one tick all read the same stale `false`.
-  // The disabled Speichern button used to be the only way in, which is what made the state
-  // enough; every submit Enter can reach carries the same ref — `useTaskComposer`,
-  // `AddColumnForm.add`, `ColumnEditModal.persist` (TTU-24).
+  // A ref, not `busy`: Enter reaches `submit` directly, and repeat-key events in one tick all read
+  // the same stale state. Every submit Enter can reach carries one (TTU-24).
   const inFlight = useRef(false);
   const [touched, setTouched] = useState<Record<string, boolean>>({});
   const guard = useGuardedAction();
   const set = (k: string, val: string) => setVals((s) => ({ ...s, [k]: val }));
   // Compared by content, not identity: several call sites build `fields` per render.
   const dirty = fields.some((f) => (vals[f.name] ?? '') !== (initialVals[f.name] ?? ''));
-  // `submit` used to bail on these before any state change, so a user who left Bezeichnung or
-  // Name blank clicked Speichern over and over with nothing happening at all (TTU-27). The
-  // button now says so, and a required field the user has visited and left empty is marked.
+  // Named in the footer, and a visited empty required field is marked (TTU-27).
   const missing = fields.filter((f) => f.required && !vals[f.name]?.trim());
 
   const submit = async () => {
     if (missing.length) {
-      // Marked here and not only on blur: Enter reaches this from a field the user never left, so
-      // without it a blocked save changes nothing on screen at all — the footer hint was already
-      // there — and the dialog reads as broken (TTU-27).
+      // Marked here too, not only on blur: Enter comes from a field never left, and a blocked save
+      // must change something on screen (TTU-27).
       setTouched((t) => ({ ...t, ...Object.fromEntries(missing.map((f) => [f.name, true])) }));
       return;
     }
@@ -754,9 +655,8 @@ export function RecordFormModal({
                 onChange={(v) => set(f.name, v)}
                 placeholder={f.placeholder}
                 className={`${inputCls} min-h-40`}
-                // Enter is a paragraph in here and Tab indents since WP-49, so ⌘↵ is the only
-                // keyboard route to „Speichern" from a notes field. `submit` guards itself, so
-                // this marks the missing fields exactly like Enter from a single-line input.
+                // Enter is a paragraph and Tab indents (WP-49), so ⌘↵ is the keyboard route to
+                // „Speichern" from a notes field.
                 onSubmit={submit}
               />
             ) : f.type === 'select' ? (
@@ -794,7 +694,6 @@ export function RecordFormModal({
                 value={vals[f.name]}
                 invalid={invalid(f)}
                 onBlur={() => markTouched(f.name)}
-                // Every entity dialog gets the event dialog's Enter-to-save, from one place.
                 // `onEnterKey` sits out the picker types itself, so `date` needs no carve-out.
                 onKeyDown={onEnterKey(submit)}
                 onChange={(e) => set(f.name, e.target.value)}
