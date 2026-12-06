@@ -1,4 +1,4 @@
-import Database from 'better-sqlite3';
+import { dbPath, openDb, pragma, transaction, type Database, type SqlValue } from './lib/sqlite';
 import {
   copyFileSync,
   existsSync,
@@ -315,15 +315,15 @@ export function seasonStats(): Record<number, SeasonStats | null> {
   for (const s of reg.seasons) {
     const isCurrent = s.id === current?.id;
     const path = join(dataDir(), s.file);
-    // Guard: new Database() would create a stray empty file for a missing season.
+    // Guard: openDb() would create a stray empty file for a missing season.
     if (!isCurrent && !existsSync(path)) {
       out[s.id] = null;
       continue;
     }
-    let db: Database.Database | null = null;
+    let db: Database | null = null;
     try {
-      db = isCurrent ? getDb() : new Database(path);
-      const count = (sql: string, ...args: unknown[]): number =>
+      db = isCurrent ? getDb() : openDb(path);
+      const count = (sql: string, ...args: SqlValue[]): number =>
         (db!.prepare(sql).get(...args) as { n: number }).n;
       // date() parses both storage forms: YYYY-MM-DD (all-day) and YYYY-MM-DDTHH:MM (timed).
       const range = db
@@ -384,7 +384,7 @@ export function createSeason(label: string): Season {
   let id = reg.nextSeasonId ?? Math.max(0, ...reg.seasons.map((s) => s.id)) + 1;
   while (taken(`season-${id}.db`)) id++;
   const season: Season = { id, label, file: `season-${id}.db`, createdAt: localStamp() };
-  const fresh = new Database(join(dataDir(), season.file));
+  const fresh = openDb(join(dataDir(), season.file));
   // `isFresh: true` — the id search above guarantees no file of this name existed (nor a -wal or
   // -shm to be replayed into it), so the stamps written from here on are already local and must
   // not be converted a second time.
@@ -601,11 +601,11 @@ export function adoptLegacyBackupConfig(): void {
     const active = s.id === reg.activeId;
     const path = join(dataDir(), s.file);
     if (!active && !existsSync(path)) continue;
-    let db: Database.Database | null = null;
+    let db: Database | null = null;
     try {
       // Same raw open as seasonStats: inactive seasons never ran a migration, so the read is
       // wrapped and a legacy or unreadable file simply contributes nothing.
-      db = active ? getDb() : new Database(path);
+      db = active ? getDb() : openDb(path);
       const found = (getSetting(db, 'backup_dir') ?? '').trim();
       if (found) {
         dir = found;
@@ -772,7 +772,7 @@ const COPY_COLS: Record<string, string[]> = {
 };
 
 function copyRows(
-  target: Database.Database,
+  target: Database,
   table: string,
   rows: unknown[],
   /** Appended to the INSERT — `images` dedupes on its content token; see the call site. */
@@ -784,10 +784,10 @@ function copyRows(
     `INSERT INTO ${table} (${cols.join(', ')}) VALUES (${cols.map((c) => '@' + c).join(', ')})` +
       (opts.onConflict ? ` ${opts.onConflict}` : ''),
   );
-  const tx = target.transaction(() => {
+  const tx = transaction(target, () => {
     for (const r of rows as Array<Record<string, unknown>>) {
-      const o: Record<string, unknown> = {};
-      for (const c of cols) o[c] = r[c] === undefined ? null : r[c];
+      const o: Record<string, SqlValue> = {};
+      for (const c of cols) o[c] = r[c] === undefined ? null : (r[c] as SqlValue);
       stmt.run(o);
     }
   });
@@ -805,7 +805,7 @@ function copyRows(
  * above the current max, so a remapped id can never collide with an id kept as-is.
  */
 function copyCustomColumns(
-  target: Database.Database,
+  target: Database,
   rows: Array<Record<string, unknown>>,
 ): Map<number, number> {
   const map = new Map<number, number>();
@@ -819,11 +819,11 @@ function copyCustomColumns(
   const insNoId = target.prepare(
     `INSERT INTO custom_columns (${colsNoId.join(', ')}) VALUES (${colsNoId.map((c) => '@' + c).join(', ')})`,
   );
-  const tx = target.transaction(() => {
+  const tx = transaction(target, () => {
     for (const r of rows) {
       const oldId = Number(r.id);
-      const o: Record<string, unknown> = {};
-      for (const c of colsNoId) o[c] = r[c] === undefined ? null : r[c];
+      const o: Record<string, SqlValue> = {};
+      for (const c of colsNoId) o[c] = r[c] === undefined ? null : (r[c] as SqlValue);
       if (exists.get(oldId)) {
         const info = insNoId.run(o);
         map.set(oldId, Number(info.lastInsertRowid));
@@ -891,7 +891,7 @@ const SETTINGS_NOT_COPIED = new Set(['saison', 'backup_dir', 'first_run_done']);
  * which is keyed by column id.
  */
 function copyColumnConfig(
-  target: Database.Database,
+  target: Database,
   builtins: Array<Record<string, unknown>>,
   customs: Array<Record<string, unknown>>,
 ): Map<number, number> {
@@ -900,7 +900,7 @@ function copyColumnConfig(
         SET name = @name, options = @options, icon = @icon, enabled = @enabled, sort_order = @sort_order
       WHERE key = @key AND kind = 'builtin'`,
   );
-  const tx = target.transaction(() => {
+  const tx = transaction(target, () => {
     for (const b of builtins) {
       upd.run({
         name: b.name,
@@ -909,7 +909,7 @@ function copyColumnConfig(
         enabled: b.enabled,
         sort_order: b.sort_order,
         key: b.key,
-      });
+      } as Record<string, SqlValue>);
     }
   });
   tx();
@@ -922,7 +922,7 @@ function copyColumnConfig(
  * yet, but keeping every settings write on the one path is what makes the counter's invariant
  * hold by construction rather than by inspection (WP-R5).
  */
-function copySettings(target: Database.Database, rows: Array<Record<string, unknown>>): void {
+function copySettings(target: Database, rows: Array<Record<string, unknown>>): void {
   writeSettings(
     target,
     rows
@@ -962,7 +962,7 @@ export function copySeasonData(targetId: number, sourceId: number, opts: SeasonC
 
   // Open read-write (we only SELECT): a read-only handle can't create the WAL
   // shared-memory file for an inactive season, which would fail the copy.
-  const source = new Database(join(dataDir(), src.file));
+  const source = openDb(join(dataDir(), src.file));
   // The same refusal as `initDb`, spelled the second time because this is the other door into a
   // season file: the copy reads a *fixed* column list per table, so a source from a newer build
   // would come over shorn of whatever that build added — quietly, into a season the user then
@@ -978,9 +978,9 @@ export function copySeasonData(targetId: number, sourceId: number, opts: SeasonC
   // throw here (a freshly created season file momentarily unavailable) would leave the source
   // handle open forever — on Windows that keeps the source season's .db locked, and a later
   // delete, rename or backup of it fails with EBUSY until the process restarts (DBW-07).
-  let target: Database.Database;
+  let target: Database;
   try {
-    target = new Database(join(dataDir(), tgt.file));
+    target = openDb(join(dataDir(), tgt.file));
   } catch (err) {
     source.close();
     throw err;
@@ -990,7 +990,7 @@ export function copySeasonData(targetId: number, sourceId: number, opts: SeasonC
   const live = (table: string, extra = ''): Array<Record<string, unknown>> =>
     q(`SELECT * FROM ${table} WHERE deleted_at IS NULL${extra}`);
   try {
-    target.pragma('foreign_keys = OFF');
+    pragma(target, 'foreign_keys = OFF');
 
     // Accumulates every custom-column id remap (project- and global-scoped) so the task
     // copy below can rewrite tasks.custom_values keys. Empty/identity for a healthy DB.
@@ -1164,7 +1164,7 @@ export function copySeasonData(targetId: number, sourceId: number, opts: SeasonC
 
     if (o.settings) copySettings(target, q('SELECT key, value FROM settings'));
 
-    target.pragma('foreign_keys = ON');
+    pragma(target, 'foreign_keys = ON');
   } finally {
     source.close();
     target.close();
@@ -1500,7 +1500,7 @@ export const ARCHIVE_AFTER_DAYS = 30;
  * idle-closed — eviction happens only where the file underneath changes: closeSeason()
  * (delete, import) and closeDb() (close-all, for the check scripts).
  */
-const pool = new Map<number, Database.Database>();
+const pool = new Map<number, Database>();
 
 /**
  * Seasons whose next request-context open must *not* sweep. getDb() purges on a season's first
@@ -1524,8 +1524,8 @@ const skipPurgeOnOpen = new Set<number>();
 export const SCHEMA_VERSION = 1;
 
 /** The generation stamped into a database file; 0 for anything written before WP-R5. */
-export function readSchemaVersion(db: Database.Database): number {
-  return Number(db.pragma('user_version', { simple: true })) || 0;
+export function readSchemaVersion(db: Database): number {
+  return Number(pragma(db, 'user_version', { simple: true })) || 0;
 }
 
 /**
@@ -1550,7 +1550,7 @@ function versionClause(found: number): string {
  * must keep opening, or every existing installation would be refused by the build that introduces
  * the stamp.
  */
-function assertSchemaSupported(db: Database.Database, what: string): void {
+function assertSchemaSupported(db: Database, what: string): void {
   const found = readSchemaVersion(db);
   if (found > SCHEMA_VERSION) {
     throw new Error(
@@ -1574,16 +1574,21 @@ function assertSchemaSupported(db: Database.Database, what: string): void {
  * each `migrateX` detects the old shape first — so running the whole list against a file created
  * from `SCHEMA` costs a few reads and nothing else.
  *
- * `isFresh` has to be decided *before* the file is opened: `new Database()` creates it, after
+ * `isFresh` has to be decided *before* the file is opened: `openDb()` creates it, after
  * which nothing can tell a brand-new database from one whose stamps still need converting.
  */
-function initDb(db: Database.Database, isFresh: boolean): void {
+function initDb(db: Database, isFresh: boolean): void {
   // First, before a single statement of the chain runs: everything below repairs *forward*, and
   // a file from a newer build must be left exactly as it was found. The caller closes the handle
   // on the throw (getDb), so nothing is left holding the file either.
   assertSchemaSupported(db, 'Diese Saison-Datenbank');
-  db.pragma('journal_mode = WAL');
-  db.pragma('foreign_keys = ON');
+  pragma(db, 'journal_mode = WAL');
+  // better-sqlite3 was compiled with SQLITE_DEFAULT_WAL_SYNCHRONOUS=1; Node's SQLite with =2
+  // (FULL), which fsyncs the WAL on every commit — ~4x the cost of a commit on macOS, and
+  // unmeasured on Windows, where each sync is a FlushFileBuffers. NORMAL keeps the old trade-off:
+  // a commit survives an app crash, only the last ones may be lost to a power cut.
+  pragma(db, 'synchronous = NORMAL');
+  pragma(db, 'foreign_keys = ON');
   db.exec(SCHEMA);
   ensureDefaultSettings(db);
   dropUnusedSettings(db);
@@ -1617,17 +1622,17 @@ function initDb(db: Database.Database, isFresh: boolean): void {
   // the whole chain of build N", so writing it earlier would promise a repair that a throw
   // halfway down never delivered. Written only when it moves — a pragma write is a transaction,
   // and every open of every season would otherwise pay one for nothing.
-  if (readSchemaVersion(db) !== SCHEMA_VERSION) db.pragma(`user_version = ${SCHEMA_VERSION}`);
+  if (readSchemaVersion(db) !== SCHEMA_VERSION) pragma(db, `user_version = ${SCHEMA_VERSION}`);
 }
 
-export function getDb(): Database.Database {
+export function getDb(): Database {
   // Inside a request, the /api middleware already resolved and validated the season —
   // reading it off the store instead of re-parsing seasons.json restores the fast path the
   // pool removed (PR50-09). Storeless callers keep re-reading the registry per call; the
   // check scripts' in-process activate-then-getDb pattern depends on that (DECISIONS.md).
   const season = currentSeasonRef() ?? currentSeason();
   const cached = pool.get(season.id);
-  if (cached?.open) return cached;
+  if (cached?.isOpen) return cached;
   // Pool miss with a store: the snapshot may predate a concurrent delete, and opening would
   // resurrect the season's file. Re-check against disk — failing beats silently recreating
   // it (the same reasoning as currentSeason()'s throw, which the snapshot bypasses). A pool
@@ -1638,7 +1643,7 @@ export function getDb(): Database.Database {
   const path = join(dataDir(), season.file);
   mkdirSync(dirname(path), { recursive: true });
   const isFresh = !existsSync(path);
-  const db = new Database(path);
+  const db = openDb(path);
   try {
     initDb(db, isFresh);
   } catch (err) {
@@ -1678,7 +1683,7 @@ export function getDb(): Database.Database {
  */
 export function closeDb(): void {
   for (const db of pool.values()) {
-    if (db.open) db.close();
+    if (db.isOpen) db.close();
   }
   pool.clear();
 }
@@ -1686,7 +1691,7 @@ export function closeDb(): void {
 /** Close one season's pooled handle — required before deleting or replacing its file. */
 export function closeSeason(id: number): void {
   const db = pool.get(id);
-  if (db?.open) db.close();
+  if (db?.isOpen) db.close();
   pool.delete(id);
 }
 
@@ -1698,14 +1703,14 @@ export function closeSeason(id: number): void {
  * legacy-schema or unreadable file simply contributes nothing, same treatment as
  * seasonStats: the registry stays authoritative, the in-DB mirror is a courtesy.
  */
-function withSeasonDb(id: number, file: string, fn: (db: Database.Database) => void): void {
+function withSeasonDb(id: number, file: string, fn: (db: Database) => void): void {
   const pooled = pool.get(id);
   const path = join(dataDir(), file);
-  // Guard: new Database() would create a stray empty file for a season never opened.
-  if (!pooled?.open && !existsSync(path)) return;
-  let raw: Database.Database | null = null;
+  // Guard: openDb() would create a stray empty file for a season never opened.
+  if (!pooled?.isOpen && !existsSync(path)) return;
+  let raw: Database | null = null;
   try {
-    fn(pooled?.open ? pooled : (raw = new Database(path)));
+    fn(pooled?.isOpen ? pooled : (raw = openDb(path)));
   } catch (err) {
     console.warn(`Saison-Datenbank nicht beschreibbar: ${file}`, err);
   } finally {
@@ -1726,8 +1731,8 @@ export function snapshotDb(srcPath: string, destPath: string): void {
   // a read-only handle cannot create the WAL shared-memory file when one is missing.
   // The open connection knows its own file, so ask it rather than re-reading and
   // re-parsing seasons.json once per season on every backup run (DBW-13).
-  const pooled = [...pool.values()].find((d) => d.open && resolve(d.name) === resolve(srcPath));
-  const db = pooled ?? new Database(srcPath);
+  const pooled = [...pool.values()].find((d) => d.isOpen && dbPath(d) === resolve(srcPath));
+  const db = pooled ?? openDb(srcPath);
   try {
     db.prepare('VACUUM INTO ?').run(destPath);
   } finally {
@@ -1754,14 +1759,14 @@ export function validateImportCandidate(path: string): string | null {
   if (existsSync(wal) && statSync(wal).size > 0) {
     return 'Die gewählte Datei hat nicht gesicherte Änderungen (WAL-Datei) und kann nicht importiert werden. Bitte exportiere die Datenbank aus Auftakt und importiere die erzeugte Datei.';
   }
-  let db: Database.Database;
+  let db: Database;
   try {
-    db = new Database(path, { readonly: true });
+    db = openDb(path, { readonly: true });
   } catch {
     return 'Die gewählte Datei ist keine gültige SQLite-Datenbank.';
   }
   try {
-    const check = db.pragma('integrity_check') as Array<{ integrity_check: string }>;
+    const check = pragma(db, 'integrity_check') as Array<{ integrity_check: string }>;
     if (check[0]?.integrity_check !== 'ok') return 'Die gewählte Datenbank ist beschädigt und wurde nicht importiert.';
     const tables = new Set(
       (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>).map(
@@ -1785,7 +1790,7 @@ export function validateImportCandidate(path: string): string | null {
     }
     return null;
   } catch (err) {
-    // better-sqlite3 opens lazily, so a file that is not SQLite at all fails here.
+    // SQLite opens lazily, so a file that is not SQLite at all fails here.
     return `Die gewählte Datei ist keine gültige Auftakt-Datenbank (${(err as Error).message}).`;
   } finally {
     db.close();
@@ -1800,7 +1805,7 @@ export function validateImportCandidate(path: string): string | null {
  */
 export function fileSchemaVersion(path: string): number {
   try {
-    const db = new Database(path, { readonly: true });
+    const db = openDb(path, { readonly: true });
     try {
       return readSchemaVersion(db);
     } finally {
@@ -2063,7 +2068,7 @@ const DROPPED_SETTINGS = ['timezone'];
  * generation forward with it — `writeSettings(db, [])` will not, since it writes no row — or the
  * counter has to move out of `MAX` first.
  */
-function dropUnusedSettings(db: Database.Database): void {
+function dropUnusedSettings(db: Database): void {
   const stmt = db.prepare('DELETE FROM settings WHERE key = ?');
   for (const key of DROPPED_SETTINGS) stmt.run(key);
 }
@@ -2074,7 +2079,7 @@ function dropUnusedSettings(db: Database.Database): void {
  * ignores the column, and its writes leave it where it is, so the next new-build write simply
  * takes the next generation.
  */
-function migrateSettingsRev(db: Database.Database): void {
+function migrateSettingsRev(db: Database): void {
   ensureColumn(db, 'settings', 'rev', 'rev INTEGER NOT NULL DEFAULT 0');
 }
 
@@ -2103,7 +2108,7 @@ const STAMPS_LOCAL_KEY = 'stamps_localtime';
  * `db.exec(SCHEMA)` whether the file existed. Imports and restored backups arrive through the
  * same getDb() path, so a pre-FIX-06 file dropped in later still gets converted exactly once.
  */
-function migrateStampsToLocal(db: Database.Database, isFresh: boolean): void {
+function migrateStampsToLocal(db: Database, isFresh: boolean): void {
   if (getSetting(db, STAMPS_LOCAL_KEY) === '1') return;
   if (!isFresh) {
     const tables = (
@@ -2111,7 +2116,7 @@ function migrateStampsToLocal(db: Database.Database, isFresh: boolean): void {
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
         .all() as Array<{ name: string }>
     ).map((t) => t.name);
-    const tx = db.transaction(() => {
+    const tx = transaction(db, () => {
       for (const table of tables) {
         const cols = (db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>)
           .map((c) => c.name)
@@ -2129,7 +2134,7 @@ function migrateStampsToLocal(db: Database.Database, isFresh: boolean): void {
 }
 
 /** Add the data-driven-column fields to custom_columns on databases created before they existed. */
-function migrateColumns(db: Database.Database): void {
+function migrateColumns(db: Database): void {
   const have = new Set(
     (db.prepare('PRAGMA table_info(custom_columns)').all() as Array<{ name: string }>).map((c) => c.name),
   );
@@ -2144,7 +2149,7 @@ function migrateColumns(db: Database.Database): void {
 }
 
 /** Add a column to a table if a pre-existing database doesn't have it yet. Idempotent. */
-function ensureColumn(db: Database.Database, table: string, name: string, ddl: string): void {
+function ensureColumn(db: Database, table: string, name: string, ddl: string): void {
   const have = new Set(
     (db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((c) => c.name),
   );
@@ -2152,7 +2157,7 @@ function ensureColumn(db: Database.Database, table: string, name: string, ddl: s
 }
 
 /** Add the artist profile-image column (stored as a data URL) to older databases. */
-function migrateArtistImage(db: Database.Database): void {
+function migrateArtistImage(db: Database): void {
   ensureColumn(db, 'artists', 'image', 'image TEXT');
 }
 
@@ -2163,7 +2168,7 @@ function migrateArtistImage(db: Database.Database): void {
  * a page reading it falls back to the `artist_layout` / `project_layout` setting — which is what
  * every page shared before this column existed. So an upgraded database looks exactly as it did.
  */
-function migrateEntityLayout(db: Database.Database): void {
+function migrateEntityLayout(db: Database): void {
   ensureColumn(db, 'artists', 'layout', 'layout TEXT');
   ensureColumn(db, 'projects', 'layout', 'layout TEXT');
 }
@@ -2184,20 +2189,20 @@ function migrateEntityLayout(db: Database.Database): void {
  * list: an `ensureColumn` running before that rebuild would be undone by it on a database
  * jumping both versions in one open (the order-dependence `migrateLinksNotes` documents).
  */
-function migrateEntityTaskColumns(db: Database.Database): void {
+function migrateEntityTaskColumns(db: Database): void {
   ensureColumn(db, 'artists', 'task_columns', 'task_columns TEXT');
   ensureColumn(db, 'projects', 'task_columns', 'task_columns TEXT');
 }
 
 /** Add the per-item color column to tasks/contacts/links in older databases. */
-function migrateItemColors(db: Database.Database): void {
+function migrateItemColors(db: Database): void {
   ensureColumn(db, 'tasks', 'color', 'color TEXT');
   ensureColumn(db, 'contacts', 'color', 'color TEXT');
   ensureColumn(db, 'links', 'color', 'color TEXT');
 }
 
 /** Add the link-category column (stores a link_categories option `value`, WP-P). Idempotent. */
-function migrateLinksCategory(db: Database.Database): void {
+function migrateLinksCategory(db: Database): void {
   ensureColumn(db, 'links', 'category', 'category TEXT');
 }
 
@@ -2209,12 +2214,12 @@ function migrateLinksCategory(db: Database.Database): void {
  * database jumping both versions in one open lose it again on the rebuild — silently, since
  * nothing re-adds it before the next launch. Running last, the rebuild is already done.
  */
-function migrateLinksNotes(db: Database.Database): void {
+function migrateLinksNotes(db: Database): void {
   ensureColumn(db, 'links', 'notes', 'notes TEXT');
 }
 
 /** Add the subtask parent link (tasks.parent_id → tasks.id) to older databases. Idempotent. */
-function migrateTaskParentId(db: Database.Database): void {
+function migrateTaskParentId(db: Database): void {
   ensureColumn(db, 'tasks', 'parent_id', 'parent_id INTEGER REFERENCES tasks(id)');
   db.exec('CREATE INDEX IF NOT EXISTS idx_tasks_parent ON tasks(parent_id)');
 }
@@ -2246,15 +2251,15 @@ const MAX_FLATTEN_PASSES = 100;
  * real Notion import, whose 97 tasks sit at depth 0 and 1. So this lands as a no-op guard, which
  * is the cheapest moment it will ever have.
  */
-function migrateFlattenDeepSubtasks(db: Database.Database): void {
+function migrateFlattenDeepSubtasks(db: Database): void {
   const lift = db.prepare(`
     UPDATE tasks SET parent_id = (SELECT p.parent_id FROM tasks p WHERE p.id = tasks.parent_id)
     WHERE parent_id IS NOT NULL
       AND (SELECT p.parent_id FROM tasks p WHERE p.id = tasks.parent_id) IS NOT NULL`);
   let lifted = 0;
-  const tx = db.transaction(() => {
+  const tx = transaction(db, () => {
     for (let pass = 0; pass < MAX_FLATTEN_PASSES; pass++) {
-      const changed = lift.run().changes;
+      const changed = Number(lift.run().changes);
       if (changed === 0) return;
       lifted += changed;
     }
@@ -2289,7 +2294,7 @@ function hasStoredOptions(json: unknown): boolean {
  * defaults does not re-link tasks holding a season's own former values — those still need
  * re-tagging — but it makes the column usable again.
  */
-export function ensureBuiltinColumns(db: Database.Database): void {
+export function ensureBuiltinColumns(db: Database): void {
   const find = db.prepare(
     'SELECT id, options FROM custom_columns WHERE key = ? AND deleted_at IS NULL LIMIT 1',
   );
@@ -2305,7 +2310,7 @@ export function ensureBuiltinColumns(db: Database.Database): void {
   const repair = db.prepare(
     "UPDATE custom_columns SET options = ?, updated_at = datetime('now', 'localtime') WHERE id = ?",
   );
-  const tx = db.transaction(() => {
+  const tx = transaction(db, () => {
     for (const b of BUILTIN_COLUMNS) {
       const row = find.get(b.key) as { id: number; options: unknown } | undefined;
       if (!row) {
@@ -2327,7 +2332,7 @@ export function ensureBuiltinColumns(db: Database.Database): void {
 }
 
 /** Map the legacy two-state task status to the New/Active/Done model. Idempotent. */
-function migrateTaskStatus(db: Database.Database): void {
+function migrateTaskStatus(db: Database): void {
   db.prepare("UPDATE tasks SET status = 'active' WHERE status = 'offen'").run();
   db.prepare("UPDATE tasks SET status = 'done' WHERE status = 'erledigt'").run();
 }
@@ -2337,15 +2342,15 @@ function migrateTaskStatus(db: Database.Database): void {
  * with no artist/project are allowed. SQLite can't ALTER a CHECK, so rebuild the table
  * (the standard 12-step). Idempotent: only runs while the old constraint is present.
  */
-function migrateTasksAllowGeneral(db: Database.Database): void {
+function migrateTasksAllowGeneral(db: Database): void {
   const row = db
     .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'tasks'")
     .get() as { sql?: string } | undefined;
   if (!row?.sql || row.sql.includes('<= 1')) return; // already migrated (or fresh SCHEMA)
 
   // foreign_keys must be toggled OUTSIDE the transaction to take effect.
-  db.pragma('foreign_keys = OFF');
-  const rebuild = db.transaction(() => {
+  pragma(db, 'foreign_keys = OFF');
+  const rebuild = transaction(db, () => {
     db.exec(`
       CREATE TABLE tasks_new (
         id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -2376,7 +2381,7 @@ function migrateTasksAllowGeneral(db: Database.Database): void {
     `);
   });
   rebuild();
-  db.pragma('foreign_keys = ON');
+  pragma(db, 'foreign_keys = ON');
 }
 
 /**
@@ -2385,15 +2390,15 @@ function migrateTasksAllowGeneral(db: Database.Database): void {
  * constraint, so rebuild the table (the standard 12-step). Idempotent: only runs while the
  * old constraint is present.
  */
-function migrateEventsOptionalStart(db: Database.Database): void {
+function migrateEventsOptionalStart(db: Database): void {
   const row = db
     .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'events'")
     .get() as { sql?: string } | undefined;
   if (!row?.sql || !/start_at\s+TEXT\s+NOT\s+NULL/.test(row.sql)) return; // already migrated (or fresh SCHEMA)
 
   // foreign_keys must be toggled OUTSIDE the transaction to take effect.
-  db.pragma('foreign_keys = OFF');
-  const rebuild = db.transaction(() => {
+  pragma(db, 'foreign_keys = OFF');
+  const rebuild = transaction(db, () => {
     db.exec(`
       CREATE TABLE events_new (
         id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -2424,7 +2429,7 @@ function migrateEventsOptionalStart(db: Database.Database): void {
     `);
   });
   rebuild();
-  db.pragma('foreign_keys = ON');
+  pragma(db, 'foreign_keys = ON');
 }
 
 /**
@@ -2433,7 +2438,7 @@ function migrateEventsOptionalStart(db: Database.Database): void {
  * Plain DROP COLUMN is legal here (SQLite ≥ 3.35): notes is not indexed, not in a CHECK
  * and referenced nowhere else. Idempotent: only runs while the column exists.
  */
-function migrateProjectsMergeNotes(db: Database.Database): void {
+function migrateProjectsMergeNotes(db: Database): void {
   const have = new Set(
     (db.prepare('PRAGMA table_info(projects)').all() as Array<{ name: string }>).map((c) => c.name),
   );
@@ -2455,7 +2460,7 @@ function migrateProjectsMergeNotes(db: Database.Database): void {
  * jumping several versions gets in that same open. Idempotent: only runs while the old
  * constraint is present. `custom_sections` already exists (SCHEMA runs before migrations).
  */
-function migrateLinksSectionParent(db: Database.Database): void {
+function migrateLinksSectionParent(db: Database): void {
   const row = db
     .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'links'")
     .get() as { sql?: string } | undefined;
@@ -2467,8 +2472,8 @@ function migrateLinksSectionParent(db: Database.Database): void {
   }
 
   // foreign_keys must be toggled OUTSIDE the transaction to take effect.
-  db.pragma('foreign_keys = OFF');
-  const rebuild = db.transaction(() => {
+  pragma(db, 'foreign_keys = OFF');
+  const rebuild = transaction(db, () => {
     db.exec(`
       CREATE TABLE links_new (
         id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -2499,7 +2504,7 @@ function migrateLinksSectionParent(db: Database.Database): void {
     `);
   });
   rebuild();
-  db.pragma('foreign_keys = ON');
+  pragma(db, 'foreign_keys = ON');
 }
 
 /**
@@ -2508,15 +2513,15 @@ function migrateLinksSectionParent(db: Database.Database): void {
  * table (the standard 12-step). Idempotent: only runs while the old constraint is present.
  * See initDb for why the three season-scope rebuilds are registered last.
  */
-function migrateContactsAllowSeason(db: Database.Database): void {
+function migrateContactsAllowSeason(db: Database): void {
   const row = db
     .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'contacts'")
     .get() as { sql?: string } | undefined;
   if (!row?.sql || row.sql.includes('<= 1')) return; // already migrated (or fresh SCHEMA)
 
   // foreign_keys must be toggled OUTSIDE the transaction to take effect.
-  db.pragma('foreign_keys = OFF');
-  const rebuild = db.transaction(() => {
+  pragma(db, 'foreign_keys = OFF');
+  const rebuild = transaction(db, () => {
     db.exec(`
       CREATE TABLE contacts_new (
         id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -2545,7 +2550,7 @@ function migrateContactsAllowSeason(db: Database.Database): void {
     `);
   });
   rebuild();
-  db.pragma('foreign_keys = ON');
+  pragma(db, 'foreign_keys = ON');
 }
 
 /**
@@ -2553,15 +2558,15 @@ function migrateContactsAllowSeason(db: Database.Database): void {
  * artist/project are allowed (WP-47 scope parity). Same rebuild shape as the contacts one
  * above; see initDb for why the three season-scope rebuilds are registered last.
  */
-function migrateEventsAllowSeason(db: Database.Database): void {
+function migrateEventsAllowSeason(db: Database): void {
   const row = db
     .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'events'")
     .get() as { sql?: string } | undefined;
   if (!row?.sql || row.sql.includes('<= 1')) return; // already migrated (or fresh SCHEMA)
 
   // foreign_keys must be toggled OUTSIDE the transaction to take effect.
-  db.pragma('foreign_keys = OFF');
-  const rebuild = db.transaction(() => {
+  pragma(db, 'foreign_keys = OFF');
+  const rebuild = transaction(db, () => {
     db.exec(`
       CREATE TABLE events_new (
         id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -2592,7 +2597,7 @@ function migrateEventsAllowSeason(db: Database.Database): void {
     `);
   });
   rebuild();
-  db.pragma('foreign_keys = ON');
+  pragma(db, 'foreign_keys = ON');
 }
 
 /**
@@ -2602,15 +2607,15 @@ function migrateEventsAllowSeason(db: Database.Database): void {
  * recreated here as well as in migrateLinksSectionParent: DROP TABLE takes it down, and SCHEMA
  * deliberately doesn't carry it.
  */
-function migrateLinksAllowSeason(db: Database.Database): void {
+function migrateLinksAllowSeason(db: Database): void {
   const row = db
     .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'links'")
     .get() as { sql?: string } | undefined;
   if (!row?.sql || row.sql.includes('<= 1')) return; // already migrated (or fresh SCHEMA)
 
   // foreign_keys must be toggled OUTSIDE the transaction to take effect.
-  db.pragma('foreign_keys = OFF');
-  const rebuild = db.transaction(() => {
+  pragma(db, 'foreign_keys = OFF');
+  const rebuild = transaction(db, () => {
     db.exec(`
       CREATE TABLE links_new (
         id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -2641,7 +2646,7 @@ function migrateLinksAllowSeason(db: Database.Database): void {
     `);
   });
   rebuild();
-  db.pragma('foreign_keys = ON');
+  pragma(db, 'foreign_keys = ON');
 }
 
 /**
@@ -2667,7 +2672,7 @@ function migrateLinksAllowSeason(db: Database.Database): void {
  * Same 12-step shape as the WP-47 rebuilds above, and idempotent the same way — the constraint's
  * own text is the marker. custom_columns carries no index, so none is recreated.
  */
-function migrateColumnsArtistScope(db: Database.Database): void {
+function migrateColumnsArtistScope(db: Database): void {
   ensureColumn(db, 'custom_columns', 'artist_id', 'artist_id INTEGER REFERENCES artists(id)');
   const row = db
     .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'custom_columns'")
@@ -2687,8 +2692,8 @@ function migrateColumnsArtistScope(db: Database.Database): void {
   `);
 
   // foreign_keys must be toggled OUTSIDE the transaction to take effect.
-  db.pragma('foreign_keys = OFF');
-  const rebuild = db.transaction(() => {
+  pragma(db, 'foreign_keys = OFF');
+  const rebuild = transaction(db, () => {
     db.exec(`
       CREATE TABLE custom_columns_new (
         id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -2720,11 +2725,11 @@ function migrateColumnsArtistScope(db: Database.Database): void {
     `);
   });
   rebuild();
-  db.pragma('foreign_keys = ON');
+  pragma(db, 'foreign_keys = ON');
 }
 
 /** The Status option flagged `done` — the terminal category driving gray-out/sink/archive. */
-export function doneStatusValue(db: Database.Database): string {
+export function doneStatusValue(db: Database): string {
   const row = db
     .prepare("SELECT options FROM custom_columns WHERE key = 'status' AND deleted_at IS NULL LIMIT 1")
     .get() as { options?: string | null } | undefined;
@@ -2745,15 +2750,15 @@ export function doneStatusValue(db: Database.Database): string {
 // and it had no other caller. The ranking still exists where it is visible: the client ranks by
 // the same option order in `makeSortValue`, but only while the column is shown.
 
-function ensureDefaultSettings(db: Database.Database): void {
+function ensureDefaultSettings(db: Database): void {
   const stmt = db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)');
-  const tx = db.transaction(() => {
+  const tx = transaction(db, () => {
     for (const [key, value] of Object.entries(DEFAULT_SETTINGS)) stmt.run(key, value);
   });
   tx();
 }
 
-export function getSetting(db: Database.Database, key: string): string | null {
+export function getSetting(db: Database, key: string): string | null {
   const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as
     | { value: string | null }
     | undefined;
@@ -2768,7 +2773,7 @@ export function getSetting(db: Database.Database, key: string): string | null {
  * scheme. A table whose rows were all written before this existed answers 0, which is also what
  * `GET /api/settings` then publishes and what a first conditional write has to match.
  */
-export function settingsRev(db: Database.Database): number {
+export function settingsRev(db: Database): number {
   const row = db.prepare('SELECT COALESCE(MAX(rev), 0) AS rev FROM settings').get() as { rev: number };
   return Number(row.rev);
 }
@@ -2782,20 +2787,20 @@ export function settingsRev(db: Database.Database): number {
  * call: a PATCH carrying three keys is one generation, not three, which is what makes the
  * counter's meaning „the settings as they stand" rather than „how many keys were ever touched".
  */
-export function writeSettings(db: Database.Database, entries: Array<[string, string | null]>): number {
+export function writeSettings(db: Database, entries: Array<[string, string | null]>): number {
   const rev = settingsRev(db) + 1;
   const stmt = db.prepare(
     `INSERT INTO settings (key, value, rev) VALUES (?, ?, ?)
        ON CONFLICT(key) DO UPDATE SET value = excluded.value, rev = excluded.rev`,
   );
-  const tx = db.transaction(() => {
+  const tx = transaction(db, () => {
     for (const [key, value] of entries) stmt.run(key, value, rev);
   });
   tx();
   return rev;
 }
 
-export function setSetting(db: Database.Database, key: string, value: string): void {
+export function setSetting(db: Database, key: string, value: string): void {
   writeSettings(db, [[key, value]]);
 }
 
@@ -2803,7 +2808,7 @@ export function setSetting(db: Database.Database, key: string, value: string): v
  * Hard-delete rows whose deleted_at is older than PURGE_AFTER_DAYS. Runs at startup for
  * the default season and on every other season's first request-context open (getDb).
  */
-export function purgeExpired(db: Database.Database): void {
+export function purgeExpired(db: Database): void {
   // Purge ONLY rows whose OWN deleted_at expired (SDL-01/DBW-01). The SRV-01 shape rooted at
   // every expired row and hard-deleted its whole collect() closure — including still-live
   // children. Soft-delete marks a single row (crud.ts), so a trashed artist keeps its live
@@ -2851,10 +2856,10 @@ export function purgeExpired(db: Database.Database): void {
     );
   });
 
-  const tx = db.transaction(() => {
+  const tx = transaction(db, () => {
     for (let pass = 0; pass < MAX_PURGE_PASSES; pass++) {
       let changed = 0;
-      for (const stmt of deletes) changed += stmt.run(cutoff).changes;
+      for (const stmt of deletes) changed += Number(stmt.run(cutoff).changes);
       if (changed === 0) return; // fixpoint reached
     }
     // Bound exhausted (an absurdly deep subtask chain): keep what this run removed — the guards

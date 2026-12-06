@@ -1870,22 +1870,19 @@ are not — they are `labels` in the window's own season `settings`, with a gene
   other side. What no headless run can reach is the save dialog itself: that one is
   `docs/BACKUP-TESTING.md`'s kind of pass, on a packaged build.
 
-## Native modules in the packaged app
+## SQLite in the packaged app
 
-- **`npm run check` never exercises Electron's ABI** — it runs under plain Node, and
-  `check:package` only asserts the `.node` is *present*. Neither would notice a binary that cannot
-  load in the app.
-- **Run the built app's own Electron binary as Node to close that gap**, without opening a window:
+- **`npm run check` runs your Node's `node:sqlite`, not Electron's.** The app gets SQLite from the
+  Node inside Electron, so an Electron bump can change the SQLite version or a default under it
+  (Electron 45.5 carries Node 24.22.3 and SQLite 3.54.1, the same as `.nvmrc`'s Node today).
+- **Run the built app's own Electron binary as Node to check it**, without opening a window:
 
   ```sh
   ELECTRON_RUN_AS_NODE=1 release/mac-arm64/Auftakt.app/Contents/MacOS/Auftakt -e "…"
   ```
 
-  Point it at the *unpacked* copy (`Contents/Resources/app.asar.unpacked/node_modules/…`) and do a
-  real `prepare`/`exec` round-trip, not just a `require`.
-- **better-sqlite3 has been N-API since v13**, and `electron-builder.yml` sets `npmRebuild: false`,
-  so nothing writes a `build/Release` — the shipped `prebuilds/<platform>-<arch>.node` *is* what loads. `electron-builder.yml`
-  excludes the other seven; if that exclude ever over-matches, the app dies at the first query.
+  Do a real round-trip — `new (require('node:sqlite').DatabaseSync)(':memory:')`, then a
+  `prepare`/`get` — and compare `process.versions.node` and `sqlite_version()` with the local ones.
 
 ## Fixture facts about the demo
 

@@ -89,7 +89,7 @@ exportRouter.get('/tasks.xlsx', async (req, res) => {
     db
       .prepare(`SELECT id, name, type, options, enabled FROM custom_columns
                  WHERE deleted_at IS NULL AND kind = 'custom' AND ${sql} ORDER BY sort_order`)
-      .all(...params) as Col[];
+      .all(...params) as unknown as Col[];
   const owningArtist = artistId ?? resolvedArtistId;
   /*
    * The sheet shows what the page shows (WP-59). It filtered nothing at all before — a column

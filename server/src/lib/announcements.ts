@@ -7,7 +7,7 @@
  * naive-local convention (`shared/time.ts`, docs/ARCHITECTURE.md) in one place instead of
  * growing a second, subtly different calendar in the renderer.
  *
- * Pure by construction: nothing here opens a database, reads a file or imports `better-sqlite3`,
+ * Pure by construction: nothing here opens a database, reads a file or imports `node:sqlite`,
  * so `client/src/lib/announcement.test.ts` can drive it from the client Vitest suite the way
  * `backupDir.test.ts` reaches into `electron/`. `npm run check:unit` is the only automated run
  * this logic gets — the API check drives the *route*, not the calendar.

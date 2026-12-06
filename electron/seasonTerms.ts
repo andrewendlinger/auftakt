@@ -5,7 +5,7 @@ import { join } from 'node:path';
  * The customer's word for a season, read straight from `seasons.json` (WP-68), for the three
  * main-process dialogs that name it — one of them points at the „<Saison> & Daten“ tab.
  *
- * Not `seasonTerms()` from `server/src/db.ts`: importing it would drag better-sqlite3 into the
+ * Not `seasonTerms()` from `server/src/db.ts`: importing it would drag the database layer into the
  * main bundle. The defaults mirror `seasonTerms()` and `useSeasonTerm()` (`client/src/hooks.ts`);
  * this is the third copy, and all three change together. Imports nothing from `electron` or
  * `server/`, so `client/src/lib/seasonTerms.test.ts` reaches it; main.ts passes the data dir.

@@ -22,6 +22,7 @@ import { crc32, deflateSync } from 'node:zlib';
 // Safe as a static import despite the deferred ./db import below: shared/time has no
 // side effects and reads no environment.
 import { localDay, localStamp } from '../../shared/time';
+import { transaction } from './lib/sqlite';
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -1186,7 +1187,7 @@ function main(): void {
      VALUES (@name, @type, @scope, @artist_id, NULL, @options, @icon, 'custom', 1, 1, @sort_order)`,
   );
 
-  const tx = db.transaction(() => {
+  const tx = transaction(db, () => {
     ARTISTS.forEach((a, i) => insArtist.run({ layout: null, task_columns: null, ...a, sort_order: i }));
     PROJECTS.forEach((p, i) =>
       insProject.run({ color: null, layout: null, task_columns: null, deleted_at: null, ...p, sort_order: i }),

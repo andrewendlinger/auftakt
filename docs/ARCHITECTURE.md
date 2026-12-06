@@ -16,7 +16,8 @@ its startup backup and update check until it hears so — those run synchronousl
 process's own event loop, so left where they were they stalled the very frames the gesture needed.
 See `docs/DECISIONS.md` for why the gesture is sequenced the way it is.
 
-- `server/` — Express 5 + better-sqlite3, ESM, run via `tsx`. Owns all business logic.
+- `server/` — Express 5 + `node:sqlite` (Node's built-in SQLite), ESM, run via `tsx`. Owns all
+  business logic.
 - `client/` — React 19 + Vite + Tailwind v4 + TanStack Query. Dev server proxies
   `/api` → `:4317`; in the packaged app the same Express process serves `client/dist`, so the
   client's relative `/api` calls work unchanged.
@@ -200,8 +201,8 @@ folder — CRLF and a UTF-8 BOM, because it is read in Notepad out of Google Dri
 written for the platform it runs on and names that machine's data directory outright (WP-68); the
 other platform's two differences are a closing section, and both files use the word the user chose
 for a season. The three main-process backup dialogs use it too, through `electron/seasonTerms.ts`
-— a `node:fs` read of `seasons.json`, because importing `db.ts` would drag better-sqlite3 into the
-Electron bundle; it is the third copy of the `Saison`/`Saisons` defaults after `seasonTerms()` and
+— a `node:fs` read of `seasons.json`, because importing `db.ts` would drag the whole database layer
+into the Electron bundle; it is the third copy of the `Saison`/`Saisons` defaults after `seasonTerms()` and
 `useSeasonTerm()`, and all three have to move together.
 
 **The configured folder must already exist; everything below it is `mkdir -p`.** A run into a
@@ -813,8 +814,8 @@ exits, no minidumps — is `docs/DECISIONS.md` „One log file, and a crash writ
 
 ## Packaging
 
-`scripts/build.mjs` esbuilds the server to one ESM file (with `better-sqlite3` external — it is
-native and electron-builder rebuilds it for Electron's ABI) and main/preload to CJS. Installers are
+`scripts/build.mjs` esbuilds the server to one ESM file (no externals — SQLite is `node:sqlite`,
+built into Electron's Node, so the app carries no native module) and main/preload to CJS. Installers are
 built in CI, not locally: pushing a `v*` tag runs `.github/workflows/build.yml`, which builds the
 macOS `.dmg` and Windows NSIS installer, attaches build provenance (public repos only — the step
 is gated on `!github.event.repository.private`), and publishes a release.

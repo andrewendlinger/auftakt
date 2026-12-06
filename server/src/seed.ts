@@ -2,7 +2,7 @@ import { parse } from 'csv-parse/sync';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import Database from 'better-sqlite3';
+import { pragma, transaction, type Database } from './lib/sqlite';
 import {
   getDb,
   setSetting,
@@ -152,21 +152,21 @@ function toIsoLocal(v: string): string {
  * cannot satisfy the FKs anyway — `DELETE FROM tasks` deletes parents and children in one
  * statement, in no defined order.
  */
-function clearTables(db: Database.Database): void {
+function clearTables(db: Database): void {
   const placeholders = DELETE_ORDER.map(() => '?').join(',');
   for (const t of DELETE_ORDER) db.prepare(`DELETE FROM ${t}`).run();
   // Derived from the same list so the AUTOINCREMENT reset can never drift from it.
   db.prepare(`DELETE FROM sqlite_sequence WHERE name IN (${placeholders})`).run(...DELETE_ORDER);
 }
 
-interface ArtistIns {
+type ArtistIns = {
   id: number;
   name: string;
   color: string;
   notes: string | null;
   sort_order: number;
-}
-interface ProjectIns {
+};
+type ProjectIns = {
   id: number;
   artist_id: number;
   code: string;
@@ -175,8 +175,8 @@ interface ProjectIns {
   description: string | null;
   color: string | null;
   sort_order: number;
-}
-interface ContactIns {
+};
+type ContactIns = {
   id: number;
   artist_id: number | null;
   project_id: number | null;
@@ -186,8 +186,8 @@ interface ContactIns {
   phone: string | null;
   notes: string | null;
   sort_order: number;
-}
-interface EventIns {
+};
+type EventIns = {
   id: number;
   artist_id: number | null;
   project_id: number | null;
@@ -199,8 +199,8 @@ interface EventIns {
   location: string | null;
   notes: string | null;
   sort_order: number;
-}
-interface TaskIns {
+};
+type TaskIns = {
   id: number;
   artist_id: number | null;
   project_id: number | null;
@@ -211,8 +211,8 @@ interface TaskIns {
   comment: string | null;
   erledigt_am: string | null;
   sort_order: number;
-}
-interface LinkIns {
+};
+type LinkIns = {
   id: number;
   artist_id: number | null;
   project_id: number | null;
@@ -221,7 +221,7 @@ interface LinkIns {
   label: string;
   url: string | null;
   sort_order: number;
-}
+};
 
 interface SeedData {
   artists: ArtistIns[];
@@ -381,7 +381,7 @@ function readSeedData(dir: string): SeedData {
  * seeding runs against whatever database is active, and one created before FIX-06 still carries
  * the old UTC `datetime('now')` default that SQLite cannot alter in place.
  */
-function insertSeedData(db: Database.Database, data: SeedData): void {
+function insertSeedData(db: Database, data: SeedData): void {
   const STAMPS = "datetime('now', 'localtime'), datetime('now', 'localtime')";
   const insArtist = db.prepare(
     `INSERT INTO artists (id, name, color, notes, sort_order, created_at, updated_at)
@@ -431,10 +431,10 @@ function insertSeedData(db: Database.Database, data: SeedData): void {
 }
 
 /** Minimal sample data when ./files is empty — keeps a fresh install usable. */
-function seedSample(db: Database.Database): void {
+function seedSample(db: Database): void {
   // Same reason as insertSeedData: never rely on the created_at/updated_at column DEFAULT.
   const S = "datetime('now', 'localtime'), datetime('now', 'localtime')";
-  const tx = db.transaction(() => {
+  const tx = transaction(db, () => {
     db.prepare(`INSERT INTO artists (id, name, color, notes, created_at, updated_at) VALUES (1, 'Beispiel-Künstlerin', '#4F7CAC', 'Automatisch erzeugte Beispieldaten', ${S})`).run();
     db.prepare(`INSERT INTO projects (id, artist_id, code, name, status, description, created_at, updated_at) VALUES (1, 1, 'B1', 'Beispielprojekt', 'In Progress', 'Beispielbeschreibung', ${S})`).run();
     db.prepare(`INSERT INTO contacts (id, project_id, role, name, email, created_at, updated_at) VALUES (1, 1, 'Management', 'Max Mustermann', 'max@example.com', ${S})`).run();
@@ -444,7 +444,7 @@ function seedSample(db: Database.Database): void {
   tx();
 }
 
-function count(db: Database.Database, table: string): number {
+function count(db: Database, table: string): number {
   return (db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n;
 }
 
@@ -480,11 +480,11 @@ function main(): void {
   // One transaction over the wipe AND the insert. Anything that throws — a constraint on a
   // malformed row, a dangling FK the deferred check catches at COMMIT — takes the wipe with
   // it, so a failed seed leaves the database exactly as it was instead of empty (SDB-01).
-  const seed = db.transaction(() => {
+  const seed = transaction(db, () => {
     // PRAGMA foreign_keys is a no-op inside a transaction; defer_foreign_keys is not. It
     // moves every FK check to COMMIT, which is what lets clearTables() drop parents and
     // children together while the rows replacing them are still validated.
-    db.pragma('defer_foreign_keys = ON');
+    pragma(db, 'defer_foreign_keys = ON');
     clearTables(db);
     // Settings survive clearTables, so re-seeding an existing DB keeps stale defaults. Reset
     // both option lists to the current defaults before seeding: the project-status list for

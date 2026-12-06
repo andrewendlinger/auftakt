@@ -32,11 +32,11 @@ import { createCheck, MARKERS } from './lib/check.mjs';
 import { request } from './lib/http.mjs';
 import { requireFreePorts } from './lib/ports.mjs';
 import { tailLog } from './lib/server.mjs';
+import { openDb, pragma } from './lib/sqlite.mjs';
 import { waitUntil } from './lib/wait.mjs';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const require = createRequire(join(REPO, 'server', 'package.json'));
-const Database = require('better-sqlite3');
 // The .xlsx export is asserted by reading the sheet back, so the check needs the same reader
 // the route writes with. Both come from the server's own node_modules.
 const ExcelJS = require('exceljs');
@@ -1372,7 +1372,7 @@ try {
   // The four copies the sections above recorded are opened by name below. A `null` here is never
   // a product defect — it is this script's own two-phase shape having come apart, a copy section
   // not having run before the section that reads its file back. Say so, rather than handing
-  // better-sqlite3 a `null` it answers with a bare TypeError.
+  // node:sqlite a `null` it answers with a bare error.
   if (!copyTarget || !projectCopyTarget || !seasonScopeCopy || !seasonScopeBare) {
     throw new Error(
       `Eine Saison-Kopie wurde nie angelegt: ${JSON.stringify({ copyTarget, projectCopyTarget, seasonScopeCopy, seasonScopeBare })}`,
@@ -1381,7 +1381,7 @@ try {
 
   // ------------------------------------------------------------------ the copy, on disk
   {
-    const db = new Database(copyTarget, { readonly: true });
+    const db = openDb(copyTarget, { readonly: true });
     const dangling = db.prepare('PRAGMA foreign_key_check').all();
     check('PRAGMA foreign_key_check is clean on the copy', dangling.length === 0, `${dangling.length} dangling`);
     check('projects were not copied', db.prepare('SELECT COUNT(*) c FROM projects').get().c === 0);
@@ -1407,7 +1407,7 @@ try {
 
   // -------------------------------------------------- the project layout, in the second copy
   {
-    const db = new Database(projectCopyTarget, { readonly: true });
+    const db = openDb(projectCopyTarget, { readonly: true });
     const copied = db.prepare("SELECT layout, task_columns FROM projects WHERE name = 'Projekt'").get();
     check('the project layout travelled with the copy (WP-25)', copied?.layout === '[{"key":"termine","width":"half"}]', String(copied?.layout));
     check('the project task columns travelled with it (WP-59)', copied?.task_columns === '{"due":false}', String(copied?.task_columns));
@@ -1428,7 +1428,7 @@ try {
 
   // ------------------------------------ season-level rows in the copies, on disk (WP-47)
   {
-    const db = new Database(seasonScopeCopy, { readonly: true });
+    const db = openDb(seasonScopeCopy, { readonly: true });
     check('foreign_key_check is clean on the season-scope copy', db.prepare('PRAGMA foreign_key_check').all().length === 0);
     const contact = db.prepare("SELECT * FROM contacts WHERE name = 'Saison-Kontakt'").get();
     check('the season contact travelled with includeContacts', contact != null && contact.artist_id === null && contact.project_id === null, JSON.stringify(contact));
@@ -1437,10 +1437,10 @@ try {
     const eventLink = db.prepare("SELECT * FROM links WHERE label = 'Dokument am Saison-Termin'").get();
     check('a link on the season event followed it', eventLink != null && eventLink.event_id === event?.id, JSON.stringify(eventLink));
     const seasonLink = db.prepare("SELECT * FROM links WHERE label = 'Saison-Dokument'").get();
-    check('the parentless link rode the settings group', seasonLink != null, String(seasonLink));
+    check('the parentless link rode the settings group', seasonLink != null, JSON.stringify(seasonLink));
     db.close();
 
-    const bare = new Database(seasonScopeBare, { readonly: true });
+    const bare = openDb(seasonScopeBare, { readonly: true });
     check('without its group the season contact stays behind', bare.prepare("SELECT COUNT(*) c FROM contacts WHERE name = 'Saison-Kontakt'").get().c === 0);
     check('…the season event stays behind', bare.prepare("SELECT COUNT(*) c FROM events WHERE title = 'Saison-Termin'").get().c === 0);
     check('…and without includeSettings the parentless link stays behind', bare.prepare("SELECT COUNT(*) c FROM links WHERE label = 'Saison-Dokument'").get().c === 0);
@@ -1449,7 +1449,7 @@ try {
 
   // ------------------------------- backdate, and plant a deep tree the API would have refused
   {
-    const db = new Database(seasonFile('auftakt.db'));
+    const db = openDb(seasonFile('auftakt.db'));
     db.prepare(
       `UPDATE artists SET deleted_at = datetime('now', 'localtime', '-60 days') WHERE deleted_at IS NOT NULL`,
     ).run();
@@ -1475,7 +1475,7 @@ try {
   // The non-default season's fixture, same backdating (read-write open recovers the killed
   // run's WAL; the clean close checkpoints it away).
   {
-    const db = new Database(sweep.file);
+    const db = openDb(sweep.file);
     db.prepare(`UPDATE artists SET deleted_at = datetime('now', 'localtime', '-60 days') WHERE id = ?`).run(sweep.artistId);
     db.close();
   }
@@ -1486,7 +1486,7 @@ try {
     // The server has not touched this file yet (boot opens only the default), so a direct
     // readonly peek is safe while it runs. Without this check, a boot that swept every
     // season would also pass the assertion after the pinned request.
-    const db = new Database(sweep.file, { readonly: true });
+    const db = openDb(sweep.file, { readonly: true });
     const there = db.prepare('SELECT COUNT(*) c FROM artists WHERE id = ?').get(sweep.artistId).c === 1;
     db.close();
     check('the boot sweep leaves a non-default season alone', there);
@@ -1494,7 +1494,7 @@ try {
   await ok('GET', '/artists', undefined, { 'x-auftakt-season': String(sweep.seasonId) }); // first pinned open
   await stopServer();
   {
-    const db = new Database(sweep.file, { readonly: true });
+    const db = openDb(sweep.file, { readonly: true });
     const gone = db.prepare('SELECT COUNT(*) c FROM artists WHERE id = ?').get(sweep.artistId).c === 0;
     db.close();
     check('one pinned request swept the season on first open (PR50-07)', gone);
@@ -1502,7 +1502,7 @@ try {
   {
     // Read the file, not the API: `GET /:id` 404s on soft-deleted rows too (crud.ts), so over
     // HTTP a parked row and a purged one look identical. The whole point is telling them apart.
-    const db = new Database(seasonFile('auftakt.db'), { readonly: true });
+    const db = openDb(seasonFile('auftakt.db'), { readonly: true });
     const exists = (table, id) => db.prepare(`SELECT COUNT(*) c FROM ${table} WHERE id = ?`).get(id).c === 1;
     check('an expired parent with a live child survives the sweep', exists('artists', purge.parentId));
     check('…and its live child is untouched', exists('projects', purge.kidId));
@@ -1525,7 +1525,7 @@ try {
   console.log('\n== the flatten migration is idempotent');
   {
     const snapshot = () => {
-      const db = new Database(seasonFile('auftakt.db'), { readonly: true });
+      const db = openDb(seasonFile('auftakt.db'), { readonly: true });
       const rows = JSON.stringify(db.prepare('SELECT id, parent_id FROM tasks ORDER BY id').all());
       db.close();
       return rows;
@@ -1543,7 +1543,7 @@ try {
   // filled it has already been dropped. Plant a pre-WP-S links table and boot once.
   console.log('\n== a pre-WP-S links table gains section_id *and* notes (WP-26)');
   {
-    const db = new Database(seasonFile('auftakt.db'));
+    const db = openDb(seasonFile('auftakt.db'));
     db.exec(`
       DROP TABLE links;
       CREATE TABLE links (
@@ -1570,7 +1570,7 @@ try {
     await startServer();
     await stopServer();
 
-    const db2 = new Database(seasonFile('auftakt.db'), { readonly: true });
+    const db2 = openDb(seasonFile('auftakt.db'), { readonly: true });
     const cols = db2.prepare('PRAGMA table_info(links)').all().map((c) => c.name);
     check('the section_id rebuild ran', cols.includes('section_id'), cols.join(','));
     check('…and notes survived it', cols.includes('notes'), cols.join(','));
@@ -1589,7 +1589,7 @@ try {
   // artist_layout/project_layout template it showed before the column existed.
   console.log('\n== a pre-WP-25 database gains the layout column, reading NULL');
   {
-    const db = new Database(seasonFile('auftakt.db'));
+    const db = openDb(seasonFile('auftakt.db'));
     db.exec(`
       ALTER TABLE artists DROP COLUMN layout;
       ALTER TABLE projects DROP COLUMN layout;
@@ -1599,7 +1599,7 @@ try {
     await startServer();
     await stopServer();
 
-    const db2 = new Database(seasonFile('auftakt.db'), { readonly: true });
+    const db2 = openDb(seasonFile('auftakt.db'), { readonly: true });
     for (const table of ['artists', 'projects']) {
       const cols = db2.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
       check(`${table}.layout was re-added`, cols.includes('layout'), cols.join(','));
@@ -1616,10 +1616,10 @@ try {
   // can bring it back.
   console.log('\n== legacy parent CHECKs relax to the season scope (WP-47)');
   {
-    const db = new Database(seasonFile('auftakt.db'));
-    // The raw connection enforces FKs (better-sqlite3 default); links rows reference events
+    const db = openDb(seasonFile('auftakt.db'));
+    // The raw connection enforces FKs (node:sqlite default); links rows reference events
     // and tasks, so the drops below need them off, exactly like the migration itself.
-    db.pragma('foreign_keys = OFF');
+    pragma(db, 'foreign_keys = OFF');
     db.exec(`
       DROP TABLE contacts;
       CREATE TABLE contacts (
@@ -1687,7 +1687,7 @@ try {
     await startServer();
     await stopServer();
 
-    const db2 = new Database(seasonFile('auftakt.db'), { readonly: true });
+    const db2 = openDb(seasonFile('auftakt.db'), { readonly: true });
     for (const table of ['contacts', 'events', 'links']) {
       const sql = db2.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?").get(table).sql;
       check(`${table}: the CHECK now allows season-level rows`, sql.includes('<= 1'), sql);
@@ -1712,8 +1712,8 @@ try {
   // otherwise fail the rebuild and take the whole open with it.
   console.log('\n== a legacy custom_columns gains the artist scope (WP-51)');
   {
-    const db = new Database(seasonFile('auftakt.db'));
-    db.pragma('foreign_keys = OFF');
+    const db = openDb(seasonFile('auftakt.db'));
+    pragma(db, 'foreign_keys = OFF');
     db.exec(`
       DROP TABLE custom_columns;
       CREATE TABLE custom_columns (
@@ -1755,7 +1755,7 @@ try {
     await startServer();
     await stopServer();
 
-    const db2 = new Database(seasonFile('auftakt.db'), { readonly: true });
+    const db2 = openDb(seasonFile('auftakt.db'), { readonly: true });
     const sql = db2.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'custom_columns'").get().sql;
     check('the scope/parent CHECK is installed', sql.includes("scope = 'artist'"), sql);
     check('artist_id is there to hang a column on', sql.includes('artist_id'), sql);
@@ -1792,8 +1792,8 @@ try {
 
     // Now roll that season's custom_columns back to the pre-WP-51 shape, holding both mismatched
     // rows. Boot only sweeps the registry default, so nothing opens this file and re-migrates it.
-    const old = new Database(seasonFile(src.file));
-    old.pragma('foreign_keys = OFF');
+    const old = openDb(seasonFile(src.file));
+    pragma(old, 'foreign_keys = OFF');
     old.exec(`
       DROP TABLE custom_columns;
       CREATE TABLE custom_columns (
@@ -1830,7 +1830,7 @@ try {
     check('the copy from a legacy season reported no error', copy.copyError === undefined, String(copy.copyError));
     await stopServer();
 
-    const db3 = new Database(seasonFile(copy.file), { readonly: true });
+    const db3 = openDb(seasonFile(copy.file), { readonly: true });
     const col = (name) => db3.prepare('SELECT * FROM custom_columns WHERE name = ?').get(name);
     const global = (c) => c?.scope === 'global' && c.artist_id === null && c.project_id === null;
     check('the mirror row came over as the global column it was displayed as', global(col('Alt-Spalte mit Fremdeltern')), JSON.stringify(col('Alt-Spalte mit Fremdeltern')));
@@ -1914,10 +1914,10 @@ try {
 
     await stopServer();
 
-    const db4 = new Database(seasonFile('auftakt.db'), { readonly: true });
+    const db4 = openDb(seasonFile('auftakt.db'), { readonly: true });
     check('die doppelt hochgeladene Datei liegt einmal auf der Platte', db4.prepare('SELECT COUNT(*) c FROM images').get().c === 1, JSON.stringify(db4.prepare('SELECT COUNT(*) c FROM images').get()));
     db4.close();
-    const db5 = new Database(seasonFile(copied.file), { readonly: true });
+    const db5 = openDb(seasonFile(copied.file), { readonly: true });
     const copiedRow = db5.prepare('SELECT token, byte_size FROM images').get();
     check('das Token überlebt die Kopie unverändert', copiedRow?.token === up.token, JSON.stringify(copiedRow));
     db5.close();
@@ -1928,7 +1928,7 @@ try {
     // was reported as a successful copy; the guard now covers the read alone, and this is the
     // case that proves the read is still guarded. Faked by dropping the table, because the app
     // cannot create a pre-WP-37 file any more.
-    const db6 = new Database(seasonFile('auftakt.db'));
+    const db6 = openDb(seasonFile('auftakt.db'));
     db6.exec('DROP TABLE images');
     db6.close();
     await startServer();
@@ -1957,14 +1957,14 @@ try {
     // file when none is there, which is the same reason seasonStats and copySeasonData open
     // inactive seasons read-write. Nothing here writes.
     const versionOf = (file) => {
-      const db = new Database(seasonFile(file));
-      const v = db.pragma('user_version', { simple: true });
+      const db = openDb(seasonFile(file));
+      const v = pragma(db, 'user_version', { simple: true });
       db.close();
       return v;
     };
     const setVersion = (file, v) => {
-      const db = new Database(seasonFile(file));
-      db.pragma(`user_version = ${v}`);
+      const db = openDb(seasonFile(file));
+      pragma(db, `user_version = ${v}`);
       db.close();
     };
 
@@ -2024,8 +2024,8 @@ try {
     const candidate = join(dataDir, 'zukunft.db');
     await ok('POST', '/backup/export', { path: candidate }); // VACUUM INTO: one consistent file
     {
-      const db = new Database(candidate);
-      db.pragma(`user_version = ${APP + 1}`);
+      const db = openDb(candidate);
+      pragma(db, `user_version = ${APP + 1}`);
       db.close();
     }
     const marker = await ok('POST', '/artists', { name: 'Vor dem Import' });
@@ -2058,8 +2058,8 @@ try {
     const older = join(dataDir, 'vergangenheit.db');
     await ok('POST', '/backup/export', { path: older });
     {
-      const db = new Database(older);
-      db.pragma('user_version = 0');
+      const db = openDb(older);
+      pragma(db, 'user_version = 0');
       db.close();
     }
     const oldCheck = await ok('POST', '/backup/import/check', { path: older });

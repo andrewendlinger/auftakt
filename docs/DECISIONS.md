@@ -3552,6 +3552,28 @@ restore-point databases in the audit produced no sidecar artifacts while reading
 app-produced backup never has one, so a file that does is a hand-copied live database with rows the
 import would silently drop.
 
+## SQLite is Node's built-in `node:sqlite`, not better-sqlite3 (2026-12-06)
+
+better-sqlite3 was the app's only native module, and the packaging carried a lot for it: an ABI
+rebuild, a prebuild filter and `asarUnpack` in electron-builder.yml, a Python pin in CI, and the
+implicit node-gyp compiles that the tar 8 override broke (#259). Node 24 — and so Electron 45 —
+ships SQLite as `node:sqlite`, so the server uses that: no `.node` in the package, nothing to
+rebuild or unpack, one dependency fewer in two lockfiles.
+
+`server/src/lib/sqlite.ts` adds back only what better-sqlite3 gave on top of the raw API: a 5 s busy
+timeout (node:sqlite's is 0), `pragma()`, `transaction()` with better-sqlite3's nesting and rollback
+semantics, and `constraintCode()` for the 400 mapping. `coerce()` in `crud.ts` refuses an object or
+array value, because node:sqlite reads one in first position as a named-parameter map and silently
+shifts every later value. Snapshots stay `VACUUM INTO` (above), not node:sqlite's async `backup()`.
+
+**WAL `synchronous` is pinned to NORMAL**, better-sqlite3's build default; Node's build defaults to
+FULL, an fsync per commit. A commit still survives an app crash; the last few may not survive a power cut.
+
+**The known risk.** SQLite now moves with Electron's Node, not with a dependency bump: an Electron
+upgrade can change the SQLite version or a default under the app (Electron 45.5 carries Node 24.22.3
+and SQLite 3.54.1). `node:sqlite` is stability 1.2, release candidate, and the helper needs Node ≥ 24.
+„SQLite in the packaged app" in `docs/VERIFYING.md` is the check after an Electron bump.
+
 ---
 
 ## `check:boot` never causes `warm` — the field's most common outcome is an accepted gap (2026-08-26, WP-70)

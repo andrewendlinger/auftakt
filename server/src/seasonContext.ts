@@ -3,7 +3,7 @@ import type { Season } from './db';
 
 /**
  * The request's season, carried implicitly so getDb()'s call sites (and every helper under
- * them) stay season-blind. better-sqlite3 is synchronous, so a request's DB work happens
+ * them) stay season-blind. node:sqlite's DatabaseSync is synchronous, so a request's DB work happens
  * inside its own continuation and cannot interleave with another request's; the store also
  * survives `await`s in async handlers. Anything running OUTSIDE a request — the boot warm,
  * seed/demo, the check scripts' in-process calls — has no store and

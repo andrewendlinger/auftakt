@@ -1,6 +1,7 @@
 import { Router, type RequestHandler } from 'express';
 import { getDb } from '../db';
 import { HttpError } from './query';
+import { transaction, type SqlValue } from './sqlite';
 
 type Body = Record<string, unknown>;
 type Row = Record<string, unknown>;
@@ -31,10 +32,17 @@ function pick(src: Body, keys: string[]): Body {
   return out;
 }
 
-function coerce(v: unknown): unknown {
+function coerce(v: unknown): SqlValue {
   if (typeof v === 'boolean') return v ? 1 : 0;
   if (v === undefined) return null;
-  return v;
+  // A nested object or array in a non-JSON column. better-sqlite3 refused it with a TypeError;
+  // node:sqlite reads an object in *first* position as a named-parameter map instead, binds
+  // nothing for it and shifts every later value one placeholder left — `{"name": [], "notes":
+  // "x"}` would store an artist called „x". Refuse it the way the old driver did.
+  if (typeof v === 'object' && v !== null && !ArrayBuffer.isView(v)) {
+    throw new TypeError('SQLite can only bind numbers, strings, bigints, buffers, and null');
+  }
+  return v as SqlValue;
 }
 
 function applyJson(body: Body, jsonColumns: string[]): void {
@@ -46,7 +54,7 @@ function applyJson(body: Body, jsonColumns: string[]): void {
 }
 
 function one(table: string, id: unknown): Row | undefined {
-  return getDb().prepare(`SELECT * FROM ${table} WHERE id = ?`).get(id) as Row | undefined;
+  return getDb().prepare(`SELECT * FROM ${table} WHERE id = ?`).get(id as SqlValue) as Row | undefined;
 }
 
 /** `#rgb` / `#rrggbb`, with the `#` optional — exactly what hexToRgb (client/src/lib/colors.ts) parses. */
@@ -123,7 +131,7 @@ export function crudRouter(opts: CrudOptions): Router {
     if (fk === null || fk === undefined) return false;
     const live = getDb()
       .prepare(`SELECT 1 FROM ${parent.table} WHERE id = ? AND deleted_at IS NULL`)
-      .get(fk);
+      .get(fk as SqlValue);
     return live === undefined;
   };
 
@@ -131,7 +139,7 @@ export function crudRouter(opts: CrudOptions): Router {
     const db = getDb();
     const where = ['deleted_at IS NULL'];
     if (parentLive) where.push(parentLive);
-    const params: unknown[] = [];
+    const params: SqlValue[] = [];
     for (const f of filters) {
       const val = req.query[f];
       // An empty value means "no filter", exactly as numParam (lib/query.ts) reads it. Binding
@@ -176,10 +184,10 @@ export function crudRouter(opts: CrudOptions): Router {
       const stmt = db.prepare(
         `UPDATE ${table} SET sort_order = ? WHERE id = ? AND deleted_at IS NULL`,
       );
-      db.transaction(() => {
+      transaction(db, () => {
         let changed = 0;
         ids.forEach((id, i) => {
-          changed += stmt.run(i, id).changes;
+          changed += Number(stmt.run(i, id).changes);
         });
         // A stale or since-deleted id matched nothing, so the order the client believes it saved
         // is not the order on disk. Roll the batch back rather than commit half of it — callers

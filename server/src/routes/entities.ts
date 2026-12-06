@@ -5,6 +5,7 @@ import { collect, dependentCounts } from '../lib/cascade';
 import { crudRouter } from '../lib/crud';
 import { parseCustomValues } from '../lib/customValues';
 import { listEvents, listTasks } from '../lib/queries';
+import { transaction, type SqlValue } from '../lib/sqlite';
 // Coerce a query param to a number. COALESCE()-based filters lose column affinity, so string
 // params never match integer ids — pass real numbers; an invalid value is now a 400, not a
 // silently-dropped filter that returned every row (SRV-09).
@@ -101,7 +102,7 @@ projectsRouter.get('/:id/dependents', dependentsRoute('projects'));
 function seasonScopedList(table: string, fks: string[]): RequestHandler {
   return (req, res) => {
     const where = ['deleted_at IS NULL'];
-    const params: unknown[] = [];
+    const params: SqlValue[] = [];
     for (const fk of fks) {
       const val = req.query[fk];
       if (val === undefined || val === '') continue;
@@ -147,7 +148,7 @@ export const customSectionsRouter = crudRouter({
   order: 'sort_order ASC, id ASC',
   customList: (req, res) => {
     const where = ['deleted_at IS NULL'];
-    const params: unknown[] = [];
+    const params: SqlValue[] = [];
     const artistId = num(req.query.artist_id);
     const projectId = num(req.query.project_id);
     if (artistId !== undefined) {
@@ -522,7 +523,7 @@ function liveSubtreeIds(db: ReturnType<typeof getDb>, rootId: number): number[] 
   const seen = new Set([rootId]);
   // Defensive against a pre-existing cycle in imported data: `seen` bounds the walk.
   for (let i = 0; i < ids.length; i++) {
-    for (const row of children.all(ids[i]) as Array<{ id: number }>) {
+    for (const row of children.all(ids[i]!) as Array<{ id: number }>) {
       if (seen.has(row.id)) continue;
       seen.add(row.id);
       ids.push(row.id);
@@ -626,7 +627,7 @@ tasksRouter.post('/:id/move', (req, res) => {
     `UPDATE tasks SET artist_id = ?, project_id = ?, updated_at = datetime('now', 'localtime')
      WHERE id = ?`,
   );
-  const before = db.transaction(() => {
+  const before = transaction(db, () => {
     // One statement per id rather than an IN-list: a subtree is small, but the bound-parameter
     // ceiling is the kind of limit this codebase has been bitten by before (DBW-02).
     const prior = ids.map((id) => select.get(id));
@@ -664,7 +665,7 @@ tasksRouter.delete('/:id/tree', (req, res) => {
      WHERE id = ? AND deleted_at IS NULL`,
   );
   const ids = liveSubtreeIds(db, rootId);
-  const removed = db.transaction(() => ids.filter((id) => stmt.run(id).changes > 0))();
+  const removed = transaction(db, () => ids.filter((id) => stmt.run(id).changes > 0))();
   res.json({ ids: removed, deleted: removed.length > 0 });
 });
 
@@ -687,7 +688,7 @@ tasksRouter.post('/:id/tree/restore', (req, res) => {
   const stmt = db.prepare(
     `UPDATE tasks SET deleted_at = NULL, updated_at = datetime('now', 'localtime') WHERE id = ?`,
   );
-  const restored = db.transaction(() => ids.filter((id) => stmt.run(id).changes > 0))();
+  const restored = transaction(db, () => ids.filter((id) => stmt.run(id).changes > 0))();
   res.json({ ids: restored });
 });
 
@@ -725,7 +726,7 @@ eventsRouter.post('/:id/duplicate', (req, res) => {
   const db = getDb();
   const src = db
     .prepare('SELECT * FROM events WHERE id = ? AND deleted_at IS NULL')
-    .get(req.params.id) as Record<string, unknown> | undefined;
+    .get(req.params.id) as Record<string, SqlValue> | undefined;
   if (!src) return res.status(404).json({ error: 'not found' });
   const info = db
     .prepare(
@@ -747,6 +748,6 @@ eventsRouter.post('/:id/duplicate', (req, res) => {
       location: src.location,
       notes: src.notes,
       sort_order: src.sort_order,
-    });
+    } as Record<string, SqlValue>);
   res.status(201).json(db.prepare('SELECT * FROM events WHERE id = ?').get(info.lastInsertRowid));
 });
