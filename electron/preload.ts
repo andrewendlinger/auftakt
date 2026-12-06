@@ -1,57 +1,34 @@
 import { contextBridge, ipcRenderer } from 'electron';
 
-// The only surface React sees of Electron. Keeps the REST boundary clean and
-// lets external links open via shell.openExternal (default browser / mail client).
+// The only surface React sees of Electron. Every argument crossing it is untrusted; main validates.
 contextBridge.exposeInMainWorld('auftakt', {
   openExternal: (url: string) => ipcRenderer.invoke('open-external', url),
-  // The caller's season pin rides along so export/import target the window's season,
-  // not the registry default. Main treats the value as untrusted.
+  // The window's season pin, so export/import target this window's season, not the default.
   exportDatabase: (seasonId?: number) => ipcRenderer.invoke('export-db', seasonId),
   importDatabase: (seasonId?: number) => ipcRenderer.invoke('import-db', seasonId),
   chooseBackupDir: () => ipcRenderer.invoke('choose-backup-dir'),
-  // The print sheets' „Als PDF speichern" (WP-71): main renders *this* window's page with
-  // printToPDF and writes it where its save dialog says. It replaces `window.print()`, which on
-  // Windows is a printer list — a dialog that cannot honestly offer what the button says. The
-  // title is untrusted like every argument here; main slugs it into a filename and picks nothing
-  // else from it.
+  // „Als PDF speichern" (WP-71): main printToPDFs this window; the title only becomes a filename.
   savePdf: (title: string) => ipcRenderer.invoke('save-pdf', title),
   getVersion: () => ipcRenderer.invoke('get-version'),
   checkForUpdates: (refresh: boolean) => ipcRenderer.invoke('check-updates', refresh),
   installUpdate: () => ipcRenderer.invoke('install-update'),
-  // The support mail's diagnostic block (WP-54). Takes no argument: main derives the path
-  // from userData, so the renderer cannot point it at a file of its choosing.
+  // No argument: main derives the log path, so the renderer cannot point it at a file (WP-54).
   getDiagnostics: () => ipcRenderer.invoke('get-diagnostics'),
-  // The exception, because a `mailto:` cannot attach anything: this writes the full log plus
-  // the machine's details to the desktop, so the customer has one named file to drag in. Both
-  // arguments are untrusted — `ref` only ever picks a *name* out of a ten-digit alphabet, and
-  // main still picks the directory (see saveDiagnostics in main.ts).
+  // Writes log + machine details to the desktop, since a `mailto:` cannot attach. `ref` only
+  // picks a file *name*; main picks the directory.
   saveDiagnostics: (ref: string, report: string) =>
     ipcRenderer.invoke('save-diagnostics', ref, report),
-  // Fire-and-forget, but invoke rather than send: everything above is renderer→main, and a
-  // second idiom for the sake of one unread reply on a local channel is not worth it. The
-  // argument is the boot report (see client/index.html); main treats it as untrusted.
+  // invoke rather than send, to keep one idiom. The argument is the boot report (client/index.html).
   bootSettled: (report?: unknown) => ipcRenderer.invoke('boot-settled', report),
-  // One runtime line from this window into `app-log.jsonl` (WP-69e) — a window error, an
-  // unhandled rejection, a render error. `invoke` for the reason given one member up, and the
-  // payload is untrusted exactly like every other argument here: main validates its shape,
-  // budgets how many of them a run may write and lets electron/appLog.ts cut the fields, so
-  // nothing is checked twice on this side. The reply is *caught* rather than merely dropped —
-  // an unhandled rejection out of the logger would be picked up by the very `unhandledrejection`
-  // listener that calls it, i.e. a line that could not be written would try to write itself.
+  // One runtime line into `app-log.jsonl` (WP-69e); main validates, budgets and caps it. The
+  // reply is caught: a rejection here would reach the `unhandledrejection` listener calling this.
   logEvent: (payload: unknown) => {
     ipcRenderer.invoke('log-event', payload).catch(() => {});
   },
   /**
-   * One of two main→renderer directions, hence one of two `ipcRenderer.on`s (the other is
-   * `onUpdateProgress` below): the backup folder is registry-wide, so a pick in any window
-   * (or from the menu, or from the first-launch prompt) has to reach all of them. `invoke`
-   * cannot express it — main is the one starting the conversation — and BroadcastChannel is
-   * renderer-only.
-   *
-   * The listener is wrapped rather than passed through: `ipcRenderer.on` hands its callback
-   * an `IpcRendererEvent` carrying `sender`, and contextIsolation exists precisely so the
-   * renderer never gets a handle on that. The payload is empty by design — a pure signal,
-   * like the broadcast messages; the renderer refetches rather than being told a value.
+   * Main → every window: the registry-wide backup folder changed. A pure signal; the renderer
+   * refetches. The listener is wrapped so the renderer never gets the `IpcRendererEvent` and its
+   * `sender`.
    */
   onBackupConfigChanged: (cb: () => void) => {
     const listener = () => cb();
@@ -59,15 +36,8 @@ contextBridge.exposeInMainWorld('auftakt', {
     return () => ipcRenderer.off('backup-config-changed', listener);
   },
   /**
-   * The download percentage of an in-flight `installUpdate()`, 0–100 (WP-60). Same wrapping
-   * rule as above — the `IpcRendererEvent` is dropped, only the number crosses — but the
-   * opposite of it in the two ways that matter: it is addressed to *this* window (main sends
-   * it to the sender of the `install-update` invoke, not to all windows) and it carries a
-   * *value*. It has to: the renderer has no way to ask electron-updater how far along a
-   * download is, so „refetch instead of being told" has nothing to refetch from.
-   *
-   * Unsubscribing matters here where it does not for the backup signal: the sole listener is
-   * a component effect in the Einstellungen card, not a document-lifetime one.
+   * Main → the window that called `installUpdate()`: download percent, 0–100 (WP-60). It carries
+   * a value because electron-updater's progress exists only in main. Wrapped like the one above.
    */
   onUpdateProgress: (cb: (percent: number) => void) => {
     const listener = (_event: unknown, percent: number) => cb(percent);
