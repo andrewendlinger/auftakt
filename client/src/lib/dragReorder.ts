@@ -6,46 +6,35 @@ import { arrayMoveTo } from './arrays';
 type Key = string | number;
 
 /**
- * Payload type for a reorder gesture. Private on purpose: `text/plain` made every drag a native
- * *text* drag, which any editable element accepts without a line of JS — releasing a row over the
- * global search field, an inline Titel/Kommentar editor or the RichTextEditor inserted the raw row
- * id („17") into it, and an inline editor that commits on blur then saved it (CCL-15).
- *
- * The payload is never read back — the hook tracks the dragged item in `dragKey` — but something
- * has to be set: Firefox refuses to start a drag with an empty dataTransfer.
+ * A private payload type: with `text/plain`, a row released over any editable element (the search
+ * field, an inline editor, the RichTextEditor) inserted its id, and blur-committing editors saved it
+ * (CCL-15). Never read back (the hook tracks `dragKey`), but Firefox refuses an empty dataTransfer.
  */
 const DRAG_MIME = 'application/x-auftakt-row';
 
 export interface DragReorderOptions<K extends Key> {
-  /**
-   * Commit a move: the item `from` was dropped onto `to`. May be async — the hook awaits it and
-   * reports a rejection, so a caller does not need its own catch arm.
-   */
+  /** Commit a move: `from` was dropped onto `to`. May be async; the hook awaits and reports it. */
   onReorder: (from: K, to: K) => void | Promise<void>;
   /**
-   * Reject a pairing before it becomes a drop target. Used by the task table, where a row may
-   * only be dropped on a sibling of equal rank. A `false` here both hides the drop highlight
-   * and drops the event on the floor.
+   * Reject a pairing before it becomes a drop target (the task table: siblings of equal rank only).
+   * `false` hides the highlight and ignores the event.
    */
   canDrop?: (from: K, to: K) => boolean;
   /** Turn dragging off wholesale (e.g. only inside SectionArranger's "anordnen" mode). */
   enabled?: boolean;
   /**
-   * `'always'` — every item is draggable while enabled. Right for cards that own their whole
-   * surface.
-   * `'armed'` — an item becomes draggable only after `handleProps` fires on its grab handle.
-   * Required wherever the item contains text or inline inputs, because a permanently
-   * `draggable` ancestor swallows text selection and click-to-edit.
+   * `'always'` — every item is draggable while enabled, for cards that own their whole surface.
+   * `'armed'` — only after `handleProps` fires on its grab handle; required wherever the item holds
+   * text or inline inputs, since a permanently `draggable` ancestor swallows text selection and
+   * click-to-edit.
    */
   mode?: 'always' | 'armed';
 }
 
 /**
- * Native HTML5 drag-to-reorder, with no dnd library. Extracted from SectionArranger so the
- * section, project-card and task-row reorderers share one implementation.
- *
- * Positional only — it reports which item was dropped on which, and the caller decides what
- * that means for its own list and how to persist it.
+ * Native HTML5 drag-to-reorder, no dnd library, shared by every reorderable surface. Positional
+ * only: it reports which item was dropped on which; the caller decides what that means and
+ * persists it.
  */
 export function useDragReorder<K extends Key>({
   onReorder,
@@ -71,15 +60,10 @@ export function useDragReorder<K extends Key>({
   };
 
   /**
-   * Disarm from the window, not from the handle. A grab released anywhere but on the ⠿ — outside
-   * the browser window, after a sub-threshold slip, a right-click, a cancelled touch — never
-   * fired the handle's own `pointerup` and never started a drag, so no `dragend` followed either:
-   * the row stayed `draggable` for good, which swallows text selection and misfires the inline
-   * click-to-edit cells until some other row happens to be armed (CCL-19).
-   *
-   * `dragging` is the exception that has to survive: Chromium fires `pointercancel` at the very
-   * moment a native drag begins, and disarming there would flip `draggable` off underneath the
-   * drag it just started. `onDragEnd` owns that path.
+   * Disarm from the window, not the handle: a grab released anywhere else (outside the window, a
+   * sub-threshold slip, a right-click, a cancelled touch) fires no handle `pointerup` and no
+   * `dragend`, which left the row `draggable` for good (CCL-19). Not while `dragging`: Chromium
+   * fires `pointercancel` as a native drag begins, and `onDragEnd` owns that path.
    */
   useEffect(() => {
     if (armedKey === null) return;
@@ -102,13 +86,8 @@ export function useDragReorder<K extends Key>({
     isDropTarget: (key: K) => overKey === key && dragKey !== null && allowed(dragKey, key),
 
     /**
-     * Spread onto the grab handle in `'armed'` mode. A primary-button pointer-down arms the item;
-     * `onDragEnd` or the window listener above disarms it again — leaving a row armed would keep
-     * it `draggable`, which swallows text selection inside it.
-     *
-     * Secondary buttons are ignored outright: a right-click on the handle used to arm the row
-     * while opening the context menu, and the release that follows is a `contextmenu`, not a
-     * gesture that could ever disarm it.
+     * Spread onto the grab handle in `'armed'` mode: a primary-button pointer-down arms the item.
+     * Secondary buttons are ignored — a right-click's release is a `contextmenu`, which never disarms.
      */
     handleProps: (key: K) =>
       mode === 'armed' && enabled
@@ -126,12 +105,9 @@ export function useDragReorder<K extends Key>({
       return {
         draggable: mode === 'always' || armedKey === key,
         onDragStart: (e: DragEvent) => {
-          // Same condition that gates `draggable` above. The row itself is not draggable until
-          // its handle arms it, but a drag started *inside* it — a text selection in a Titel or
-          // Kommentar cell, an image — is native and bubbles up to this handler anyway. Without
-          // the guard that stray gesture set `dragKey` and a release on a sibling row reordered
-          // and persisted the list: the user tried to copy a word and reshuffled the table,
-          // with no undo affordance (CCL-01).
+          // Same condition as `draggable`: a native drag started inside an unarmed row (a text
+          // selection, an image) still bubbles here, and used to reorder the list on a sibling
+          // drop, with no undo (CCL-01).
           if (mode === 'armed' && armedKey !== key) return;
           // Nested reorderers (a project card inside an arrangeable section) must not both
           // claim the same gesture.
@@ -161,11 +137,8 @@ export function useDragReorder<K extends Key>({
           if (dragKey !== null && allowed(dragKey, key)) {
             e.preventDefault();
             e.stopPropagation();
-            // Every call site is async (a reorder request plus an invalidate). Dropping the
-            // promise here turned a rejected reorder — a restarted server, a season swapped
-            // mid-drag, a row purged since the list was fetched — into an unhandled rejection:
-            // the invalidate never ran, the row snapped back on the next refetch, and nothing
-            // told the user, so a refused reorder looked exactly like a mis-drop (CCL-13).
+            // Awaited and reported: unhandled, a refused reorder (a restarted server, a swapped
+            // season, a purged row) looked exactly like a mis-drop (CCL-13).
             void Promise.resolve(onReorder(dragKey, key)).catch((err: unknown) =>
               report(err, 'Die neue Reihenfolge konnte nicht gespeichert werden.'),
             );
@@ -185,26 +158,15 @@ export function useDragReorder<K extends Key>({
 export type DragReorder<K extends string | number = number> = ReturnType<typeof useDragReorder<K>>;
 
 /**
- * The whole-list case of `useDragReorder`: every item is a sibling of every other, so a drop is
- * „lift `from` out and re-insert it where `to` sits", and the new order is persisted by sending
- * the ids in display order to a batch `reorder` endpoint.
+ * The whole-list case of `useDragReorder`: a drop lifts `from` out and re-inserts it where `to`
+ * sits, and the ids go in display order to a batch `reorder` endpoint (one copy, not two: PGS-29).
+ * `arrayMoveTo` returns the list unchanged on a `-1` index, and the identity check then skips the
+ * request. Not for the task table, which reorders within one sibling group of a tree.
  *
- * That closure sat verbatim in two places — the landing page's season cards and the artist page's
- * project cards, differing only in the array and the `api.*.reorder` call — so every change to the
- * drag semantics had to be made twice and whichever copy was missed kept the old behaviour
- * (PGS-29). The out-of-range case the finding worried about is already handled: `arrayMoveTo`
- * returns the list unchanged when a `findIndex` came back `-1`, and the identity check below then
- * skips the request.
- *
- * Not for the task table, whose rows are *not* one flat list — it reorders within one sibling
- * group of a tree and has its own `canDrop`.
- *
- * `canDrop` here is the *rendered-in-groups* case (the link list's categories), not a tree: the
- * list is still one flat `sort_order` sequence, only some pairings are refused. Passing the whole
- * list to `arrayMoveTo` — rather than just the group's rows — is what keeps the other groups
- * untouched: lifting one item out and re-inserting it elsewhere leaves every other item's
- * relative position alone, so renumbering all ids afterwards rewrites nothing but the drag.
- * Renumbering a single group on its own would restart at 0 and interleave it with the rest.
+ * `canDrop` here is the rendered-in-groups case (the link list's categories), still one flat
+ * `sort_order` sequence: moving within the whole list leaves every other item's relative position
+ * alone, so renumbering all ids rewrites only the drag. Renumbering one group alone would restart
+ * at 0 and interleave it with the rest.
  */
 export function useListReorder<T extends { id: number }>(
   items: T[],

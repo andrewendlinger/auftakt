@@ -1,23 +1,14 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 
 /**
- * An anchored popover that cannot be clipped by its surroundings.
+ * An anchored popover that cannot be clipped by its surroundings (RTE-13) — the task table's
+ * wrapper is `overflow-x-auto`, so a plain `absolute` menu is cut off at its edge. One
+ * implementation for every popover.
  *
- * Both of the app's popovers hang off a control inside the task table, whose wrapper is
- * `overflow-x-auto` — so a plain `absolute` menu is cut off by the container's edge whenever
- * the table is short, and the last row of the popover becomes unreachable. `PillSelect` solved
- * that with a portal and fixed positioning; `ColorSwatchPicker` did not, and also had no
- * Escape (RTE-13). The logic lives here so there is one implementation rather than two, the
- * second of them weaker.
- *
- * What it owns: measuring the anchor, flipping above it when there is more room there,
- * clamping horizontally to stay on screen, capping the height to the space available (the
- * menu scrolls internally), following the anchor when a layout reflow moves it, and closing
- * on Escape, page scroll or resize. What it does not own: the trigger, the backdrop and the
- * menu contents — those differ per popover.
- *
- * Rendering is two-phase by design: `pos` is seeded from the anchor rect before the portal
- * mounts, then refined once the menu is in the DOM and can be measured.
+ * Owns: measuring the anchor, flipping above when there is more room, clamping horizontally,
+ * capping the height (the menu scrolls), following the anchor through reflows, closing on Escape,
+ * page scroll or resize. Not: the trigger, the backdrop, the contents. Two-phase: `pos` is seeded
+ * from the anchor rect before the menu mounts, then refined once it can be measured.
  */
 
 export interface PopoverPos {
@@ -42,13 +33,9 @@ export interface AnchoredPopover<A extends HTMLElement, M extends HTMLElement> {
 }
 
 /**
- * The layer every popover menu renders at — its one source, so the order is decided once.
- *
- * Top → bottom of the app's overlays: the boot splash (`z-index:9999` in `index.html`), the
- * announcement overlay (`z-[60]`), **the popover menus (`z-[55]`)**, the toast stack (`z-50`),
- * the `Modal` layer (`z-40`), the menus' click-away backdrops (`z-30`, deliberately left there),
- * the sticky header (`z-20`). A menu the user is actively choosing from outranks a transient
- * toast — a notification must not steal the menu's clicks (#175). See docs/ARCHITECTURE.md.
+ * The layer every popover menu renders at — the one source. Above the toast, so a notification
+ * cannot steal a menu's clicks (#175); the whole stack is in docs/ARCHITECTURE.md „Other client
+ * conventions" and docs/DECISIONS.md „The popover layer sits above the toast, decided once".
  */
 export const POPOVER_LAYER = 'z-[55]';
 
@@ -62,9 +49,8 @@ export function useAnchoredPopover<A extends HTMLElement, M extends HTMLElement>
   const anchorRef = useRef<A>(null);
   const menuRef = useRef<M>(null);
   /**
-   * Where the anchor sat when the menu was last positioned against it — the reference `onScroll`
-   * below decides against. Kept in a ref rather than in state: nothing renders from it, and it is
-   * written from a layout effect that must not schedule a second pass.
+   * Where the anchor sat at the last positioning, which `onScroll` decides against. A ref, since
+   * nothing renders from it and a layout effect writing state would schedule a second pass.
    */
   const anchorAtRef = useRef<{ left: number; top: number } | null>(null);
   // Read from listeners registered once per open, so a changing callback never re-binds them.
@@ -92,12 +78,9 @@ export function useAnchoredPopover<A extends HTMLElement, M extends HTMLElement>
   }, []);
 
   /**
-   * Measure the anchor and place the menu against it: flip above when there is more room there,
-   * clamp horizontally to stay on screen, cap the height to the space left (the menu scrolls
-   * internally). Runs once when the menu mounts and again whenever a reflow moves the anchor (the
-   * `ResizeObserver` below). A no-op when the menu is on its way out or not yet mounted, and it
-   * returns the previous `pos` unchanged when nothing moved, so a burst of observer callbacks
-   * during a reflow does not churn renders.
+   * Place the menu against the anchor (see the header). Runs when the menu mounts and whenever a
+   * reflow moves the anchor; a no-op while the menu is not mounted, and an unchanged `pos` is kept,
+   * so a burst of observer callbacks does not churn renders.
    */
   const reposition = useCallback(() => {
     if (!openRef.current) return;
@@ -125,44 +108,25 @@ export function useAnchoredPopover<A extends HTMLElement, M extends HTMLElement>
     if (!open) return;
     reposition();
     /**
-     * A page scroll invalidates the anchor rect — but a scroll *inside* the menu is its own
-     * `overflow-y-auto` doing its job and must not close it.
-     *
-     * **And neither must a scroll nobody performed (WP-83).** The task table's wrapper is
-     * `overflow-x-auto`, and an inline editor is wider than the value it commits
-     * (`InlineInput` is `min-w-48`, the date cell `w-40`), so the moment an editor closes the
-     * table gets ~70–150 px narrower. When the wrapper is scrolled to its right-hand end — which
-     * it is whenever the user has reached one of the last columns — the browser has to pull
-     * `scrollLeft` back into range, and *that* is dispatched as a `scroll` event with no user
-     * behind it. `InlineInput` only closes once its write's blanket `invalidate()` resolves, so
-     * with several windows open that arrives seconds later, landing on whatever popover happens
-     * to be open. Measured on `#/project/2`: `editor-` at 217 ms, `scroll` (wrapper, left
-     * 269 → 200, scrollWidth 1501 → 1432) at 229 ms, the menu gone at 238 ms.
-     *
-     * The tell is that the anchor does **not** move: the table shrinks by exactly what the clamp
-     * takes back, so a pill to the right of the shrink stays where it was — measured at 0 px in
-     * both axes. So the rule is not „did something scroll" but „did the menu come loose from its
-     * anchor": re-measure, and only close when the pill has actually gone somewhere. A real page
-     * scroll still moves it, and still closes the menu.
+     * A page scroll invalidates the anchor rect; a scroll inside the menu does not. Nor does a
+     * scroll nobody performed (WP-83): when an inline editor closes, the table narrows and the
+     * browser clamps the wrapper's `scrollLeft`, dispatching a `scroll` while the anchor stays put.
+     * So close only when the anchor actually moved — docs/VERIFYING.md „Playwright traps" (WP-83).
      */
     const onScroll = (e: Event) => {
       if (menuRef.current && e.target instanceof Node && menuRef.current.contains(e.target)) return;
       const now = anchorRef.current?.getBoundingClientRect();
       const was = anchorAtRef.current;
-      // Half a pixel: below that nothing has visibly moved, and sub-pixel layout noise is not a
-      // reason to take a menu away from someone mid-choice. No anchor at all means the trigger has
-      // gone — close, the way this always did.
+      // Half a pixel, so sub-pixel layout noise cannot take a menu away mid-choice. No anchor at
+      // all means the trigger is gone: close.
       if (now && was && Math.abs(now.left - was.left) < 0.5 && Math.abs(now.top - was.top) < 0.5) return;
       closePopover();
     };
     /**
-     * Escape is caught here rather than with a React `onKeyDown` on the menu, because focus is
-     * not necessarily inside it — `ColorSwatchPicker` opens from a click and leaves focus on
-     * the trigger, so a React handler on the menu would never see the key at all.
-     *
-     * Capture phase on `window`, so it runs before `Modal`'s bubble-phase listener and can
-     * stop it: dismissing a popover inside a dialog must not dismiss the dialog. The
-     * `preventDefault` is belt-and-braces — `Modal` also checks `defaultPrevented`.
+     * Escape on `window`, not a React `onKeyDown`: focus need not be inside the menu
+     * (`ColorSwatchPicker` leaves it on the trigger). Capture phase, so it runs before `Modal`'s
+     * bubble listener and stops it — closing a popover must not close the dialog. `Modal` also
+     * checks `defaultPrevented`.
      */
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
@@ -172,15 +136,10 @@ export function useAnchoredPopover<A extends HTMLElement, M extends HTMLElement>
       anchorRef.current?.focus();
     };
     /**
-     * A layout reflow can move the anchor with no scroll behind it — a column left of it in the
-     * task table's `overflow-x-auto` wrapper narrows as an inline editor closes, and when the
-     * wrapper needs no `scrollLeft` clamp nothing is dispatched at all (#176). `onScroll` never
-     * runs, so the menu would sit frozen where it opened, now detached from its button. A
-     * `ResizeObserver` fills exactly that gap: it fires on the reflow and never on a scroll, so the
-     * menu follows the anchor here while a real scroll still closes it above. The wrapper keeps its
-     * own width when an inner column shrinks — the element that resizes is the `<table>`, which is
-     * on the anchor's ancestor path — so we watch the anchor and every ancestor up to and including
-     * its nearest scrollable one.
+     * A reflow can move the anchor with no scroll at all (#176), leaving the menu detached. A
+     * `ResizeObserver` fires on reflows and never on scrolls, so the menu follows the anchor while a
+     * real scroll still closes it. What resizes is the `<table>`, not the wrapper, so watch the
+     * anchor and every ancestor up to and including its nearest scrollable one.
      */
     const ro = new ResizeObserver(() => reposition());
     const anchorEl = anchorRef.current;

@@ -46,9 +46,8 @@ export function SectionTitle({
     <h2 className="text-sm font-semibold uppercase tracking-wide text-neutral-500">{children}</h2>
   );
   return (
-    // `flex-wrap` (WP-55): `right` can be a w-64 search box (ArchivePage), and without it a
-    // narrow window squeezes that box and wraps the heading beside it instead of putting the
-    // two on separate lines.
+    // `flex-wrap` (WP-55): a wide `right` (ArchivePage's w-64 search) goes onto its own line in
+    // a narrow window instead of squeezing the heading.
     <div className="section-title mb-3 flex flex-wrap items-center justify-between gap-3">
       {hint == null ? (
         heading
@@ -80,9 +79,8 @@ export function Btn({ variant = 'subtle', className = '', ...rest }: BtnProps) {
     danger: 'text-red-600 hover:bg-red-50',
   };
   return (
-    // `type="button"`, because the native default is `submit`. Inert while no <form> exists in
-    // the client — but the first one that appears would otherwise turn every Btn inside it into
-    // a submit button. `{...rest}` spreads after it, so a caller can still override.
+    // `type="button"`: the native default is `submit`, which every Btn inside the first <form>
+    // would otherwise become. `{...rest}` spreads after it, so a caller can override.
     <button
       type="button"
       className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium transition disabled:opacity-40 ${styles[variant]} ${className}`}
@@ -124,24 +122,15 @@ export function IconButton({
 }
 
 /**
- * Stacked ▲▼ move-up/down control shared by the column/option/sort reorder lists.
+ * Stacked ▲▼ move-up/down control for the column/option/sort reorder lists. One tab stop, not two
+ * (WP-43): the first *enabled* arrow is tabbable, and ↑/↓ move from either button.
  *
- * **One tab stop, not two** (WP-43). The pair is one control — „move this row" — and counting it
- * twice is what made a `TaskSortEditor` rule cost four presses to walk past. The first *enabled*
- * arrow is the tabbable one, so a row at either end still has exactly one, and ↑/↓ perform the
- * move from either button: focus the control, then steer.
- *
- * Steering makes the caller's focus restore load-bearing rather than a nicety, because the press
- * that lands a row at an end disables the very button it was pressed on and the browser drops
- * focus to `<body>` — one press before the destination, every time. All three lists carry it now
- * (`OptionsEditor`, `CustomColumnManager`, `TaskSortEditor`), each ending on the arrow that is
- * still enabled (RTE-14); a new list that omits it dead-ends at its own edges. Since Chromium 152
- * that drop comes a frame *after* the commit, not during it, so a restore that runs in the commit
- * finds the disabled arrow still focused and must treat that as dropped (`TaskSortEditor`).
- *
- * Auto-repeat is ignored. „Spalten verwalten"'s move is a server round trip whose result the next
- * press would race, so a held key would compute its move from a list that has already changed —
- * the TTU-24 class of defect, one level up from the ref latches.
+ * The press that lands a row at an end disables its own button and focus drops to `<body>`, so each
+ * list (`OptionsEditor`, `CustomColumnManager`, `TaskSortEditor`) restores focus onto the arrow
+ * still enabled (RTE-14) — a new list must too. Since Chromium 152 the drop comes a frame after the
+ * commit, so a restore during the commit must treat the disabled arrow as dropped
+ * (`TaskSortEditor`). Auto-repeat is ignored: a held key would race the previous move's server
+ * round trip (the TTU-24 class).
  */
 export function ReorderArrows({
   onUp,
@@ -195,20 +184,13 @@ export function ReorderArrows({
 }
 
 /**
- * The ⠿ grab handle that arms a drag. Spread `useDragReorder().handleProps(key)` onto it.
+ * The ⠿ grab handle that arms a drag; spread `useDragReorder().handleProps(key)` onto it. Faintly
+ * visible at rest and full on `group` hover, on every drag surface (WP-35, docs/DECISIONS.md „The
+ * drag handle is visible at rest, on every drag surface"). `className="opacity-100"` pins it where
+ * the surface is already a drag mode.
  *
- * **Faintly visible at rest, full on hover of the enclosing `group`.** It used to be `opacity-0`
- * until hovered, and that is what the customer reported as „kann ich nicht mehr verschieben" about
- * a link list that had been reorderable for two releases (WP-35): an affordance nobody can see is
- * an affordance nobody has. One resting state for every drag surface — a handle that is visible in
- * one list and hidden in the next teaches that some lists cannot be reordered. Pass
- * `className="opacity-100"` to pin it fully visible where the surface is already a drag mode.
- *
- * `disabled` is for a list that is temporarily not reorderable (the task table under a
- * header-click sort): the handle stays where the user expects it, dimmed and inert, so the row
- * can say *why* it won't move. Pass the reason as `title`. It stays *below* the live handle's
- * resting opacity and gains almost nothing on hover, so „inert" reads at a glance and not just
- * from the cursor.
+ * `disabled` is for a list temporarily not reorderable (the task table under a header-click sort):
+ * the handle stays, dimmed below the live one's resting opacity and inert; pass the reason as `title`.
  */
 export function DragHandle({
   className = '',
@@ -238,10 +220,7 @@ export function DragHandle({
   );
 }
 
-/**
- * One selectable row of a picker list — the „Bereich hinzufügen" modals' option buttons. Both
- * pickers had a character-identical `row`/`rowCls` helper of their own (SHL-29).
- */
+/** One selectable row of a picker list — the „Bereich hinzufügen" modals' option buttons (SHL-29). */
 export function PickerRow({
   selected = false,
   children,
@@ -261,20 +240,10 @@ export function PickerRow({
 }
 
 /**
- * One row of a document/link list: the 🔗 glyph, the label as an external-link button (or a
- * plain label saying no URL is stored), and the row's actions revealed on hover.
- *
- * Shared because `LinkList` and the landing's `DocList` rendered the same markup down to the
- * Tailwind classes and the German fallback text, differing only in the colour treatment — so
- * every change to link-row presentation had to be made twice and the two drifted (SHL-28).
- * `color` is the links half: it tints the row and paints the left border.
- *
- * `handle` and the drag styling are used by both: the landing's documents live in a JSON array
- * rather than in rows, so they have no batch `reorder` endpoint, but reordering that array is a
- * write like any other and the row cannot tell the difference (WP-50).
- *
- * `notes` is the links half — a landing document has no column to put a second line in. It is
- * omitted there and the row renders exactly as before.
+ * One row of a document/link list: the 🔗 glyph, the label as an external-link button (or a plain
+ * label saying no URL is stored), and the actions revealed on hover — one copy for `LinkList` and
+ * the landing's `DocList` (SHL-28). `color` and `notes` are the links half; `handle` serves both,
+ * since the landing's documents reorder too (WP-50).
  */
 export function DocumentRow({
   label,
@@ -320,10 +289,8 @@ export function DocumentRow({
         {url ? (
           <button
             className="text-left font-medium text-sky-700 hover:underline"
-            // Normalised on the way out, not just on the way in: the field stores what the user
-            // typed, and „drive.google.com/…" without a scheme is unparseable, so openExternal
-            // refused it and the link could never be opened (CCL-09). Rows written before the
-            // save-time normalisation — or by an importer — only have this arm.
+            // Normalised on the way out too: rows written before save-time normalisation, or by an
+            // importer, may hold a schemeless „drive.google.com/…" that openExternal refuses (CCL-09).
             onClick={() => openExternal(normalizeUrl(url))}
           >
             {label}
@@ -351,11 +318,8 @@ export const EXTERNAL_LINK_CLASS =
   'text-sky-700 underline decoration-sky-300 underline-offset-2 break-words';
 
 /**
- * An anchor that opens in the OS browser or mail client rather than inside the app window — the
- * one implementation of that, for `linkify` and Markdown's `a` alike. Both used to carry a
- * character-for-character copy of the class string and the `preventDefault → openExternal`
- * handler, with no shared component and no import between them, so a change to the link colour
- * reached one surface and not the other (CCL-27).
+ * An anchor that opens in the OS browser or mail client, never in the app window — the one
+ * implementation, for `linkify` and Markdown's `a` alike (CCL-27).
  */
 export function ExternalLink({
   href,
@@ -470,19 +434,10 @@ export function Spinner() {
 }
 
 /**
- * The other „something is happening" primitive: a bar for work whose *end* is known, where
- * `Spinner` stands for work whose end is not. It was already drawn twice inside
- * `TaskStatChips` („Fortschritt") before the update download needed a third; lifting it here
- * rather than copying it is what keeps one house bar instead of two that drift apart (WP-60).
- *
- * `pct` is 0–100 and clamped, because both callers compute it: „Fortschritt" divides by a
- * total that can be 0, and electron-updater's `percent` is a float that has been seen to
- * overshoot 100 on the last chunk. `null` is the honest third state — running, total not
- * known yet — and draws an *empty* pulsing track rather than a full one: a filled bar with no
- * number beside it reads as „fertig", which is the opposite of what it would mean.
- *
- * Inline width, not a Tailwind class: the value is continuous, so there is no finite set of
- * classes to generate (the same reason `Pill` takes its colours as a style).
+ * A bar for work whose end is known, where `Spinner` is for work whose end is not (WP-60). `pct` is
+ * clamped to 0–100, since callers compute it (a total can be 0; electron-updater has overshot 100).
+ * `null` — running, total unknown — draws an *empty* pulsing track: a full bar with no number reads
+ * as „fertig". Inline width, because the value is continuous.
  */
 export function ProgressBar({
   pct,

@@ -33,18 +33,11 @@ import { ImageIcon, IndentIcon, LinkIcon, ListIcon, OutdentIcon, QuoteIcon, Smil
 const EmojiPickerLazy = lazy(() => import('./EmojiPickerLazy'));
 
 /**
- * WYSIWYG replacement for the old `MarkdownTextarea`. Users see formatted text, never raw
- * `**syntax**`; the value in/out is still a **Markdown string** so `Markdown.tsx`, both PDF
- * routes and all stored content are untouched (WP-Q). Round-trip fidelity to that renderer is
- * pinned in `../lib/richtext.ts` and guarded by `npm run check:markdown`.
- *
- * Drop-in for the four call sites: same `value`/`onChange` (Markdown), an `onBlur` that fires
- * once when focus truly leaves (toolbar / link bar / emoji picker don't count), and an
- * `onKeyDown` that runs *before* the editor's own keymap so callers keep Esc-cancel.
- *
- * The editor owns two keys itself (WP-49): Tab/Shift-Tab indent rather than move focus, and ⌘↵
- * blurs and then calls `onSubmit` — with Tab no longer leaving the field, that is how „Speichern"
- * is reached from a notes field without the mouse.
+ * WYSIWYG editor whose value in and out is a Markdown string, so `Markdown.tsx`, the PDF routes and
+ * stored content are untouched (WP-Q); the dialect is `../lib/richtext.ts`, guarded by
+ * `npm run check:markdown`. `onBlur` fires once when focus truly leaves (toolbar, link bar and emoji
+ * picker don't count); `onKeyDown` runs before the editor's keymap so callers keep Esc-cancel. Tab
+ * indents, and ⌘↵ blurs and then calls `onSubmit` (WP-49).
  */
 const DEFAULT_CONTENT =
   'w-full min-h-20 rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-sm text-neutral-800 outline-none transition focus:border-neutral-500 focus:ring-2 focus:ring-neutral-900/5';
@@ -55,13 +48,9 @@ const linkTitleKey = new PluginKey<DecorationSet>('rteLinkTitle');
 export type CaretPoint = { x: number; y: number };
 
 /**
- * Read the click that is about to open an editor, so the caret can land where it pointed (WP-56).
- *
- * Relative to the reader's own border box rather than in viewport coordinates, because the editor
- * does not mount where the reader stood: its toolbar pushes the first line ~32 px down. Both
- * surfaces put their text at the same offset *inside* their box — that is what the matching border
- * and padding on the reading view are for — so the box corner is the one landmark they share, and
- * `RichTextEditor` translates the point back from the corner it mounts at.
+ * Read the click that is about to open an editor, so the caret lands where it pointed (WP-56).
+ * Relative to the reader's border box, not the viewport: the editor mounts lower (its toolbar), but
+ * both surfaces put their text at the same offset inside their box.
  */
 export function caretPointIn(
   el: HTMLElement | null,
@@ -73,16 +62,10 @@ export function caretPointIn(
 }
 
 /**
- * Hover a link while editing and see where it actually goes (WP-29d).
- *
- * A **decoration**, not a rendered `title=` attribute, and that distinction is the whole point:
- * the link mark has a real `title` in its schema with the default `parseHTML`, so an attribute
- * would be read back on any HTML re-parse — copy a link, paste it, and the note now stores
- * `[text](href "href")`. Decorations never enter the document and never reach the clipboard,
- * which serializes from the doc rather than from the rendered DOM.
- *
- * Lives here rather than in `lib/richtext.ts`, which is deliberately free of DOM-only
- * extensions so the headless round-trip check exercises exactly what the app serializes.
+ * Hover a link while editing to see where it goes (WP-29d). A decoration, not a rendered `title=`:
+ * the link mark's schema has a real `title`, so an attribute would be read back on paste and stored
+ * as `[text](href "href")`. Decorations never reach the document or the clipboard. Not in
+ * `lib/richtext.ts`, which holds only what the headless round-trip check serializes.
  */
 const LinkHoverTitle = Extension.create({
   name: 'rteLinkTitle',
@@ -99,8 +82,7 @@ const LinkHoverTitle = Extension.create({
     return [
       new Plugin({
         key: linkTitleKey,
-        // Rebuilt only when the document actually changed — moving the caret must not walk the
-        // whole doc on every keystroke's selection update.
+        // Rebuilt only when the document changed, not on every selection update.
         state: {
           init: (_, state) => build(state.doc),
           apply: (tr, old) => (tr.docChanged ? build(tr.doc) : old),
@@ -112,11 +94,8 @@ const LinkHoverTitle = Extension.create({
 });
 
 /**
- * Indent the text blocks the selection touches, or give one unit back.
- *
- * Blocks a container already indents are left alone: a list item nests through `sinkListItem` and
- * a table cell has its own Tab, and adding characters *inside* those would fight the container's
- * own indentation rather than add to it.
+ * Indent the text blocks the selection touches, or give one unit back. List items and table cells
+ * are skipped: their containers indent them, and characters inside would fight that.
  */
 function shiftBlocks(editor: Editor, dir: 1 | -1): boolean {
   return editor.commands.command(({ state, tr, dispatch }) => {
@@ -146,11 +125,8 @@ function shiftBlocks(editor: Editor, dir: 1 | -1): boolean {
 }
 
 /**
- * Tab: nest a list item where that applies, indent the block where it doesn't (WP-49).
- *
- * The list branch is what `ListItem`'s own keymap does at a higher priority, so the keyboard
- * never reaches this for it — the toolbar does, and „Einrücken" has to mean the same thing as the
- * key it names.
+ * Tab: nest a list item where that applies, indent the block where not (WP-49). The keyboard never
+ * reaches the list branch (`ListItem`'s keymap ranks higher); the toolbar's „Einrücken" does.
  */
 function indent(editor: Editor): boolean {
   return editor.chain().focus().sinkListItem('listItem').run() || shiftBlocks(editor, 1);
@@ -161,15 +137,9 @@ function outdent(editor: Editor): boolean {
 }
 
 /**
- * Tab indents, Shift-Tab outdents, and neither moves focus (WP-49).
- *
- * `priority: 50` — below the default — so `ListItem`'s Tab (nest the item) and `Table`'s Tab (next
- * cell) are tried first and this sees only the keys they left alone. Both handlers return `true`
- * whatever they did: the reported bug is that Tab handed itself to the browser and focus left the
- * note, so „nothing to indent here" has to consume the key too. ⌘↵ is the keyboard way out.
- *
- * Lives here rather than in `lib/richtext.ts` for the same reason `LinkHoverTitle` does: that
- * module is the Markdown dialect, and a keymap is not part of it.
+ * Tab indents, Shift-Tab outdents, and neither moves focus (WP-49). `priority: 50` lets `ListItem`'s
+ * and `Table`'s Tab go first. Both return `true` regardless: a Tab handed to the browser moves focus
+ * out of the note; ⌘↵ is the keyboard way out. A keymap is not dialect, so not in `lib/richtext.ts`.
  */
 const Indent = Extension.create({
   name: 'rteIndent',
@@ -189,14 +159,8 @@ const Indent = Extension.create({
 });
 
 /**
- * „-->" becomes „→" and „<--" becomes „←" as they are typed — the editor's half of
- * `lib/typedArrows.ts`, which holds the list and the contract both halves keep.
- *
- * Input rules fire on *typing* only, and Backspace straight after one is TipTap's own
- * `undoInputRule`, the first thing the core Backspace keymap tries.
- *
- * Here rather than in `lib/richtext.ts` for the reason `Indent` is: what typing does is not part
- * of the Markdown dialect.
+ * „-->" → „→" and „<--" → „←" while typing — the editor's half of `lib/typedArrows.ts`, which holds
+ * the list and the contract. Backspace right after is TipTap's `undoInputRule`. Not dialect either.
  */
 const Arrows = Extension.create({
   name: 'rteArrows',
@@ -215,10 +179,8 @@ const isTextColorShortcut = (e: ReactKeyboardEvent) =>
   (e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'f';
 
 /**
- * How the shortcut is spelled in the button's tooltip — the app's first user-visible key hint, and
- * the customer runs Windows as well as macOS. The bridge is the honest source in the packaged app;
- * the browser dev server has none, so the user agent stands in. (Everything else the app writes
- * with a ⌘ is a source comment.)
+ * The shortcut as the tooltip spells it, per platform: from the bridge in the packaged app, from the
+ * user agent on the browser dev server, which has no bridge.
  */
 const TEXT_COLOR_HINT =
   (window.auftakt?.platform ?? (navigator.userAgent.includes('Mac') ? 'darwin' : '')) === 'darwin'
@@ -226,19 +188,11 @@ const TEXT_COLOR_HINT =
     : 'Strg+Umschalt+F';
 
 /**
- * ⌘⇧F opens the colour picker — the keyboard route the toolbar button cannot be (WP-62).
- *
- * Every `Btn` carries `tabIndex={-1}` (WP-43), which is only defensible because each of them has
- * another way in: ⌘B/⌘I/⌘U/⌘⇧S are the editor's own, „Einrücken"/„Ausrücken" are Tab/Shift-Tab. A
- * popover has no such natural key, so it gets one here, and the picker takes focus into its grid
- * when it is opened this way — arrows to choose, Enter to apply, Escape back to the text.
- *
- * A DOM event rather than a callback, because the extension list is frozen at construction
- * (`useEditor` defaults its deps to `[]`, RTE-19) while the picker is ordinary React state one
- * component away. `view.dom` is the node both sides already hold.
- *
- * The key itself: free in TipTap (⌘⇧S is strike, ⌘⇧7/8 the lists, ⌘⇧B the quote), free in
- * Chromium, and the app defines exactly one accelerator of its own (⌘N, `electron/menu.ts`).
+ * ⌘⇧F opens the colour picker (WP-62). Every `Btn` is `tabIndex={-1}` (WP-43), defensible only
+ * because each has another way in; a popover has no natural key, so it gets this one, and the picker
+ * then takes focus into its grid. A DOM event on `view.dom` rather than a callback, because the
+ * extension list is frozen at construction (RTE-19). The chord is free in TipTap and Chromium, and
+ * the app's only accelerator is ⌘N (`electron/menu.ts`).
  */
 const TextColorShortcut = Extension.create({
   name: 'rteTextColor',
@@ -274,43 +228,27 @@ export function RichTextEditor({
   onBlur?: () => void | Promise<void>;
   onKeyDown?: (e: KeyboardEvent) => void;
   /**
-   * „Ich bin hier fertig" — ⌘/Strg+↵, after the editor has blurred (WP-49).
-   *
-   * Enter is a paragraph in here, so a form around the editor cannot save on it, and since Tab
-   * now indents instead of moving focus this is the only way to „Speichern" without the mouse.
-   * The blur happens either way, so a caller that commits on blur — `InlineNotes`, `CommentCell`
-   * — needs nothing else; only the dialogs pass this, to submit as well.
+   * ⌘/Strg+↵, after the editor has blurred (WP-49) — the only keyboard way to „Speichern", since
+   * Enter is a paragraph and Tab indents. Blur-committing callers need nothing else; only the
+   * dialogs pass this.
    */
   onSubmit?: () => void;
   placeholder?: string;
   /**
-   * Small surface — a table cell, a one-line note in a row. Trims the toolbar to what fits and
-   * keeps paragraphs at the compact spacing. Everything else is a document-sized field: full
-   * toolbar (headings, tables) and roomy paragraphs. The read-mode `Markdown` on the same
-   * surface has to be given the matching `roomy`, or the text reflows the moment it saves.
+   * Small surface (a table cell, a one-line note): trimmed toolbar, compact paragraph spacing. The
+   * read-mode `Markdown` on the same surface needs the matching `roomy`, or the text reflows on save.
    */
   compact?: boolean;
   /**
-   * Offer „Bild einfügen" (WP-37). **Off by default, and that default is load-bearing.**
-   *
-   * The bytes go into the season database, so the button only belongs on a surface whose text
-   * lives there too. `LandingCards` is the counter-example: its notes are stored in `seasons.json`,
-   * which is shared across seasons, so an image inserted there would be written to whichever
-   * season happened to be pinned and read as broken from every other one. Forgetting this flag
-   * costs a missing button — visible, harmless; defaulting it on would cost that.
-   *
-   * The *dialect* carries images everywhere regardless (`lib/richtext.ts`), so a note that already
-   * holds one still round-trips safely in an editor that offers no button.
+   * Offer „Bild einfügen" (WP-37). Off by default, deliberately: the bytes go into the season
+   * database, so the button belongs only where the text lives there too — not in `LandingCards`,
+   * whose notes are in the cross-season `seasons.json`. The dialect round-trips images regardless.
    */
   images?: boolean;
   /**
-   * Where the click that opened this editor landed, from `caretPointIn` (WP-56). Only meaningful
-   * together with `autoFocus`, and only for a caller that mounts the editor *in place of* a
-   * reading view: it is read once, at construction, because it describes that one gesture.
-   *
-   * Left out (or `null`) the editor autofocuses to the end of the text as it always did — which is
-   * right for „+ Kommentar", „bearbeiten" and every dialog field, where there was no click on the
-   * text to honour.
+   * Where the click that opened this editor landed, from `caretPointIn` (WP-56). Only with
+   * `autoFocus`, for a caller that mounts the editor in place of a reading view; read once, at
+   * construction. Without it the editor focuses the end of the text.
    */
   caretAt?: CaretPoint | null;
 }) {
@@ -329,35 +267,23 @@ export function RichTextEditor({
   onSubmitRef.current = onSubmit;
   // The last Markdown we emitted, so an echoed `value` prop doesn't reset the doc mid-typing.
   const lastEmitted = useRef(value);
-  // Suppress the blur that TipTap fires while destroying the view on unmount. A plain textarea
-  // never blurred on removal, so callers that commit on blur (InlineNotes, CommentCell) relied
-  // on that: Esc sets `editing=false` to *cancel*, and the unmount must not commit the draft.
-  // This layout-effect cleanup runs before useEditor's own (destroy) cleanup.
+  // Suppress the blur TipTap fires while destroying the view: blur-committing callers set
+  // `editing=false` on Esc to *cancel*, and the unmount must not commit the draft. This
+  // layout-effect cleanup runs before useEditor's destroy.
   const alive = useRef(true);
-  // `useEditor` defaults its deps to `[]`, so anything baked into an extension's `configure`
-  // is frozen at construction. Reading the placeholder through a ref keeps it a real prop
-  // without re-creating the editor, which a deps array would do on every className change
-  // (RTE-19). `setOptions` is no help here: it never rebuilds the extension manager.
+  // `useEditor` freezes its extensions at construction (deps default to `[]`; `setOptions` never
+  // rebuilds them), so the placeholder is read through a ref instead of re-creating the editor
+  // (RTE-19).
   const placeholderRef = useRef(placeholder);
   placeholderRef.current = placeholder;
-  // The click that opened the editor, frozen at construction like everything else `useEditor`
-  // reads: it describes this mount, and a later render must not move a caret the user has since
-  // put somewhere else.
+  // Frozen too: it describes this mount, and a later render must not move a caret the user placed.
   const openedAt = useRef(caretAt ?? null);
   // One commit per departure, whichever path notices it first (see the effect below).
   const blurFired = useRef(false);
   /**
-   * „Bild einfügen" opens a **native** file panel, and that is not a departure (WP-37).
-   *
-   * The panel takes focus away from the whole window, so ProseMirror's own `onBlur` fires with
-   * `relatedTarget: null` — nothing to test against `rootRef`, so the guard below read it as „the
-   * user clicked somewhere else", committed, and `InlineNotes` unmounted the editor while the
-   * Finder window was still open. From the user's side: the text field closes behind the dialog,
-   * and the image they then pick has nowhere to go. Mounting the `<input>` inside `rootRef`
-   * (RTE-02) only covers the DOM events; a window losing focus is not one of them.
-   *
-   * The flag is cleared by whichever of `change`, `cancel` or the window regaining focus comes
-   * first, so a panel dismissed by any route re-arms the ordinary commit-on-blur.
+   * „Bild einfügen" opens a native file panel, which is not a departure (WP-37): it takes focus from
+   * the whole window, so ProseMirror's `onBlur` fires with `relatedTarget: null`, and `InlineNotes`
+   * would unmount the editor behind the panel. Cleared by the input's `change` or `cancel`.
    */
   const pickingImage = useRef(false);
   const fireBlur = () => {
@@ -376,9 +302,8 @@ export function RichTextEditor({
 
   const editor = useEditor({
     extensions: [
-      // `resolveSrc` is display-only: it pins the window's season onto the app's own image URLs
-      // so the browser's header-less <img> request reaches the right database. The stored Markdown
-      // never sees it — the node's `parseHTML` strips it straight back off.
+      // `resolveSrc` is display-only: the season pin lets the header-less <img> request reach the
+      // right database, and the node's `parseHTML` strips it again.
       ...markdownExtensions({
         linkClass: EXTERNAL_LINK_CLASS,
         resolveSrc: (src) => withSeasonPin(src, getWindowSeason()),
@@ -391,10 +316,8 @@ export function RichTextEditor({
     ],
     content: value,
     contentType: 'markdown',
-    // „End of the text" only when nothing better is known. With a click to honour we do the
-    // focusing ourselves (see the effect below) — TipTap's own autofocus runs from a
-    // `setTimeout(0)` in `Editor.mount`, i.e. *after* every effect, and would drag the caret
-    // back to the end of the note a tick after it landed where the user clicked (WP-56).
+    // End of the text only when there is no click to honour: TipTap's autofocus runs from a
+    // `setTimeout(0)` after every effect and would drag the caret back to the end (WP-56).
     autofocus: autoFocus && !openedAt.current ? 'end' : false,
     editorProps: {
       attributes: { class: `prose-md ${compact ? '' : 'prose-md--roomy '}rte-content ${className}` },
@@ -403,9 +326,8 @@ export function RichTextEditor({
       handleKeyDown: (view, event) => {
         onKeyDownRef.current?.(event);
         if (event.defaultPrevented) return true;
-        // ⌘↵ leaves the field: blur first, so a caller that commits on blur has already stored
-        // the draft by the time `onSubmit` closes the dialog around it. While an input method is
-        // composing, Enter confirms the candidate and means nothing to the form (`onEnterKey`).
+        // ⌘↵: blur first, so a blur-committing caller has stored the draft before `onSubmit`
+        // closes the dialog. Not while an input method is composing (`onEnterKey`).
         if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.isComposing) {
           event.preventDefault();
           view.dom.blur();
@@ -430,25 +352,14 @@ export function RichTextEditor({
   });
 
   /**
-   * Put the caret where the user clicked (WP-56).
-   *
-   * There was no click-to-position mapping at all: every in-place editor autofocused to the end of
-   * the text, so clicking into the second paragraph of a note opened it with the caret in the last
-   * line. `posAtCoords` is the mapping, and it works in viewport coordinates — which is why the
-   * *geometry* has to be aligned first and the point arrives box-relative (see `caretPointIn`).
-   * Same border, same padding, same width on both surfaces means the text wraps identically, so
-   * one translation from the reader's corner to the editor's is the whole correction.
-   *
-   * A layout effect, so the caret is right in the first painted frame; `TextSelection.near`
-   * because a click can resolve to a position between blocks (under a table, beside an image),
-   * and a null hit — a click below the last line — falls back to the end, i.e. to the behaviour
-   * every editor had before.
+   * Put the caret where the user clicked (WP-56). The point arrives box-relative (`caretPointIn`)
+   * and both surfaces share border, padding and width, so the text wraps identically and one
+   * translation suffices. A layout effect, so the first painted frame is right; `TextSelection.near`
+   * because a click can land between blocks; no hit (below the last line) falls back to the end.
    */
   useLayoutEffect(() => {
     const at = openedAt.current;
-    // `caretAt` is only meaningful together with `autoFocus` (see the prop's doc): without the
-    // guard, a future caller passing a click point alone would get an editor that steals focus
-    // on mount — the opposite of what omitting `autoFocus` asks for.
+    // Without `autoFocus`, a click point alone must not steal focus on mount.
     if (!editor || !at || !autoFocus) return;
     const { view } = editor;
     const box = view.dom.getBoundingClientRect();
@@ -460,17 +371,11 @@ export function RichTextEditor({
   }, [editor]);
 
   /**
-   * Commit-on-blur fallback for the case ProseMirror cannot see.
-   *
-   * The editor's own `onBlur` only fires on the view, and focus moving into the link bar or
-   * the emoji picker is deliberately skipped (both live inside `rootRef`). Once focus sat on
-   * the link field or the picker's autofocused search input, clicking anywhere else moved
-   * focus off *that* element, not off the view — so `onBlur` never fired again, the caller's
-   * save was silently dropped and the typed note died with the next navigation (RTE-02).
-   *
-   * `focusin` catches focus landing outside us; the capture-phase `pointerdown` catches a
-   * click on something unfocusable, which moves no focus at all. `blurFired` keeps the two of
-   * them and ProseMirror's own blur to a single commit, and re-arms when focus comes back.
+   * Commit-on-blur fallback for what ProseMirror cannot see (RTE-02): from the link field or the
+   * emoji search (inside `rootRef`, so skipped), leaving moves focus off *that* element, not the
+   * view, and the save was silently dropped. `focusin` catches focus landing outside; capture-phase
+   * `pointerdown` a click on something unfocusable. `blurFired` makes the three paths one commit,
+   * and re-arms when focus comes back.
    */
   useEffect(() => {
     const outside = (target: EventTarget | null) =>
@@ -492,12 +397,8 @@ export function RichTextEditor({
   }, []);
 
   /**
-   * Re-arm commit-on-blur when the file panel is dismissed without a file.
-   *
-   * `change` covers the pick, this covers the cancel — and it is a native listener rather than a
-   * React prop because `cancel` on `<input type="file">` is not in React's synthetic event set.
-   * Without it the flag above would stay raised for the rest of the editor's life and the note
-   * would stop saving on blur, which is a far worse bug than the one it guards.
+   * Re-arm commit-on-blur when the file panel is cancelled — otherwise the note would stop saving on
+   * blur. Native, because `cancel` on `<input type="file">` is not a React event.
    */
   useEffect(() => {
     const input = fileRef.current;
@@ -527,15 +428,9 @@ export function RichTextEditor({
   }, [value, editor]);
 
   /**
-   * Resize, store, insert (WP-37).
-   *
-   * The upload resolves a tick after the click, and the caller commits on blur — so if focus
-   * leaves in between, the note is stored without the image while its row exists: a harmless
-   * orphan, but a lost picture. The button disables itself while `uploading` so the ordinary path
-   * cannot race, the way `ImageField` does for the avatar.
-   *
-   * `image/*` matches plenty the browser cannot decode — the iPhone `.heic` of CCL-14 — so both
-   * the decode and the upload report through the error toast rather than failing silently.
+   * Resize, store, insert (WP-37). The button disables itself while `uploading`, as `ImageField`
+   * does, so the ordinary path cannot race a blur-commit. `image/*` admits formats the browser cannot
+   * decode (the iPhone `.heic`, CCL-14), so decode and upload both report through the error toast.
    */
   const insertImageFile = async (file: File) => {
     setUploading(true);
@@ -547,20 +442,16 @@ export function RichTextEditor({
         width: resized.width,
         height: resized.height,
       });
-      // Focus may have left while the upload ran, and `InlineNotes` unmounts the editor on blur —
-      // the optional chain does not catch that, because `editor` is then a live reference to a
-      // torn-down instance and dispatching into it throws. The catch below would report „konnte
-      // nicht gespeichert werden" for bytes the server did store (IMG-03); the row stays as the
-      // harmless orphan the comment above describes, and the picture is simply not inserted,
-      // which is what the user's own blur asked for.
+      // `InlineNotes` may have unmounted the editor on a blur during the upload; dispatching into
+      // the destroyed instance would throw, and the catch would report bytes the server did store
+      // (IMG-03). The row stays a harmless orphan; not inserting is what the blur asked for.
       if (!editor || editor.isDestroyed) return;
       editor
         .chain()
         .focus()
-        // The server's URL, stored verbatim: season-free, so it survives a season copy. A fresh
-        // insert starts at „Mittel" — a 1200px plan at full column width shoves everything under
-        // it out of view — unless the image is naturally smaller: a width attribute *upscales*,
-        // so a 200px logo keeps its own size (null = natural, the „Original" preset).
+        // The server's URL verbatim — season-free, so it survives a season copy. Starts at
+        // „Mittel" unless naturally smaller: a width attribute upscales, so a small logo stays
+        // natural (null, the „Original" preset).
         .insertContent({
           type: 'image',
           attrs: {
@@ -642,9 +533,8 @@ function Toolbar({
   onImage?: () => void;
   imageBusy?: boolean;
 }) {
-  // `origin` is the text the bar opened with, so `insertLink` can tell "only the address
-  // changed" from "the label changed". Note `setLink` here is this state setter, *not* TipTap's
-  // command of the same name — the editor commands are reached through `chain()`.
+  // `origin` is the text the bar opened with, so `insertLink` can tell an address change from a
+  // label change. `setLink` is this state setter, not TipTap's command of that name.
   const [link, setLink] = useState<{
     text: string;
     url: string;
@@ -676,13 +566,8 @@ function Toolbar({
   const chain = () => editor.chain().focus();
 
   /**
-   * Open the bar on the link the caret is already in, not next to it.
-   *
-   * It used to seed `url: ''` unconditionally and never read the existing `href`, so clicking
-   * the button inside a link offered an empty field and „Einfügen" appended a *second* link
-   * beside the first — existing links were effectively uneditable (WP-29c). Extending the
-   * selection over the whole mark first is what makes editing and inserting the same path:
-   * both then act on a selection that is exactly the link.
+   * Open the bar on the link the caret is in (WP-29c). The selection is first extended over the
+   * whole mark, so editing and inserting both act on exactly the link rather than adding a second.
    */
   const openLink = () => {
     setEmoji(false);
@@ -695,19 +580,15 @@ function Toolbar({
   };
   const insertLink = () => {
     if (!link) return;
-    // Stored verbatim, a schemeless `www.beispiel.de` survives the markdown sanitizer, renders
-    // as a normal link, and then alerts „nicht unterstütztes Format" on every click because
-    // `new URL()` cannot parse it. Normalise before it is written, not on read (RTE-09).
+    // A schemeless `www.beispiel.de` would render as a link and fail `new URL()` on every click:
+    // normalise on write (RTE-09).
     if (!isParsableUrl(link.url)) return;
     const url = normalizeUrl(link.url);
     const text = link.text.trim() || url;
     if (text !== '' && text === link.origin) {
-      // Label untouched — re-mark the range instead of replacing it, so anything *inside* the
-      // link survives a change of address. `insertContent` writes one flat text node, which
-      // silently drops the bold in `[**fett**](…)` (and did the same to a bold word you
-      // selected before pressing the link button). `title: null` because `setMark` merges over
-      // the existing attributes, and a stored `[t](u "Titel")` would otherwise keep a title
-      // that no longer belongs to the new address.
+      // Label untouched: re-mark the range rather than replace it (one flat text node), so the
+      // bold in `[**fett**](…)` survives. `title: null` because `setMark` merges, and an old
+      // title must not stick to a new address.
       chain().setMark('link', { href: url, title: null }).run();
     } else {
       chain()
@@ -727,11 +608,8 @@ function Toolbar({
     setEmoji(false);
   };
   /**
-   * Dismiss an overlay and put the caret back — `chain()` focuses before it runs.
-   *
-   * `insertLink`/`insertEmoji` always did this; the *cancel* paths did not, so closing the
-   * link bar or toggling the picker shut left focus on `document.body` and the editor unable
-   * to re-arm its blur-commit until the user clicked back into the text (RTE-02).
+   * Dismiss an overlay and put the caret back (`chain()` focuses); left on `document.body`, the
+   * editor could not re-arm its blur-commit (RTE-02).
    */
   const closeEmoji = () => {
     setEmoji(false);
@@ -848,17 +726,14 @@ function Toolbar({
         <div className="relative">
           <div
             className={`absolute left-0 ${POPOVER_LAYER} mt-1`}
-            // Keeps the caret in the editor while the user clicks around the picker — except
-            // on its search field, which cannot be focused at all if the default is cancelled
-            // anywhere along the dispatch (RTE-15). Scoped to `input` on purpose: letting the
-            // emoji buttons take focus would open a blur-commit path that does not exist today.
+            // Keeps the caret in the editor — except on the search field, which cannot take focus
+            // at all if the default is cancelled (RTE-15). Only `input`: focusable emoji buttons
+            // would open a new blur-commit path.
             onMouseDown={(e) => {
               if (!(e.target as HTMLElement).closest('input')) e.preventDefault();
             }}
-            // The same guard LinkBar has. emoji-picker-react autofocuses its own search input,
-            // so the key never reaches the editor's `handleKeyDown` (and therefore never
-            // reaches a caller `onKeyDown`); it bubbled straight to Modal's window listener,
-            // which closed the whole „Neuer Termin" dialog and discarded every field (RTE-05).
+            // LinkBar's guard: the picker autofocuses its own search, so Escape skips the editor's
+            // `handleKeyDown` and would reach Modal's window listener, closing the dialog (RTE-05).
             onKeyDown={(e) => {
               if (e.key !== 'Escape') return;
               e.preventDefault();
@@ -877,36 +752,16 @@ function Toolbar({
 }
 
 /**
- * „Schriftfarbe" — a closed palette, applied as a mark (WP-62).
+ * „Schriftfarbe" — a closed palette, applied as a mark (WP-62). `ColorSwatchPicker`'s mechanism
+ * (anchored popover, roving grid, tab stop on the current value) with `lib/textColor.ts`'s colours.
+ * Each swatch is a chip painted `bg-current` under the very class it writes, so no hex leaves
+ * `index.css` — a fill, not an „A": a glyph inks ~6 % of its cell, too little to tell the eight
+ * apart (WP-74). No „eigene Farbe": a free colour could only be a `style`, which the dialect refuses.
  *
- * The mechanism is `ColorSwatchPicker`'s (an anchored popover, a roving grid, the current value
- * holding the tab stop); the colours are not — see `lib/textColor.ts` for why those sixteen dots
- * are unreadable as text. Each swatch is a filled chip painted `background: currentColor` under the
- * very class it is about to write, so no hex is repeated outside `index.css`. There is no „eigene
- * Farbe": a free colour could only be spelled as a `style` attribute, which is exactly what the
- * dialect refuses to store — which also means there is no draft to hold back here (RTE-08 is about
- * the native colour wheel firing per frame; nothing in this menu fires more than once).
- *
- * **A chip and not a letter, since WP-74.** WP-62 drew each swatch as an „A" in its own colour,
- * which is what the module note and the stylesheet's comment have both described as a fill ever
- * since — the markup was the half that drifted. A 13 px semibold „A" inks **6.3 %** of its 28 px
- * cell, so all eight cells are ~94 % white and every one of the 28 pairs sits under ΔE00 4 when
- * measured as the colour the eye integrates at that size: at a glance the palette is eight
- * near-white squares, and a customer reading it as „six colours" is reading it correctly (the
- * neighbours merge — rot/pink, grün/türkis, orange/bernstein, blau/violett). A 20 px fill takes
- * the same cell to 51 % by geometry (55.6 % rastered, ring and rounded corners included) and
- * pulls every pair apart. Nothing about the geometry moved: same button, same grid, same
- * 102 px menu.
- *
- * **Positioned `fixed`, but *not* portalled**, unlike every other popover in the app. The editor
- * treats focus or a click landing outside `rootRef` as „the user left" and commits the note
- * (RTE-02), so a menu under `document.body` would save and unmount the editor the moment it took
- * focus — the reason the link bar and the emoji picker are inside the root too. Fixed positioning
- * is what keeps the clipping fix (RTE-13): no ancestor here establishes a containing block, so the
- * menu is measured against the viewport and a dialog's scrolling body cannot cut it off.
- *
- * There is no backdrop either, and that is deliberate: the click that dismisses the menu should
- * also do what it was aimed at — put the caret somewhere, or leave the field and save the note.
+ * Positioned `fixed` but *not* portalled, unlike every other popover: focus under `document.body`
+ * would leave `rootRef` and commit the note (RTE-02). `fixed` still escapes a dialog's scrolling body
+ * (RTE-13), as no ancestor here establishes a containing block. No backdrop, so the dismissing click
+ * also does what it was aimed at.
  */
 function TextColorPicker({ editor, color }: { editor: Editor; color: string | null }) {
   const { open, pos, anchorRef, menuRef, openPopover, closePopover, toggle } = useAnchoredPopover<
@@ -925,15 +780,10 @@ function TextColorPicker({ editor, color }: { editor: Editor; color: string | nu
   }, [closePopover, editor]);
 
   /**
-   * The shortcut **toggles**, from either side of the focus boundary.
-   *
-   * Two listeners, because the key arrives in two different places. While the caret is in the text
-   * it reaches TipTap's keymap, which fires `TEXT_COLOR_EVENT` here. Once the menu owns focus the
-   * keymap never sees it at all — and then nothing marked the key handled, so `GlobalSearch`'s
-   * window listener took it: the search field stole focus from outside `rootRef`, which commits the
-   * note and unmounts the editor, picker and all. That is the exact failure the shortcut exists to
-   * avoid, reached by pressing it twice. The menu therefore answers for itself and stops the key
-   * dead (`stopPropagation`, plus `preventDefault` for the `defaultPrevented` check one layer up).
+   * The shortcut toggles, from either side of the focus boundary. In the text it reaches TipTap's
+   * keymap, which fires `TEXT_COLOR_EVENT` here. Once the menu owns focus the keymap never sees it,
+   * so the menu's `onKeyDown` answers and stops the key — otherwise `GlobalSearch`'s window listener
+   * takes it, focus leaves `rootRef`, and the note commits and unmounts.
    */
   useEffect(() => {
     const dom = editor.view.dom;
@@ -949,8 +799,7 @@ function TextColorPicker({ editor, color }: { editor: Editor; color: string | nu
     return () => dom.removeEventListener(TEXT_COLOR_EVENT, onShortcut);
   }, [editor, open, openPopover, dismiss]);
 
-  // Click-away. Capture phase so it runs before whatever the click lands on, and it does not
-  // preventDefault — see the note on the missing backdrop above.
+  // Click-away, capture phase, without preventDefault — see the missing backdrop above.
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (e: Event) => {
@@ -963,13 +812,9 @@ function TextColorPicker({ editor, color }: { editor: Editor; color: string | nu
   }, [open, closePopover, menuRef, anchorRef]);
 
   /**
-   * Focus in on the keyboard path, and back out again — the mouse path never moves it at all
-   * (`Btn` cancels `mousedown`, so the caret stays put and the selection with it).
-   *
-   * The way back matters: `useAnchoredPopover`'s Escape puts focus on the trigger, which is
-   * `tabIndex={-1}` toolbar chrome, so from there the next keystroke would go nowhere. Focus the
-   * user has since moved somewhere real is never stolen — the rule `ColorSwatchPicker` and
-   * `Modal` both follow.
+   * Focus in on the keyboard path, and back out (the mouse path never moves it: `Btn` cancels
+   * `mousedown`). Out to the text, because `useAnchoredPopover`'s Escape lands on the `tabIndex={-1}`
+   * trigger; focus the user moved somewhere real is never stolen, as in `ColorSwatchPicker`/`Modal`.
    */
   useLayoutEffect(() => {
     if (!holdsFocus.current) return;
@@ -1021,8 +866,8 @@ function TextColorPicker({ editor, color }: { editor: Editor; color: string | nu
           ref={menuRef}
           role="dialog"
           aria-label="Schriftfarbe"
-          // The other half of the toggle — see the effect above. React listens at the root, i.e.
-          // below `window`, so stopping it here is what keeps it away from the global ⌘F.
+          // The other half of the toggle. React listens below `window`, so stopping it here keeps
+          // it from the global ⌘F.
           onKeyDown={(e) => {
             if (!isTextColorShortcut(e)) return;
             e.preventDefault();
@@ -1071,12 +916,9 @@ function TextColorPicker({ editor, color }: { editor: Editor; color: string | nu
 }
 
 /**
- * Row and column controls, visible only while the caret sits in a table.
- *
- * Its own `useEditorState` rather than a `table:` entry in the main toolbar's selector, so
- * entering a table re-renders this strip and not the whole button row. The buttons are `Btn`s
- * for one load-bearing reason: `Btn` cancels `mousedown`, and without that a click here blurs
- * the view and fires the caller's commit-on-blur mid-edit (RTE-02).
+ * Row and column controls, visible only while the caret sits in a table. Its own `useEditorState`,
+ * so entering a table re-renders only this strip. `Btn`s because they cancel `mousedown`: a plain
+ * button would blur the view and commit mid-edit (RTE-02).
  */
 function TableBar({ editor }: { editor: Editor }) {
   const inTable = useEditorState({ editor, selector: ({ editor }) => editor.isActive('table') });
@@ -1107,20 +949,15 @@ function TableBar({ editor }: { editor: Editor }) {
 }
 
 /**
- * The three widths the size buttons write, in CSS px — stored as `?w=` (lib/imageRef.ts).
- *
- * A doubling scale against the 1200px capture cap (lib/image.ts): „Mittel" is the insert default —
- * about a third of a header note's column, ~10cm on the print sheet, and with >3× the master's
- * pixels in reserve, so „Groß" and „Original" stay sharp on a 2× display. „Original" is the
- * absence of a width: natural size, still bounded by the column and 60vh (`.prose-md img`).
+ * The widths the size buttons write, in CSS px, stored as `?w=` (lib/imageRef.ts). A doubling scale
+ * under the 1200 px capture cap (lib/image.ts), so „Groß" stays sharp on a 2× display. „Original"
+ * is no width: natural size, bounded by the column and 60vh (`.prose-md img`).
  */
 const IMAGE_WIDTHS = { klein: 192, mittel: 384, gross: 768 } as const;
 
 /**
- * Size controls, visible only while an image node is selected — `TableBar`'s pattern exactly,
- * `Btn` included (it cancels `mousedown`; a plain button here would blur the view and fire the
- * caller's commit-on-blur mid-edit, RTE-02). `updateAttributes` is one transaction, so one ⌘Z
- * undoes a re-size, and the width lands in the stored text as `?w=` on serialization.
+ * Size controls while an image node is selected — `TableBar`'s pattern, `Btn` included.
+ * `updateAttributes` is one transaction, so one ⌘Z undoes a re-size.
  */
 function ImageBar({ editor }: { editor: Editor }) {
   // `null` = no image selected (hide the bar); inside, `width`/`align` null = the default state.
@@ -1135,9 +972,8 @@ function ImageBar({ editor }: { editor: Editor }) {
         : null,
   });
   if (!img) return null;
-  // Re-select the node in the same chain: `updateAttributes` replaces it and the NodeSelection
-  // does not survive, so without this the bar vanishes on the first click and comparing two
-  // sizes means re-selecting the image between every try. Attrs-only, so the position is stable.
+  // Re-select in the same chain: `updateAttributes` replaces the node and the NodeSelection would
+  // not survive, hiding the bar after one click. Attrs-only, so the position is stable.
   const set = (attrs: { width?: number | null; align?: ImageAlign | null }) => {
     const pos = editor.state.selection.from;
     editor.chain().focus().updateAttributes('image', attrs).setNodeSelection(pos).run();
@@ -1207,12 +1043,8 @@ function Btn({
       title={title}
       aria-label={title}
       aria-pressed={on}
-      // Out of the tab order: Tab through „Neuer Termin" used to stop at every one of these
-      // (B, I, U, list, link, headings, table, emoji — a dozen in the roomy toolbar) between the
-      // Typ field and the Notizen text itself, so reaching the field you were tabbing towards
-      // meant pressing Tab a dozen more times. The buttons stay clickable, and the formatting
-      // that has a keyboard route keeps it — ⌘B/⌘I/⌘U/⌘⇧S are the editor's own shortcuts, handled
-      // inside the text where the caret already is.
+      // Out of the tab order: a dozen stops between a dialog's fields and the text itself (WP-43).
+      // Formatting keeps its keyboard route through the editor's own ⌘B/⌘I/⌘U/⌘⇧S.
       tabIndex={-1}
       // Keep focus in the editor so an onBlur-to-save never fires on a toolbar click.
       onMouseDown={(e) => e.preventDefault()}
@@ -1230,9 +1062,8 @@ function Btn({
 }
 
 /**
- * The "insert link" fields — an inline row rather than a floating popover, for the same
- * reasons as the old editor: a popover would be clipped by the edit dialog's scrolling body
- * and would float over an editor that saves on blur.
+ * The "insert link" fields — an inline row, not a popover, which the dialog's scrolling body would
+ * clip and which would float over an editor that saves on blur.
  */
 function LinkBar({
   text,
@@ -1254,8 +1085,7 @@ function LinkBar({
 }) {
   const field =
     'min-w-0 flex-1 rounded-md border border-neutral-300 bg-white px-2 py-1 text-xs text-neutral-800 outline-none transition focus:border-neutral-500';
-  // Immediate feedback beats a bad save the user only discovers days later, on a link that
-  // looked fine when they created it.
+  // Immediate feedback beats a broken link discovered days later.
   const usable = isParsableUrl(url);
   const badUrl = url.trim() !== '' && !usable;
   // Swapped, not appended: two `border-*` utilities are resolved by stylesheet order.

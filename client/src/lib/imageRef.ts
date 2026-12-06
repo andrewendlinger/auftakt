@@ -1,39 +1,17 @@
 /**
- * How an image in the flowing text is spelled, on both sides of the round-trip (WP-37).
+ * How an image in the flowing text is spelled, on both sides of the round-trip (WP-37). Stored
+ * root-relative and season-free — `![Saalplan](/api/images/9f2a41c7b8e05d3a6c1f4b90e7d28a35)` — so
+ * the default sanitizer already accepts it (no colon before the first `/`; `img` is a GitHub default
+ * tag) and a season copy rewrites nothing (`copySeasonData`, `server/src/db.ts`).
  *
- * The stored form is a **root-relative, season-free** URL:
+ * The season pin is added when the `<img>` is drawn and stripped when one is read back, never
+ * stored: an `<img src>` request carries no `X-Auftakt-Season` header. Presentation travels the other
+ * way — stored as `?w=384`, `?a=right` or `?w=384&a=right` (that order), lifted into attributes
+ * before drawing (`splitImageSrc`), written back on save (`composeImageSrc`). A stored reference
+ * carries only `w`/`a`, a rendered `src` only `season`, so `canonicalImageSrc` can cut at the first `?`.
  *
- *     ![Saalplan](/api/images/9f2a41c7b8e05d3a6c1f4b90e7d28a35)
- *
- * Two properties hang off that shape, and neither is an accident:
- *
- * - **The sanitizer already accepts it.** `hast-util-sanitize`'s `safeProtocol` returns true when
- *   the value has no colon before the first `/`, `?` or `#`, and `img` is in the GitHub default
- *   `tagNames`. So `markdownPipeline.ts` needs no widening at all — `protocols.src` stays
- *   `http`/`https` and the `rehypeRaw → rehypeSanitize` order stays exactly as WP-49 left it. A
- *   `data:` URL would have needed the opposite.
- * - **It survives a season copy.** The path carries no season id and the token is content-derived,
- *   so nothing in any text column is ever rewritten. See `server/src/db.ts` (`copySeasonData`).
- *
- * The season pin is added when the `<img>` is *drawn* and stripped when one is *read back*, never
- * stored. That asymmetry is the whole point of this module: a browser fetching an `<img src>` sends
- * no headers, so `X-Auftakt-Season` cannot reach the server and the request would resolve the
- * registry default — another season's picture, silently. `server/src/index.ts` already documents
- * the `?season=` leg for „plain `<a href>` downloads, which cannot carry headers"; an image load is
- * the same class of request.
- *
- * Display presentation rides on the same URL in the *other* direction: stored as `?w=384`,
- * `?a=right` or `?w=384&a=right` (canonical order, `w` first), split off into `width`/`align`
- * attributes before anything is drawn (`splitImageSrc`), and written back on serialization
- * (`composeImageSrc`). The two query legs never meet — **a stored reference carries only `w` and
- * `a`, a rendered `src` carries only `season`** — which is what lets `canonicalImageSrc` keep
- * truncating at the first `?` unchanged: by the time a URL reaches it, a recognized query has
- * already been lifted off, and whatever is left is render-only or noise.
- *
- * Pure on purpose — no DOM, no `sessionStorage`, no imports. `richtext.ts` is loaded by the
- * headless round-trip gate, which has neither a window nor a season, and `check:unit` reaches this
- * module only because it stays a plain function of its arguments (the callers pass
- * `getWindowSeason()` in).
+ * Pure — no DOM, no `sessionStorage`, no imports — so the headless gate can load `richtext.ts` and
+ * `check:unit` reaches it; callers pass `getWindowSeason()` in.
  */
 
 /** The one path images are served from. Anything else is somebody else's URL — leave it alone. */
@@ -60,12 +38,9 @@ export function imageRefToken(src: string): string | null {
 }
 
 /**
- * Add the window's season to an image URL, for display only.
- *
- * Left untouched: external `http(s)` images (an old note may hold one), `data:` URLs, and anything
- * that is not ours. `null` — an unpinned window, which is every window before its first response
- * echoes a season — also passes through unchanged: the server then resolves the registry default,
- * which is the same season that window's other requests are resolving anyway.
+ * Add the window's season to an image URL, for display only. A URL not ours (`http(s)`, `data:`)
+ * passes through, and so does `null`: an unpinned window's other requests resolve the registry
+ * default too.
  */
 export function withSeasonPin(src: string, seasonId: number | null): string {
   if (seasonId === null || !isImageRef(src)) return src;
@@ -73,14 +48,9 @@ export function withSeasonPin(src: string, seasonId: number | null): string {
 }
 
 /**
- * Strip a season pin back off — the inverse of `withSeasonPin`, and the reason it is safe to add
- * one at all.
- *
- * The editor renders its own `<img>` from the same attribute it will serialize, and ProseMirror
- * reads a pasted `<img>` back through `parseHTML`. Without this, copying a paragraph inside the
- * editor would write `?season=3` into the stored Markdown, and that string would then be wrong in
- * every other season — the `LinkHoverTitle` lesson (a rendered attribute read back into the
- * document) applied to a URL that outlives the window.
+ * Strip a season pin — the inverse of `withSeasonPin`, and what makes adding one safe: ProseMirror
+ * reads a pasted `<img>` back through `parseHTML`, and a stored `?season=3` would be wrong in every
+ * other season.
  */
 export function canonicalImageSrc(src: string): string {
   if (!isImageRef(src)) return src;
@@ -94,10 +64,8 @@ export function isImageWidth(width: unknown): width is number {
 }
 
 /**
- * An alignment the `?a=` spelling accepts. `left`/`right` mean what the legacy `align` attribute
- * has always meant on an `<img>` — a float the text wraps around, the shape Notion-imported notes
- * already carry — and `center` is a block centered in the column (a float-center does not exist).
- * The CSS half lives in index.css under `.prose-md img[align=…]`.
+ * An alignment the `?a=` spelling accepts: `left`/`right` float as the legacy `align` attribute
+ * always did (imported notes carry it), `center` is a centred block. CSS: `.prose-md img[align=…]`.
  */
 export type ImageAlign = 'left' | 'right' | 'center';
 
@@ -106,20 +74,11 @@ export function isImageAlign(align: unknown): align is ImageAlign {
 }
 
 /**
- * Lift stored display presentation off a reference:
- * `…?w=384&a=right` → `{ src: '…', width: 384, align: 'right' }`.
- *
- * The split is deliberately all-or-nothing — our own path, and a query that is *exactly* one of
- * `w=<int>`, `a=<left|right|center>` or `w=<int>&a=<…>` in that order. Anything else (a foreign
- * URL whose `?w=` belongs to somebody else's server, a hand-typed `?w=abc` or `?a=middle`, the
- * parameters in the wrong order) passes through verbatim, because both parsers must give back
- * what they were given: a string this function does not recognize round-trips byte-identically,
- * and the round-trip gate's render-equality and idempotence hold by construction instead of by
- * case analysis.
- *
- * `composeImageSrc` is the exact inverse on everything this recognizes — that pair is what keeps
- * the editor (`MdImage` in richtext.ts) and the reader (`rehypeImgQuery` in markdownPipeline.ts)
- * spelling the query identically, the same way `withSeasonPin`/`canonicalImageSrc` hold the pin.
+ * Lift stored presentation off a reference: `…?w=384&a=right` → `{ src: '…', width: 384,
+ * align: 'right' }`. All-or-nothing: only our path with a query that is exactly `w=<int>`,
+ * `a=<left|right|center>` or `w=…&a=…` in that order. Anything else passes through verbatim, so the
+ * gate's render-equality and idempotence hold by construction. `composeImageSrc` is the exact
+ * inverse, keeping `MdImage` (richtext.ts) and `rehypeImgQuery` (markdownPipeline.ts) in step.
  */
 export function splitImageSrc(src: string): {
   src: string;
@@ -145,13 +104,10 @@ export function splitImageSrc(src: string): {
 }
 
 /**
- * Write display presentation back onto a reference — the serializer half of `splitImageSrc`.
- *
- * Appends only where the split would lift it back off: our own path, values the spelling accepts,
- * canonical order, and no query already present. A reference that kept an unrecognized query
- * (`?w=abc` and friends ride along verbatim in the node's `src`) is returned unchanged rather
- * than double-queried — a width or alignment set on such a node is dropped on save instead of
- * corrupting the URL.
+ * Write presentation back onto a reference — `splitImageSrc`'s inverse. Appends only what the split
+ * would lift back off: our path, accepted values, canonical order, no query present. A reference
+ * that kept an unrecognized query is returned unchanged; a width set on it is dropped on save rather
+ * than corrupting the URL.
  */
 export function composeImageSrc(
   src: string,
@@ -165,23 +121,11 @@ export function composeImageSrc(
 }
 
 /**
- * Escape the alt text so `![…]` closes where the author meant it to.
- *
- * Brackets only — **the backslash is deliberately left alone**, and that asymmetry is forced by
- * the two parsers disagreeing about it. The reader (micromark) unescapes `\\` to `\`; marked, which
- * is what reads the text back into the editor, does not touch it inside an alt. Writing `\\` for
- * every backslash therefore grew one on each save — `a\b` → `a\\b` → `a\\\\b`, forever — while the
- * reader kept drawing the original: a stored string that changes every time the note is opened
- * (IMG-06). Leaving it bare is a fixed point on both sides, because a backslash before a
- * non-punctuation character means nothing to either.
- *
- * The escape mechanism still survives a backslash that precedes a bracket: `a\[b` is written
- * `a\\[b`, which the reader reads as (escaped backslash)(literal bracket) and marked as (literal
- * backslash)(escaped bracket) — two different parses of the same string, both yielding `a\[b`. The
- * one input where they part is a *doubled* backslash, which no file name the picker produces has.
- *
- * A file name is the alt fallback and file names really do carry brackets („Saalplan
- * [Entwurf].jpg"), which is what this exists for.
+ * Escape the alt text so `![…]` closes where the author meant — file names, the alt fallback, carry
+ * brackets („Saalplan [Entwurf].jpg"). Brackets only, not the backslash: micromark unescapes `\\` in
+ * an alt and marked does not, so escaping it grew one backslash per save (IMG-06). A bare one before
+ * a non-punctuation character is a fixed point on both sides; `a\[b` → `a\\[b` parses differently in
+ * each but yields `a\[b` in both. Only a doubled backslash parts them, which no picked file name has.
  */
 export function escapeAlt(alt: string): string {
   return alt.replace(/\[/g, '\\[').replace(/\]/g, '\\]');
@@ -203,13 +147,9 @@ function parensBalanced(src: string): boolean {
 }
 
 /**
- * Serialize a destination, angle-bracketing it only when the bare form would not parse back.
- *
- * Both parsers accept `<…>`, so this is a choice about *when* rather than whether. Our own tokens
- * never need it — 32 hex characters on a fixed path — but the dialect now carries whatever an old
- * note or an import put there, and a URL with a space in it is exactly the case that silently
- * re-read as text-plus-garbage before. Bare wherever possible, so a hand-written note keeps looking
- * hand-written.
+ * Serialize a destination, angle-bracketing it only when the bare form would not parse back (an
+ * imported URL with a space; our own tokens never need it). Bare where possible, so a hand-written
+ * note keeps looking hand-written.
  */
 export function encodeSrc(src: string): string {
   if (!/[\s<>]/.test(src) && parensBalanced(src)) return src;

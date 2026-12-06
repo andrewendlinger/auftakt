@@ -38,22 +38,16 @@ declare global {
       importDatabase?: (seasonId?: number) => void;
       chooseBackupDir?: () => void;
       /**
-       * Save the calling window's page as a PDF (WP-71) — the print sheets' one button, and the
-       * replacement for `window.print()`, which on Windows opens a *printer* list. Main renders
-       * the page with `webContents.printToPDF()` and asks where to put it.
-       *
-       * `title` is a proposed *name* and nothing else: main puts it through the same `labelSlug`
-       * the database export's filename goes through and picks the directory from the dialog, so
-       * the renderer never names a path (X-02). The promise resolves when the save is over —
-       * written, cancelled or failed alike — because every dialog on this path, the error one
-       * included, belongs to main. There is nothing here for a caller to branch on.
+       * Save the calling window's page as a PDF (WP-71), replacing `window.print()`, which on
+       * Windows opens a printer list. `title` is only a proposed name: main slugs it and the
+       * dialog picks the directory, so the renderer never names a path (X-02). Resolves when the
+       * save is over, however it ended — every dialog on this path is main's.
        */
       savePdf?: (title: string) => Promise<void>;
       /**
-       * Main→renderer: the registry-wide backup folder changed (any window's picker, the
-       * Datei menu, or the first-launch prompt). A pure signal — refetch, it carries no
-       * value. Returns its own unsubscribe. The sole listener lives in `main.tsx`, next to
-       * the BroadcastChannel one and sharing its coalesced invalidate.
+       * Main→renderer: the registry-wide backup folder changed. A pure signal to refetch; returns
+       * its unsubscribe. The sole listener is in `main.tsx`, sharing the BroadcastChannel one's
+       * coalesced invalidate.
        */
       onBackupConfigChanged?: (cb: () => void) => () => void;
       getVersion?: () => Promise<string>;
@@ -61,12 +55,9 @@ declare global {
       checkForUpdates?: (refresh: boolean) => Promise<UpdateStatus | null>;
       installUpdate?: () => Promise<void>;
       /**
-       * Main→renderer #2, and the only one that carries a value: the percentage (0–100) of
-       * the `installUpdate()` this window started. Addressed to this window alone, so a
-       * second window's card stays quiet. Returns its own unsubscribe, which matters here —
-       * the sole listener is a component effect in `UpdateCard`, not a document-lifetime
-       * one like `onBackupConfigChanged`'s. Not a signal to refetch from, because there is
-       * nothing to refetch: electron-updater's progress exists only in main (WP-60).
+       * Main→renderer: the percentage (0–100) of the `installUpdate()` this window started,
+       * addressed to this window alone (WP-60). Returns its unsubscribe — the sole listener is
+       * `UpdateCard`'s effect, not a document-lifetime one.
        */
       onUpdateProgress?: (cb: (percent: number) => void) => () => void;
       /**
@@ -78,24 +69,17 @@ declare global {
        */
       bootSettled?: (report?: unknown) => Promise<void>;
       /**
-       * One runtime line into that same app-log.jsonl (WP-69e) — a window error, an unhandled
-       * rejection, a React render error. Fire-and-forget in both directions: it answers
-       * nothing, and a caller learns nothing about whether the line was written, because the
-       * places that call it are error paths that have no better plan either way.
-       *
-       * `unknown` rather than a shape, deliberately: main is the side that decides what a line
-       * may contain — it validates the payload, budgets how many arrive per run and caps the
-       * fields — so a type here would only describe an intention. Call it through
-       * `lib/logEvent.ts`, which is where the renderer's own dedupe and cap live.
+       * One runtime line into that same app-log.jsonl (WP-69e). Fire-and-forget: its callers are
+       * error paths with no better plan. `unknown`, because main validates, budgets and caps the
+       * payload; call it through `lib/logEvent.ts`, which dedupes and caps on this side.
        */
       logEvent?: (payload: unknown) => void;
       /** The last boots, already summarized by main — see electron/appLog.ts (WP-54). */
       getDiagnostics?: () => Promise<Diagnostics>;
       /**
-       * Write the full log + machine details to the desktop as `Auftakt-Diagnose-<ref>.txt`,
-       * because a `mailto:` cannot attach a file — and *only* write it: the file manager the
-       * call used to open on top of it went with WP-66. `ref` is the mail's own reference;
-       * main re-validates its shape before it becomes a filename (X-02).
+       * Write the full log + machine details to the desktop as `Auftakt-Diagnose-<ref>.txt`, since
+       * a `mailto:` cannot attach — and only write it (WP-66). Main re-validates `ref` before it
+       * becomes a filename (X-02).
        */
       saveDiagnostics?: (ref: string, report: string) => Promise<DiagnosticsSave>;
       platform?: string;
@@ -104,12 +88,10 @@ declare global {
 }
 
 /**
- * Only these schemes may reach `shell.openExternal` / `window.open`. Stored
- * `links.url` and landing-doc URLs render as buttons that bypass the
- * markdown/linkify protocol allowlist, so an imported or injected `file:`,
- * `smb:` (Windows UNC → NTLM leak) or custom-protocol URL would otherwise open
- * unchecked. The main process re-checks this — the renderer is the untrusted
- * side — so this arm is UX + the browser-dev fallback (X-02).
+ * Only these schemes may reach `shell.openExternal` / `window.open`: stored `links.url` and landing
+ * URLs render as buttons past the Markdown allowlist, so an imported `file:`, `smb:` (Windows UNC →
+ * NTLM leak) or custom-protocol URL would otherwise open. Main re-checks — the renderer is the
+ * untrusted side — so this arm is UX plus the browser-dev fallback (X-02).
  */
 const ALLOWED_EXTERNAL_PROTOCOLS = new Set(['http:', 'https:', 'mailto:']);
 

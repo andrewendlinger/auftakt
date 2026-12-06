@@ -13,55 +13,33 @@ import {
 } from '../lib/feedbackMail';
 
 /**
- * Reporting something, in two clicks (WP-54, reshaped by WP-66, cut down by WP-75).
+ * Reporting something, in two clicks (WP-54, WP-66, WP-75): open · „Bericht speichern" · „Fertig".
+ * One click puts the file — full log, version, machine — on the desktop; a word about it is
+ * optional. Then the address on a copy button and two sentences saying to attach the file.
  *
- * **What it costs the customer is the whole design.** The first version asked which kind of
- * thing this was, then which area it was in, then made them write an answer, and only then
- * handed over an address, a subject and a body to copy — seven to nine clicks and a paragraph
- * of typing before anything was on their desktop. What actually helps is the file: the log in
- * full, the version, the machine, in one `.txt` a maintainer can read. So the file is what one
- * click produces, and writing a word about it is optional.
- *
- * Open · „Bericht speichern" · „Fertig" — and between the second and the third, the address on
- * one copy button and two sentences saying to attach the file. Nothing else is asked.
- *
- * **Nothing on this path opens anything (WP-66).** It used to: one click wrote the file, opened
- * a Finder window on it and launched a mail client, and the customer met two new windows before
- * having read a word. Webmail in a browser is the normal case for the people this is for, and
- * on such a machine the mail client either does not exist or is not the one they use. So the
- * second step *hands over* instead — the address to copy, and the file already lying on the
- * desktop — and the `mailto:` survives as one optional link for whoever does have a client set
- * up. `docs/DECISIONS.md` carries both that reversal and this cut.
- *
- * The two steps are one dialog in two states rather than two stacked ones. The handover
- * replaces the form instead of covering it, which is what a step is; the form is one optional
- * box, so there is nothing behind the second state worth keeping on screen.
+ * Nothing on this path opens anything (WP-66): webmail is the normal case, so the step hands over
+ * the address and the file, and the `mailto:` survives as one optional link. Both decisions are in
+ * docs/DECISIONS.md (the WP-66 reversal, and „Zwei Klicks bis zum Bericht — die Fragen sind
+ * gestrichen"). One dialog in two states: the handover replaces the one-box form.
  */
 export function FeedbackDialog({ onClose }: { onClose: () => void }) {
   const toast = useToast();
   const [note, setNote] = useState('');
   const [diag, setDiag] = useState<Diagnostics | null>(null);
   const [version, setVersion] = useState('');
-  // What main really wrote, and the only thing the handover is ever composed from: `null` is
-  // the form, an `attachment` of '' means there is no file (the browser build, a failed
-  // write). Never a prediction — the handover does not open until this is settled, because
-  // everything in it names the file.
+  // What main really wrote — the only thing the handover is composed from, never a prediction.
+  // `null` is the form; an `attachment` of '' means no file (browser build, failed write).
   const [sent, setSent] = useState<{ attachment: string; failed: boolean } | null>(null);
-  // The save button pressed, main not back yet. It disables the button rather than opening a
-  // handover that would have to guess the name.
+  // Pressed, main not back yet: disables the button rather than guess the name in a handover.
   const [saving, setSaving] = useState(false);
-  // Report text → the name main gave the bundle holding it. Keyed by the text and not by „has
-  // anything been written at all": „Text ergänzen", a correction and a second save has to write
-  // a *second* bundle, because attaching the first version of what they wrote is worse than a
-  // stray text file — while going back to a text that is already on the desktop has to name
-  // that file rather than write a third.
+  // Report text → the bundle name main gave it. Keyed by text: a corrected text writes a second
+  // bundle, while returning to a text already on the desktop names that file.
   const written = useRef(new Map<string, string>());
   // Cleared on a timer below; a failed copy says so in a toast instead, because there is
   // nothing to confirm.
   const [copied, setCopied] = useState(false);
-  // Stamped once, when the dialog opened: it names both the file and the mail beside it, and a
-  // second save out of the same dialog has to land on the same reference — that is what makes
-  // main's `uniqueBundleName` answer `…-2.txt` rather than a second first name.
+  // Stamped once at open: a second save from this dialog keeps the reference, so main's
+  // `uniqueBundleName` answers `…-2.txt`.
   const [ref] = useState(() => feedbackRef(new Date()));
   // The bridge, not the method: without a preload there is no desktop to write to, and the
   // dialog then hands over an address and nothing else.
@@ -91,27 +69,16 @@ export function FeedbackDialog({ onClose }: { onClose: () => void }) {
     version,
     platform: window.auftakt?.platform ?? '',
     system: diag?.system ?? '',
-    // Only reaches the mail when no file was written — `feedbackBody` drops it otherwise,
-    // rather than sending the digest and the whole log it digests.
+    // Reaches the mail only when no file was written (`feedbackBody`).
     diagnostics: diag?.summary ?? '',
     attachment: sent?.attachment ?? '',
   };
 
   /**
-   * The one click: put the file on the desktop, *then* show what to do with it.
-   *
-   * In that order, and the step waits for main's answer. Everything in the handover names the
-   * file — the attach line, the `mailto:` behind the optional link, the toast — and the name is
-   * only predictable for the *first* bundle: a second one comes back as `…-2.txt`
-   * (`uniqueBundleName`), so a handover opened before main answered would tell a customer who
-   * has just added a sentence to attach the file without it.
-   *
-   * The write happens here rather than behind a button in the handover because the file has to
-   * already be there when the customer switches to their mail — they attach it before they come
-   * back, and a step telling them to attach a file that main has not written yet is the one
-   * instruction the dialog must not give. It also happens *only* here: opening the dialog
-   * writes nothing, so a customer who looks and closes leaves no file behind. Nothing is
-   * revealed and nothing is opened; the only trace is a named text file where they can see it.
+   * The one click: write the file, *then* show what to do with it. The handover waits for main's
+   * answer, because everything in it names the file and only the first bundle's name is
+   * predictable (`…-2.txt` after that). Written here and only here: the file must exist before the
+   * customer switches to their mail, and merely opening the dialog writes nothing.
    */
   const save = () => {
     if (!canSave) {
@@ -125,9 +92,8 @@ export function FeedbackDialog({ onClose }: { onClose: () => void }) {
       return;
     }
     setSaving(true);
-    // Main answers `{ ok: false }` rather than throwing, but a channel that is not there at all
-    // rejects — and an unhandled rejection here would leave the button disabled with no
-    // handover ever shown. A failed write is a mail without an attachment, never a dead button.
+    // Main answers `{ ok: false }`, but a missing channel rejects, which would leave the button
+    // disabled for good. A failed write is a mail without an attachment, never a dead button.
     void window.auftakt
       ?.saveDiagnostics?.(ref, report)
       .catch(() => null)
@@ -167,11 +133,9 @@ export function FeedbackDialog({ onClose }: { onClose: () => void }) {
     <Modal
       title="Feedback & Diagnose"
       onClose={onClose}
-      // Guard exactly the words that exist nowhere but in this box: a note whose report is in
-      // `written` is on the desktop and no longer at stake — which also keeps „Text ergänzen"
-      // with an unchanged text from asking about a file that was already written. A *failed*
-      // write is the opposite case: `sent.failed` means the paragraph never reached a file,
-      // so closing from the handover must still ask (PR157-review finding 1).
+      // Guard only words that exist nowhere but in this box: a report in `written` is on the
+      // desktop. A *failed* write never reached a file, so closing from the handover still asks
+      // (PR157-review finding 1).
       dirty={(sent === null || sent.failed) && note.trim() !== '' && !written.current.has(feedbackReport(note))}
       footer={
         sent === null ? (
