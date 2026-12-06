@@ -3,9 +3,10 @@
 # watches only the root. That is how Electron sat eight majors past end-of-life without
 # anything saying so.
 #
-# Grouped, weekly, and capped: this is a single-developer repo, and a Dependabot that opens
-# fifteen PRs a week gets muted, which is the same as not having one. Minor and patch bumps
-# arrive as one PR per directory; majors come separately because they need reading.
+# Grouped, monthly, and capped: this is a single-developer repo, and dependency chores were
+# most of what got merged. Minor and patch bumps arrive as one PR per directory; majors come
+# separately because they need reading. None of this touches security updates: those are the
+# repository's Dependabot security updates, opened as soon as an advisory has a fix, ungrouped.
 #
 # No `commit-message.prefix`. It used to be 'Bump', which Dependabot prepends to its own
 # `Bump X from A to B` title — every PR arrived as „Bump: Bump js-yaml from 4.3.0 to 4.3.1".
@@ -16,7 +17,7 @@ updates:
   - package-ecosystem: npm
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
     open-pull-requests-limit: 5
     groups:
       # electron + electron-builder + electron-updater move together and are verified
@@ -35,7 +36,7 @@ updates:
   - package-ecosystem: npm
     directory: /server
     schedule:
-      interval: weekly
+      interval: monthly
     open-pull-requests-limit: 5
     groups:
       minor-and-patch:
@@ -46,7 +47,7 @@ updates:
   - package-ecosystem: npm
     directory: /client
     schedule:
-      interval: weekly
+      interval: monthly
     open-pull-requests-limit: 5
     groups:
       minor-and-patch:
@@ -60,7 +61,7 @@ updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
     open-pull-requests-limit: 5
     groups:
       actions:

@@ -76,34 +76,14 @@ jobs:
       - name: Checks
         run: npm run check
 
-      # Gating, as of 2026-08-11. This step carried `continue-on-error: true` while there was
-      # a standing backlog of advisories — mostly the node-gyp/tar build-time chain that came
-      # in through better-sqlite3's `prebuild-install` — because failing every PR on a backlog
-      # nobody was clearing would have trained everyone to ignore the step.
-      #
-      # The backlog is gone. better-sqlite3 v13 is N-API and dropped `prebuild-install` with
-      # its 26 transitive packages, js-yaml went to 4.3.1, and the react-router advisory was
-      # revised to a patched version the client already had. All three directories now report
-      # zero at `--audit-level=high`, so a failure here is news rather than noise.
-      #
-      # tar came back in 2026-12 (every 7.x, through electron-builder and node-gyp) and is
-      # cleared by forcing tar 8 in package.json `overrides`. That breaks node-gyp, which still
-      # declares tar ^7 — safe only because nothing at the root runs node-gyp any more. Anyone
-      # re-enabling install scripts or `npmRebuild` must drop the override first.
-      #
-      # What is deliberately still allowed through: `server/` carries two *moderate*
-      # advisories, exceljs and the uuid it pins, and neither has an upgrade that is not a
-      # major downgrade. docs/DECISIONS.md records why they are not actionable. Raising this
-      # to `--audit-level=moderate` would fail every PR on them.
-      - name: Audit dependencies
+      # Blocks only on high/critical advisories in what ships inside the app. Build tooling
+      # (electron-builder, node-gyp, vite, …) waits on its maintainers, and a gate that stays red
+      # for weeks is one nobody reads; the weekly audit.yml reports it instead. The shipped set
+      # is in scripts/audit-shipped.mjs, the reasoning in docs/DECISIONS.md.
+      - name: Audit shipped dependencies
         run: |
-          rc=0
-          for dir in . server client; do
-            echo "::group::npm audit ($dir)"
-            npm --prefix "$dir" audit --audit-level=high || rc=1
-            echo "::endgroup::"
-          done
-          exit $rc
+          node scripts/audit-shipped.mjs --self-test
+          node scripts/audit-shipped.mjs . server client
 
   # The browser gate, beside `checks` rather than inside it. `npm run check:browser` boots the
   # demo stack and drives it with Chromium, so it needs a browser binary and a free :5317 —

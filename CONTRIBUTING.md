@@ -164,7 +164,8 @@ entry is an assertion that would otherwise have been wrong.
 `.github/workflows/build.yml` has four jobs:
 
 - **`checks`** — on every push, pull request and tag: `npm run typecheck`, `npm run check` and
-  `npm audit` on `ubuntu-latest`.
+  `scripts/audit-shipped.mjs` — `npm audit`, blocking only on what ships — on `ubuntu-latest`.
+  The full audit, build tooling included, runs weekly in `.github/workflows/audit.yml`.
 - **`browser`** — beside `checks`, same trigger: installs Chromium (cached) and runs
   `npm run check:browser` on `ubuntu-latest`. Required to merge into `main`, as `checks` is.
 - **`build`** — only for a `v*` tag or a manual run (`workflow_dispatch`): the `.dmg` on
