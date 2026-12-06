@@ -65,7 +65,9 @@ function shippedPaths(lock) {
     shipped.add(at);
     if (!deep) return;
     const p = packages[at];
-    for (const dep of Object.keys({ ...p.dependencies, ...p.optionalDependencies, ...p.peerDependencies })) {
+    // An optional peer (e.g. `typescript`, `@types/react`) is the host's choice, not shipped by this package.
+    const peers = Object.keys(p.peerDependencies ?? {}).filter((n) => !p.peerDependenciesMeta?.[n]?.optional);
+    for (const dep of new Set([...Object.keys({ ...p.dependencies, ...p.optionalDependencies }), ...peers])) {
       visit(at, dep);
     }
   };
@@ -110,7 +112,7 @@ function auditDir(dir) {
   }
   // A failed request must not read as a clean audit.
   if (!report.vulnerabilities || !report.metadata) {
-    console.log(`FAIL ${dir}: npm audit gave no report\n${npm.stdout}${npm.stderr}`);
+    console.log(`FAIL ${dir}: npm audit gave no report\n${npm.error?.message ?? ''}${npm.stdout ?? ''}${npm.stderr ?? ''}`);
     return false;
   }
   const lock = JSON.parse(readFileSync(join(dir, 'package-lock.json'), 'utf8'));
