@@ -2,13 +2,9 @@ import { DatabaseSync, type SQLInputValue, type StatementSync } from 'node:sqlit
 import { resolve } from 'node:path';
 
 /**
- * The one door to SQLite: Node's built-in `node:sqlite` (`DatabaseSync`), plus the four things
- * better-sqlite3 used to provide on top of the raw API — and nothing more. Everything else
- * (`prepare`, `exec`, `run`/`get`/`all`, `close`) is called on the `DatabaseSync` directly, so
- * the hot path has no wrapper in it.
- *
- * Pure by construction — no file, no registry, no import of `../db` — so the check scripts' own
- * copy (`scripts/lib/sqlite.mjs`) can stay a line-for-line mirror.
+ * The one door to SQLite: `node:sqlite`'s `DatabaseSync`, plus the four things better-sqlite3
+ * provided on top of it, and nothing more — the hot path calls `DatabaseSync` directly. Pure (no
+ * file, no registry, no `../db`), so `scripts/lib/sqlite.mjs` can mirror it line for line.
  */
 
 export type Database = DatabaseSync;
@@ -17,10 +13,8 @@ export type Statement = StatementSync;
 export type SqlValue = SQLInputValue;
 
 /**
- * better-sqlite3's default busy timeout. node:sqlite's is 0, which turns every brief overlap of
- * two connections on one file — the pooled handle and a raw open in `copySeasonData`,
- * `snapshotDb` or `withSeasonDb`, or a check script reading beside the server — into an
- * immediate SQLITE_BUSY instead of a short wait.
+ * better-sqlite3's default busy timeout. node:sqlite's is 0, which makes every brief overlap of two
+ * connections on one file (the pool and a raw open, or a check script) an immediate SQLITE_BUSY.
  */
 const BUSY_TIMEOUT_MS = 5000;
 
@@ -29,12 +23,9 @@ const paths = new WeakMap<DatabaseSync, string>();
 
 /**
  * Open a database file with better-sqlite3's defaults: 5 s busy timeout, foreign keys on,
- * double-quoted string literals off (node:sqlite's own defaults for the last two). Like
- * `new Database(path)`, a read-write open creates a missing file; a read-only one throws.
- *
- * node:sqlite also enables SQLITE_DBCONFIG_DEFENSIVE by default (since v24.14), which
- * better-sqlite3 never did. It only refuses `writable_schema`, `journal_mode = OFF` and similar
- * deliberate-corruption features, none of which this codebase uses, so it is kept.
+ * double-quoted string literals off. A read-write open creates a missing file; a read-only one
+ * throws. node:sqlite's SQLITE_DBCONFIG_DEFENSIVE stays on — it refuses only features this
+ * codebase never uses (`writable_schema`, `journal_mode = OFF`).
  */
 export function openDb(path: string, opts: { readonly?: boolean } = {}): Database {
   const db = new DatabaseSync(path, { readOnly: opts.readonly ?? false, timeout: BUSY_TIMEOUT_MS });
@@ -43,9 +34,8 @@ export function openDb(path: string, opts: { readonly?: boolean } = {}): Databas
 }
 
 /**
- * The file a handle was opened on, as given (resolved). Not `db.location()`: SQLite reports the
- * realpath there, so on macOS a data dir under `/var/folders/…` comes back as
- * `/private/var/folders/…` and never compares equal to the path the registry builds.
+ * The file a handle was opened on, as given (resolved). Not `db.location()`, which is the realpath
+ * (`/private/var/folders/…` on macOS) and never equals the path the registry builds.
  */
 export function dbPath(db: Database): string | undefined {
   return paths.get(db);
