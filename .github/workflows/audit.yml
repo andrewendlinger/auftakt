@@ -1,0 +1,33 @@
+name: Dependency audit
+
+# The full `npm audit` of all three lockfiles, build tooling included, written into the job
+# summary. Never fails: the blocking gate in build.yml covers only what ships
+# (scripts/audit-shipped.mjs), and this keeps the rest in view. `npm audit` reads the lockfile,
+# so nothing is installed.
+
+on:
+  schedule:
+    - cron: '23 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+
+      - name: Full audit into the job summary
+        run: |
+          for dir in . server client; do
+            npm --prefix "$dir" audit --audit-level=high > audit.txt \
+              || echo "::warning::npm audit ($dir): high or critical advisories, see the summary"
+            { echo "## npm audit ($dir)"; echo '```'; cat audit.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          done

@@ -3816,3 +3816,20 @@ So the settings store keeps the deliberate stop already recorded at its `write` 
 retry cannot re-derive, and the within-tab `write`-vs-`write` order stays unguarded because nothing
 bursts it. **If a burst caller for `write` ever appears, the fix is the full three-guard port —
 `queueWrite` *and* the latch — not `queueWrite` on its own.**
+
+## The audit gate blocks on what ships (2026-12-06)
+
+`npm audit --audit-level=high` over all three lockfiles failed every pull request from 2026-12-03
+on `tar`, which reaches the root only through electron-builder and node-gyp — build tooling that
+never reaches a customer, with no fixed release to move to. #259 cleared that one advisory with an
+override; the next one in the build chain would block again, with nothing to do but wait.
+
+So the blocking step (`scripts/audit-shipped.mjs`) fails only on high or critical advisories in
+packages that ship: each directory's production tree, plus `electron` (the runtime) and
+`electron-updater` with its tree, which esbuild bundles into main. A root devDependency that
+`electron/*.ts` starts importing belongs in that list. Everything else stays visible in the weekly
+`.github/workflows/audit.yml`, which never fails, and in the repository's Dependabot alerts.
+
+Dependabot's version updates moved from weekly to monthly the same day: dependency chores were
+ten of the last fourteen merged PRs. Security updates are not on that schedule and still arrive
+as soon as an advisory has a fix.
