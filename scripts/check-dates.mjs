@@ -29,7 +29,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createCheck, MARKERS } from './lib/check.mjs';
-import { request } from './lib/http.mjs';
+import { fetch, request } from './lib/http.mjs';
 import { requireFreePorts } from './lib/ports.mjs';
 import { tailLog } from './lib/server.mjs';
 import { openDb } from './lib/sqlite.mjs';

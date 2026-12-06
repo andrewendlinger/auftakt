@@ -1,5 +1,6 @@
 /** AD–AG · images in the text */
 
+import { fetch } from '../../lib/http.mjs';
 import { sleep } from '../../lib/wait.mjs';
 import { clickIfThere, open, pin, ready, shown, until } from '../browser.mjs';
 import { API, RUN, UI } from '../config.mjs';
