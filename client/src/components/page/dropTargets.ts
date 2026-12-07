@@ -60,16 +60,6 @@ export function useDropHover(): DropHover | null {
 window.addEventListener('dragend', () => setDropHover(null));
 window.addEventListener('drop', () => setDropHover(null));
 
-/** Set when a target in this window took a drop — so a drag source can tell its drop went elsewhere. */
-let droppedHere = false;
-
-/** Whether the drag that just ended landed in this window; reads and clears. */
-export function tookDropHere(): boolean {
-  const was = droppedHere;
-  droppedHere = false;
-  return was;
-}
-
 export function treeFacts(tree: PageTree): TreeFacts {
   return {
     isWithin: (a, b) => isWithin(tree, a, b),
@@ -178,7 +168,6 @@ export function usePageDrop(tree: PageTree): (page: TreePage) => Record<string, 
           if (!peek || !p || !judge(peek, e.altKey)?.ok) return;
           e.preventDefault();
           e.stopPropagation();
-          droppedHere = true;
           start(p, page.id, undefined, e.altKey);
         },
       };
@@ -233,7 +222,6 @@ export function useBereichDrop(tree: PageTree, page: { id: ID }, b: Bereich): { 
         if (!peek || !p || !judge(peek, e.altKey)?.ok) return;
         e.preventDefault();
         e.stopPropagation();
-        droppedHere = true;
         start(p, page.id, b.key, e.altKey);
       },
     },

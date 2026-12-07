@@ -555,9 +555,9 @@ export async function runTransfer(fixtures) {
     z32.length === 1 && isFresh(z32[0], zOpen) && (await status(Q('/tasks/32'))) === 200 && (await row32.isVisible().catch(() => false)),
   );
 
-  // A page by its header icon. The source learns „it was a move" from its own dragend, whose
-  // `dropEffect` the OS sets — stood in for here — or, when the drop's transfer lands first, from
-  // its own refetch answering 404. Either way it leaves for the parent, never „nicht gefunden".
+  // A page by its header icon. The source learns that its page went to another season only from
+  // its own refetch answering 404, whenever the drag's dragend arrives: that dragend says „move"
+  // for a same-season window's drop too, where the page stays.
   /** The dragend the OS sends a drag source after a move into another window. */
   const endDrag = (icon) =>
     icon
@@ -586,11 +586,12 @@ export async function runTransfer(fixtures) {
   };
   const leftToast = (page) => toast(page, /Diese Seite wurde verschoben oder gelöscht/);
   /**
-   * Drags page `id` from A onto Ziel's 23. `late` holds A's dragend until A has left on its own;
-   * otherwise it follows the drop at once and the two race as in a real drag. What A shows is read
-   * once every request it made about the page has its answer.
+   * Drags page `id` from A onto row `onto` of window `into`. A's dragend follows the drop at once,
+   * or — `late` — only once A has left on its own. `landed` says whether the drop did its move,
+   * `settled` waits for A's answer to it; what A shows is read once every request it made about the
+   * page has its answer.
    */
-  const pageAcross = async (id, name, late) => {
+  const pageDrag = async ({ id, into, onto, late = false, landed, settled }) => {
     await gone(leftToast(a));
     await gotoPage(a, id);
     const icon = await a.locator('[data-page-drag]').elementHandle().catch(() => null);
@@ -607,30 +608,41 @@ export async function runTransfer(fixtures) {
     a.on('request', onAsk);
     a.on('requestfinished', onAnswer);
     a.on('requestfailed', onAnswer);
-    const drop = await dropPayload(b, treeRow(b, 23), carried(payload));
+    const drop = await dropPayload(into, treeRow(into, onto), carried(payload));
     if (!late) await endDrag(icon);
-    const moved =
-      drop.taken &&
-      (await shown(toast(b, new RegExp(`„${name}“ nach .* verschoben`)))) &&
-      (await until(() => status(Q(`/pages/${id}`)), (s) => s === 404)) === 404;
+    const moved = drop.taken && (await landed());
     if (late && (await shown(leftToast(a)))) await endDrag(icon);
-    await a.waitForURL(/#\/p\/23$/, { timeout: 10_000 }).catch(() => {});
-    const left = await gone(treeRow(a, id));
+    const seen = await settled();
     await until(async () => asking.size, (n) => n === 0);
     a.off('request', onAsk);
     a.off('requestfinished', onAnswer);
     a.off('requestfailed', onAnswer);
-    return { moved, hash: await hash(a), left, said: await leftToast(a).count(), missing: await missing(), stale: await stale() };
+    return { moved, hash: await hash(a), seen, said: await leftToast(a).count(), missing: await missing(), stale: await stale() };
   };
+  /** Onto Ziel's 23: the page leaves Quelle, and A for the parent. */
+  const across = (id, name, late) =>
+    pageDrag({
+      id,
+      into: b,
+      onto: 23,
+      late,
+      landed: async () =>
+        (await shown(toast(b, new RegExp(`„${name}“ nach .* verschoben`)))) &&
+        (await until(() => status(Q(`/pages/${id}`)), (s) => s === 404)) === 404,
+      settled: async () => {
+        await a.waitForURL(/#\/p\/23$/, { timeout: 10_000 }).catch(() => {});
+        return gone(treeRow(a, id));
+      },
+    });
 
-  const raced = await pageAcross(5, 'Klanginstallation', false);
+  const raced = await across(5, 'Klanginstallation', false);
   check('BR: a page dropped on the other season’s tree moves there', raced.moved, JSON.stringify(raced));
   check(
-    '…and the source window leaves for the parent, whichever of drop and dragend lands first — never „nicht gefunden“',
-    raced.hash === '#/p/23' && raced.left && raced.missing === false && raced.stale === false,
+    '…and the source window leaves for the parent from its own refetch, saying so once — never „nicht gefunden“',
+    raced.hash === '#/p/23' && raced.seen && raced.said === 1 && raced.missing === false && raced.stale === false,
     JSON.stringify(raced),
   );
-  const held = await pageAcross(6, 'Late-Night-Set', true);
+  const held = await across(6, 'Late-Night-Set', true);
   check(
     'BR: with its dragend held back, the source window learns of the move from its own refetch',
     held.moved && held.said > 0,
@@ -638,7 +650,27 @@ export async function runTransfer(fixtures) {
   );
   check(
     '…leaves for the parent and says so once — no „nicht gefunden“, no stale-data toast, the late dragend changes nothing',
-    held.hash === '#/p/23' && held.left && held.said === 1 && held.missing === false && held.stale === false,
+    held.hash === '#/p/23' && held.seen && held.said === 1 && held.missing === false && held.stale === false,
     JSON.stringify(held),
   );
+
+  // A second window of the same season: its drop is a move within the season, and the page stays.
+  const b2 = await open(context, '/');
+  await pin(b2, quelle.id, '/p/1');
+  const within = await pageDrag({
+    id: 7,
+    into: b2,
+    onto: 25,
+    landed: async () =>
+      (await shown(toast(b2, /„Solo-Rezital“ liegt jetzt unter „Ensemble Weitwinkel“/))) &&
+      (await until(async () => (await api(Q('/pages/7')))?.parent_id, (v) => v === 25)) === 25,
+    settled: () => shown(a.locator('[data-breadcrumbs] [data-crumb="25"]')),
+  });
+  check('BR: a page dropped on a same-season window’s tree moves under that page', within.moved, JSON.stringify(within));
+  check(
+    '…and the source window stays on it, under its new parent — though its dragend said „move“',
+    within.hash === '#/p/7' && within.seen && within.said === 0 && within.missing === false && within.stale === false,
+    JSON.stringify(within),
+  );
+  await b2.close().catch(() => {});
 }
