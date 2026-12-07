@@ -1,7 +1,8 @@
 import { useState, type ReactNode } from 'react';
-import { Btn, DragHandle, EmptyState } from './ui';
+import { Btn, DragHandle, EmptyState, HOVER_ACTIONS } from './ui';
 import { RecordFormModal, type FieldDef } from './fields';
 import { useListReorder } from '../lib/dragReorder';
+import { useFitCount } from '../lib/fitCount';
 import { api } from '../api/client';
 import type { Contact, ContactUpdate, ID } from '../api/types';
 import type { ItemTarget } from './EventEditor';
@@ -11,6 +12,9 @@ import { InlineNotes } from './InlineNotes';
 import { ColorSwatchPicker } from './ColorSwatchPicker';
 import { PencilIcon, TrashIcon } from './icons';
 import { useInvalidateAll, useUndoableDelete, useUndoablePatch, resourceUndo } from '../hooks';
+
+/** Rolled-up rows past this collapse behind „alle N anzeigen". */
+const PREVIEW_ROWS = 8;
 
 const FIELDS: FieldDef[] = [
   { name: 'name', label: 'Name', required: true },
@@ -76,17 +80,21 @@ export function ContactList({
   // Only the Bereich's own rows: a renumber of rolled-up rows would reorder another page's list.
   // No `canDrop`: unlike links, contacts are not rendered in groups, so every pairing is legal.
   const drag = useListReorder(contacts, api.contacts.reorder);
+  const [expanded, setExpanded] = useState(false);
+  const cappable = rolledUp.length > PREVIEW_ROWS;
+  const fit = useFitCount<HTMLUListElement>(PREVIEW_ROWS, cappable && !expanded);
+  const shownRolledUp = rolledUp.slice(0, fit.limit);
 
   return (
     <div>
       {contacts.length === 0 && rolledUp.length === 0 ? (
         <EmptyState>Keine Kontakte.</EmptyState>
       ) : (
-        <ul className="space-y-1">
+        <ul ref={fit.ref} className="space-y-1">
           {contacts.map((c) => (
             <li
               key={c.id}
-              className={`group flex items-start gap-3 rounded-lg px-3 py-1.5 shadow-sm ring-1 ring-black/5 transition ${
+              className={`group relative flex items-start gap-3 rounded-lg px-3 py-1.5 shadow-sm ring-1 ring-black/5 transition ${
                 c.color ? 'border-l-4' : 'bg-white'
               } ${drag.isDropTarget(c.id) ? 'ring-2 ring-neutral-500' : ''} ${
                 drag.isDragging(c.id) ? 'opacity-40' : ''
@@ -119,7 +127,7 @@ export function ContactList({
                   />
                 </div>
               </div>
-              <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition group-hover:opacity-100">
+              <div className={HOVER_ACTIONS}>
                 <ColorSwatchPicker value={c.color} onChange={(color) => setColor(c, color)} />
                 <Btn variant="ghost" title="Bearbeiten" onClick={() => setEditing(c)}>
                   <PencilIcon className="h-4 w-4" />
@@ -134,7 +142,7 @@ export function ContactList({
               </div>
             </li>
           ))}
-          {rolledUp.map((c) => (
+          {shownRolledUp.map((c) => (
             <li key={c.id} className="flex items-start gap-3 rounded-lg bg-white px-3 py-1.5 shadow-sm ring-1 ring-black/5">
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-sm">
@@ -147,6 +155,18 @@ export function ContactList({
               {pageChip?.(c.page_id)}
             </li>
           ))}
+          {cappable && (expanded || shownRolledUp.length < rolledUp.length) && (
+            <li>
+              <button
+                type="button"
+                data-show-all
+                onClick={() => setExpanded((x) => !x)}
+                className="px-3 py-1 text-xs font-medium text-neutral-500 transition hover:text-neutral-800"
+              >
+                {expanded ? 'Weniger anzeigen' : `alle ${rolledUp.length} anzeigen`}
+              </button>
+            </li>
+          )}
         </ul>
       )}
 

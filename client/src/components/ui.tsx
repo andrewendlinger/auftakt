@@ -240,6 +240,15 @@ export function PickerRow({
 }
 
 /**
+ * A row's hover actions (✎, 🗑, the swatch) as an overlay at its top-right corner. Laid out in the
+ * flow they kept their width while invisible, so a narrow Bereich wrapped every label early.
+ * The row needs `relative` and `group`; `pointer-events-none` until hovered, so the invisible
+ * buttons never take a click meant for the label under them.
+ */
+export const HOVER_ACTIONS =
+  'pointer-events-none absolute right-1.5 top-1 flex items-center gap-0.5 rounded-lg bg-white/95 opacity-0 shadow-sm ring-1 ring-black/5 transition group-hover:pointer-events-auto group-hover:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100';
+
+/**
  * One row of a document/link list: the 🔗 glyph, the label as an external-link button (or a plain
  * label saying no URL is stored), and the actions revealed on hover — one copy for `LinkList` and
  * the landing's `DocList` (SHL-28). `color` and `notes` are the links half; `handle` serves both,
@@ -276,7 +285,7 @@ export function DocumentRow({
       {...rest}
       // items-start, not items-center: with a notes line the glyph and the actions belong on the
       // label's line, not floating to the middle of a two-line row.
-      className={`group flex items-start gap-3 rounded-xl px-3 py-2 shadow-sm ring-1 ring-black/5 transition ${
+      className={`group relative flex items-start gap-3 rounded-xl px-3 py-2 shadow-sm ring-1 ring-black/5 transition ${
         color ? 'border-l-4' : 'bg-white'
       } ${dropTarget ? 'ring-2 ring-neutral-500' : ''} ${dragging ? 'opacity-40' : ''}`}
       style={color ? { background: withAlpha(color, 0.16), borderLeftColor: color } : undefined}
@@ -302,9 +311,7 @@ export function DocumentRow({
         )}
         {notes}
       </div>
-      <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition group-hover:opacity-100">
-        {actions}
-      </div>
+      {actions && <div className={HOVER_ACTIONS}>{actions}</div>}
     </li>
   );
 }

@@ -3,6 +3,7 @@ import { api } from '../../api/client';
 import type { Bereich, BereichConfig, ContentKind, ID, Page, TreePage } from '../../api/types';
 import { bereichTitle, KIND_META, placementKey, withConfig } from '../../lib/bereiche';
 import { daysUntil } from '../../lib/dates';
+import { useFitCount } from '../../lib/fitCount';
 import { descendants, pageColor, pathTo, type PageTree } from '../../lib/pageTree';
 import { duePhrase } from '../../lib/taskStats';
 import {
@@ -39,7 +40,7 @@ export interface BereichProps {
   onNewPage: (anchor: DOMRect, typeKey?: string) => void;
 }
 
-/** Rows past this collapse behind „+ N weitere" in the read-only roll-up lists. */
+/** Rows past this collapse behind „alle N anzeigen" in the read-only roll-up lists. */
 const PREVIEW_ROWS = 8;
 
 /**
@@ -83,7 +84,9 @@ function Frame({
           <h3 className="truncate text-xs font-semibold uppercase tracking-wide text-neutral-400">{title}</h3>
           <div className="flex items-center gap-1">{controls}</div>
         </div>
-        <div className={fixed ? 'min-h-0 flex-1 overflow-y-auto' : ''}>{children}</div>
+        <div className={fixed ? 'min-h-0 flex-1 overflow-y-auto' : ''} data-fit-scroll={fixed || undefined}>
+          {children}
+        </div>
       </div>
     );
   }
@@ -105,7 +108,9 @@ function Frame({
         </h2>
         <div className="flex shrink-0 items-center gap-1">{controls}</div>
       </div>
-      <div className={`px-4 pb-3 ${fixed ? 'min-h-0 flex-1 overflow-y-auto' : ''}`}>{children}</div>
+      <div className={`px-4 pb-3 ${fixed ? 'min-h-0 flex-1 overflow-y-auto' : ''}`} data-fit-scroll={fixed || undefined}>
+        {children}
+      </div>
     </section>
   );
 }
@@ -493,13 +498,15 @@ function Aufmerksamkeit(props: BereichProps) {
   const { data } = useDashboard(page.id, !!b.config?.rollup);
   const [expanded, setExpanded] = useState(false);
   const items = data?.attention ?? [];
-  const shown = expanded ? items : items.slice(0, PREVIEW_ROWS);
+  const cappable = items.length > PREVIEW_ROWS;
+  const fit = useFitCount<HTMLUListElement>(PREVIEW_ROWS, cappable && !expanded);
+  const shown = items.slice(0, fit.limit);
   return (
     <Frame b={b} inGroup={inGroup} title={bereichTitle(b, [...tree.types.values()])} controls={<RollupToggle {...props} />}>
       {!data ? null : items.length === 0 ? (
         <EmptyLine>Nichts Dringendes.</EmptyLine>
       ) : (
-        <ul className="space-y-1.5">
+        <ul ref={fit.ref} className="space-y-1.5">
           {shown.map((t) => {
             const late = (daysUntil(t.due_date) ?? 0) < 0;
             const owner = tree.byId.get(t.page_id);
@@ -514,14 +521,15 @@ function Aufmerksamkeit(props: BereichProps) {
               </li>
             );
           })}
-          {(items.length > PREVIEW_ROWS || expanded) && (
+          {cappable && (expanded || shown.length < items.length) && (
             <li>
               <button
                 type="button"
+                data-show-all
                 onClick={() => setExpanded((x) => !x)}
                 className="px-2.5 py-1 text-xs font-medium text-neutral-500 transition hover:text-neutral-800"
               >
-                {expanded ? 'Weniger anzeigen' : `+ ${items.length - shown.length} weitere anzeigen`}
+                {expanded ? 'Weniger anzeigen' : `alle ${items.length} anzeigen`}
               </button>
             </li>
           )}

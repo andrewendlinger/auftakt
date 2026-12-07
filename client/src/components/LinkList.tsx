@@ -3,6 +3,7 @@ import { Btn, DocumentRow, DragHandle, EmptyState } from './ui';
 import { RecordFormModal, type FieldDef } from './fields';
 import { InlineNotes } from './InlineNotes';
 import { useListReorder } from '../lib/dragReorder';
+import { useFitCount } from '../lib/fitCount';
 import { api } from '../api/client';
 import type { CustomColumnOption, ID, LinkItem, LinkUpdate } from '../api/types';
 import type { ItemTarget } from './EventEditor';
@@ -17,6 +18,9 @@ import {
   useUndoablePatch,
   resourceUndo,
 } from '../hooks';
+
+/** Rolled-up rows past this collapse behind „alle N anzeigen". */
+const PREVIEW_ROWS = 8;
 
 /**
  * The category picker only exists once categories are configured — an empty one is noise.
@@ -121,6 +125,11 @@ export function LinkList({
    * dimmed while this is set: a refused drop used to be silent — the row simply snapped back — and
    * a rule nobody can see reads as a broken feature, which is how this list was reported (WP-35).
    */
+  const [expanded, setExpanded] = useState(false);
+  const cappable = rolledUp.length > PREVIEW_ROWS;
+  const fit = useFitCount<HTMLUListElement>(PREVIEW_ROWS, cappable && !expanded);
+  const shownRolledUp = rolledUp.slice(0, fit.limit);
+
   const dragged = links.find((l) => drag.isDragging(l.id));
   const draggingGroup = dragged ? groupOf(dragged) : null;
 
@@ -205,8 +214,8 @@ export function LinkList({
       )}
 
       {rolledUp.length > 0 && (
-        <ul className={`space-y-1.5 ${links.length > 0 ? 'mt-3' : ''}`}>
-          {rolledUp.map((l) => (
+        <ul ref={fit.ref} className={`space-y-1.5 ${links.length > 0 ? 'mt-3' : ''}`}>
+          {shownRolledUp.map((l) => (
             <DocumentRow
               key={l.id}
               label={l.label}
@@ -215,6 +224,18 @@ export function LinkList({
               notes={<div className="mt-1">{pageChip?.(l.page_id)}</div>}
             />
           ))}
+          {cappable && (expanded || shownRolledUp.length < rolledUp.length) && (
+            <li>
+              <button
+                type="button"
+                data-show-all
+                onClick={() => setExpanded((x) => !x)}
+                className="px-3 py-1 text-xs font-medium text-neutral-500 transition hover:text-neutral-800"
+              >
+                {expanded ? 'Weniger anzeigen' : `alle ${rolledUp.length} anzeigen`}
+              </button>
+            </li>
+          )}
         </ul>
       )}
 
