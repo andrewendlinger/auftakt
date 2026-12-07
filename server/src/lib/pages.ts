@@ -26,16 +26,12 @@ export const KIND_OF_TABLE: Record<ItemTable, ContentKind> = {
   contacts: 'kontakte',
   links: 'links',
 };
-export const TABLE_OF_KIND: Record<ContentKind, ItemTable> = {
+const TABLE_OF_KIND: Record<ContentKind, ItemTable> = {
   aufgaben: 'tasks',
   termine: 'events',
   kontakte: 'contacts',
   links: 'links',
 };
-
-export function isItemTable(t: unknown): t is ItemTable {
-  return typeof t === 'string' && (ITEM_TABLES as readonly string[]).includes(t);
-}
 
 export interface PageRow {
   id: number;
@@ -59,10 +55,6 @@ export function livePage(db: Database, id: unknown, status = 404, message = 'Sei
   const page = getPage(db, id);
   if (!page || page.deleted_at) throw new HttpError(status, message);
   return page;
-}
-
-export function rootPageId(db: Database): number {
-  return (db.prepare('SELECT id FROM pages WHERE parent_id IS NULL').get() as { id: number }).id;
 }
 
 /** Is page `a` the page `b`, or below it in the home tree? Guarded against a cycle in stored data. */

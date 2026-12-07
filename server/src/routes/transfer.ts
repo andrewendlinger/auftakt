@@ -206,9 +206,10 @@ function transferBereich(db: Database, journal: Journal, fromId: number, key: st
     const newKey = keys.get(h.part.key) ?? h.part.key;
     for (const id of h.ids) {
       if (h.table === 'tasks') {
-        const isSub = (db.prepare('SELECT parent_id FROM tasks WHERE id = ?').get(id) as { parent_id: number | null }).parent_id !== null;
-        // A subtask goes with its parent, which is placed in the same Bereich.
-        if (isSub && h.ids.includes((db.prepare('SELECT parent_id FROM tasks WHERE id = ?').get(id) as { parent_id: number }).parent_id)) continue;
+        // A subtask goes with its parent, placed in the same Bereich; one whose parent is trashed
+        // travels alone and becomes a task (its parent stays behind on the old page).
+        const { parent_id: parentId } = db.prepare('SELECT parent_id FROM tasks WHERE id = ?').get(id) as { parent_id: number | null };
+        if (parentId !== null && h.ids.includes(parentId)) continue;
         if (copy) {
           if (!isOpen(db, id)) continue;
           const newId = copyRow(db, 'tasks', id, { page_id: toId, bereich_key: newKey, parent_id: null, ...freshTask(db, toId) });

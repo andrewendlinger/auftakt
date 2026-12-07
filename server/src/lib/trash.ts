@@ -40,7 +40,7 @@ export function trashRows(db: Database, batch: Batch, table: BatchedTable, ids: 
 }
 
 /** The trashed rows a batch carries, per table. */
-export function batchRows(db: Database, batchId: number): Map<BatchedTable, number[]> {
+function batchRows(db: Database, batchId: number): Map<BatchedTable, number[]> {
   const out = new Map<BatchedTable, number[]>();
   for (const t of BATCHED_TABLES) {
     const ids = (db
@@ -113,7 +113,7 @@ function notePage(db: Database, batch: BatchRow, note: BereichNote): number | nu
  * The trashed page a batch's top rows hang off, if one does — restoring under it would bring rows
  * back onto a page nobody can see. Pages of the same batch are fine: they come back together.
  */
-export function blockingPage(db: Database, batchId: number): { id: number; name: string } | null {
+function blockingPage(db: Database, batchId: number): { id: number; name: string } | null {
   const sqls = [
     `SELECT pp.id, pp.name FROM pages r JOIN pages pp ON pp.id = r.parent_id
       WHERE r.del_batch = ?1 AND pp.deleted_at IS NOT NULL AND pp.del_batch IS NOT ?1 LIMIT 1`,
@@ -147,7 +147,7 @@ export function untrash(db: Database, batchId: number): Record<string, number> {
 }
 
 /** Drop batches that no row carries any more and that hold no Bereich to put back. */
-export function dropEmptyBatches(db: Database, ids: Iterable<number>): void {
+function dropEmptyBatches(db: Database, ids: Iterable<number>): void {
   const carried = BATCHED_TABLES.map((t) => `EXISTS (SELECT 1 FROM ${t} WHERE del_batch = trash_batches.id)`).join(' OR ');
   const stmt = db.prepare(`DELETE FROM trash_batches WHERE id = ? AND note IS NULL AND NOT (${carried})`);
   for (const id of ids) stmt.run(id);
