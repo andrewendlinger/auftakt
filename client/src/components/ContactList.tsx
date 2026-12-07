@@ -10,8 +10,9 @@ import { linkify } from '../lib/linkify';
 import { withAlpha } from '../lib/colors';
 import { InlineNotes } from './InlineNotes';
 import { ColorSwatchPicker } from './ColorSwatchPicker';
-import { PencilIcon, TrashIcon } from './icons';
-import { useInvalidateAll, useUndoableDelete, useUndoablePatch, resourceUndo } from '../hooks';
+import { MoveIcon, PencilIcon, TrashIcon } from './icons';
+import { useCurrentSeasonId, useInvalidateAll, useUndoableDelete, useUndoablePatch, resourceUndo } from '../hooks';
+import { useItemMove } from './page/arrangeCtx';
 
 /** Rolled-up rows past this collapse behind „alle N anzeigen". */
 const PREVIEW_ROWS = 8;
@@ -79,7 +80,13 @@ export function ContactList({
 
   // Only the Bereich's own rows: a renumber of rolled-up rows would reorder another page's list.
   // No `canDrop`: unlike links, contacts are not rendered in groups, so every pairing is legal.
-  const drag = useListReorder(contacts, api.contacts.reorder);
+  const season = useCurrentSeasonId() ?? null;
+  const itemMove = useItemMove();
+  const byId = new Map(contacts.map((c) => [c.id, c]));
+  const drag = useListReorder(contacts, api.contacts.reorder, undefined, (id) => {
+    const c = byId.get(id);
+    return c ? { v: 1, what: { kind: 'contact', id }, season, page_id: c.page_id, bereich_key: target.bereich_key, label: c.name } : null;
+  });
   const [expanded, setExpanded] = useState(false);
   const cappable = rolledUp.length > PREVIEW_ROWS;
   const fit = useFitCount<HTMLUListElement>(PREVIEW_ROWS, cappable && !expanded);
@@ -129,6 +136,18 @@ export function ContactList({
               </div>
               <div className={HOVER_ACTIONS}>
                 <ColorSwatchPicker value={c.color} onChange={(color) => setColor(c, color)} />
+                {itemMove && (
+                  <Btn
+                    variant="ghost"
+                    title="Verschieben nach …"
+                    data-move-row
+                    onClick={() =>
+                      itemMove({ what: { kind: 'contact', id: c.id }, page_id: c.page_id, bereich_key: target.bereich_key, label: c.name })
+                    }
+                  >
+                    <MoveIcon className="h-4 w-4" />
+                  </Btn>
+                )}
                 <Btn variant="ghost" title="Bearbeiten" onClick={() => setEditing(c)}>
                   <PencilIcon className="h-4 w-4" />
                 </Btn>

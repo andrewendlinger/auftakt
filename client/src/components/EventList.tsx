@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import { Btn, EmptyState, HOVER_ACTIONS } from './ui';
+import { Btn, DragHandle, EmptyState, HOVER_ACTIONS } from './ui';
 import { EventEditor, type ItemTarget } from './EventEditor';
 import { api } from '../api/client';
 import type { CustomColumnOption, EventItem, ID, UpcomingEvent } from '../api/types';
@@ -7,8 +7,10 @@ import { contrastText } from '../lib/colors';
 import { formatEventWhen, parseLocal, weekdayShort } from '../lib/dates';
 import { useFitCount } from '../lib/fitCount';
 import { Markdown } from './Markdown';
-import { CopyIcon, PencilIcon, TrashIcon } from './icons';
-import { useErrorToast, useInvalidateAll, useUndoableDelete, resourceUndo } from '../hooks';
+import { CopyIcon, MoveIcon, PencilIcon, TrashIcon } from './icons';
+import { useCurrentSeasonId, useErrorToast, useInvalidateAll, useUndoableDelete, resourceUndo } from '../hooks';
+import { useDragReorder } from '../lib/dragReorder';
+import { useItemMove } from './page/arrangeCtx';
 import { useUndo } from './UndoProvider';
 
 /** Rows past this collapse behind „alle N anzeigen" — a roll-up over a whole festival is long. */
@@ -70,6 +72,19 @@ export function EventList({
   const cappable = rolledUp.length > 0 && rows.length > PREVIEW_ROWS;
   const fit = useFitCount<HTMLUListElement>(PREVIEW_ROWS, cappable && !expanded);
   const shown = rows.slice(0, fit.limit);
+  const season = useCurrentSeasonId() ?? null;
+  const itemMove = useItemMove();
+  const byId = new Map(events.map((e) => [e.id, e]));
+  // Termine sort by date, so the ⠿ only carries a row away — onto another Bereich or a page.
+  const drag = useDragReorder<number>({
+    mode: 'armed',
+    canDrop: () => false,
+    onReorder: () => {},
+    payload: (id) => {
+      const e = byId.get(id);
+      return e ? { v: 1, what: { kind: 'event', id }, season, page_id: e.page_id, bereich_key: target.bereich_key, label: e.title } : null;
+    },
+  });
 
   const renderEvent = (ev: UpcomingEvent & Partial<EventItem>) => {
     const mine = own.has(ev.id) ? events.find((e) => e.id === ev.id) : undefined;
@@ -78,7 +93,19 @@ export function EventList({
     const start = parseLocal(ev.start_at);
     const detail = whenDetail(ev);
     return (
-      <li key={ev.id} className="group relative flex items-start gap-3 py-2" data-event={ev.id}>
+      <li
+        key={ev.id}
+        className={`group relative flex items-start gap-2 py-2 ${mine && drag.isDragging(ev.id) ? 'opacity-40' : ''}`}
+        data-event={ev.id}
+        {...(mine ? drag.itemProps(ev.id) : {})}
+      >
+        {mine ? (
+          <DragHandle className="mt-1 text-base" title="Ziehen: in einen anderen Termine-Bereich oder auf eine Seite" {...drag.handleProps(ev.id)} />
+        ) : (
+          <span aria-hidden className="invisible mt-1 select-none text-base leading-none">
+            ⠿
+          </span>
+        )}
         {/* Date-less (TBD) events lead the list — they still need scheduling. */}
         <div className="w-11 shrink-0 text-center leading-tight">
           {start ? (
@@ -123,6 +150,16 @@ export function EventList({
         </div>
         {mine && (
           <div className={HOVER_ACTIONS}>
+            {itemMove && (
+              <Btn
+                variant="ghost"
+                title="Verschieben nach …"
+                data-move-row
+                onClick={() => itemMove({ what: { kind: 'event', id: ev.id }, page_id: ev.page_id, bereich_key: target.bereich_key, label: ev.title })}
+              >
+                <MoveIcon className="h-4 w-4" />
+              </Btn>
+            )}
             <Btn variant="ghost" title="Bearbeiten" onClick={() => setEditing(mine)}>
               <PencilIcon className="h-4 w-4" />
             </Btn>

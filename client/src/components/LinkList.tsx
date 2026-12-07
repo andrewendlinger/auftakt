@@ -10,8 +10,10 @@ import type { ItemTarget } from './EventEditor';
 import { withAlpha } from '../lib/colors';
 import { normalizeUrl } from '../lib/url';
 import { ColorSwatchPicker } from './ColorSwatchPicker';
-import { PencilIcon, TrashIcon } from './icons';
+import { MoveIcon, PencilIcon, TrashIcon } from './icons';
+import { useItemMove } from './page/arrangeCtx';
 import {
+  useCurrentSeasonId,
   useInvalidateAll,
   useLinkCategoryOptions,
   useUndoableDelete,
@@ -113,11 +115,21 @@ export function LinkList({
   // inside their category"). The reorder itself still renumbers every row — see useListReorder on
   // why that leaves the other groups where they are.
   const byId = new Map(links.map((l) => [l.id, l]));
-  const drag = useListReorder(links, api.links.reorder, (from, to) => {
-    const a = byId.get(from);
-    const b = byId.get(to);
-    return !!a && !!b && groupOf(a) === groupOf(b);
-  });
+  const season = useCurrentSeasonId() ?? null;
+  const itemMove = useItemMove();
+  const drag = useListReorder(
+    links,
+    api.links.reorder,
+    (from, to) => {
+      const a = byId.get(from);
+      const b = byId.get(to);
+      return !!a && !!b && groupOf(a) === groupOf(b);
+    },
+    (id) => {
+      const l = byId.get(id);
+      return l ? { v: 1, what: { kind: 'link', id }, season, page_id: l.page_id, bereich_key: target.bereich_key, label: l.label } : null;
+    },
+  );
 
   /**
    * The group a drag currently belongs to, or null while none is running. Derived from the rows
@@ -166,6 +178,16 @@ export function LinkList({
       actions={
         <>
           <ColorSwatchPicker value={l.color} onChange={(color) => setColor(l, color)} />
+          {itemMove && (
+            <Btn
+              variant="ghost"
+              title="Verschieben nach …"
+              data-move-row
+              onClick={() => itemMove({ what: { kind: 'link', id: l.id }, page_id: l.page_id, bereich_key: target.bereich_key, label: l.label })}
+            >
+              <MoveIcon className="h-4 w-4" />
+            </Btn>
+          )}
           <Btn variant="ghost" title="Bearbeiten" onClick={() => setEditing(l)}>
             <PencilIcon className="h-4 w-4" />
           </Btn>

@@ -35,7 +35,8 @@ import { Markdown } from './Markdown';
 import { caretPointIn, RichTextEditor, type CaretPoint } from './RichTextEditor';
 import { ColorSwatchPicker } from './ColorSwatchPicker';
 import { CHILD_BAND, TREE, TreeGutterCell, spineColorFor } from './TaskTreeGutter';
-import { PlusIcon, TrashIcon } from './icons';
+import { MoveIcon, PlusIcon, TrashIcon } from './icons';
+import { useItemMove } from './page/arrangeCtx';
 import { PillSelect } from './PillSelect';
 import { InlineInput } from './InlineInput';
 import { EmptyState, Btn, DragHandle, IconButton } from './ui';
@@ -43,6 +44,7 @@ import { Modal, onEnterKey } from './fields';
 import {
   useAllTasks,
   useCommitOnUnmount,
+  useCurrentSeasonId,
   useGuardedAction,
   useInvalidateAll,
   useTaskSortRules,
@@ -153,6 +155,8 @@ interface TaskTableApi {
   startSubtask: (id: number) => void;
   /** A marker after the title — the page chip of a row rolled up from another page. */
   titleAside?: (task: Task) => ReactNode;
+  /** „Verschieben nach …" — absent outside a page view. */
+  requestMove?: (task: Task) => void;
 }
 
 const TaskTableCtx = createContext<TaskTableApi | null>(null);
@@ -289,6 +293,8 @@ export function TaskTable({
   const del = useUndoableDelete();
   const undoablePatch = useUndoablePatch();
   const sortRules = useTaskSortRules();
+  const season = useCurrentSeasonId() ?? null;
+  const itemMove = useItemMove();
   const [sort, setSort] = useState<SortState>(null);
   // Effective ordering: a header click (`sort`) is a temporary single-key override; otherwise
   // follow the configured automatic hierarchy from Settings (empty → leave server order).
@@ -438,6 +444,22 @@ export function TaskTable({
     // nudging one row permanently replaced a hand-curated order with the alphabetical one — no
     // undo entry, unrecoverable (TTU-04). The third header click (TTU-18) is the way back.
     enabled: override === null,
+    // The same grab also carries the row onto another Bereich or page (`components/page/dropTargets.ts`).
+    payload: target
+      ? (id) => {
+          const t = byId.get(id);
+          if (!t) return null;
+          return {
+            v: 1,
+            what: { kind: 'task', id },
+            season,
+            page_id: t.page_id,
+            bereich_key: t.page_id === target.page_id ? target.bereich_key : null,
+            sub: t.parent_id !== null,
+            label: t.title,
+          };
+        }
+      : undefined,
     canDrop: (fromId, toId) => {
       const from = byId.get(fromId);
       const to = byId.get(toId);
@@ -550,6 +572,17 @@ export function TaskTable({
     toggleExpand,
     startSubtask,
     titleAside,
+    requestMove:
+      itemMove && target
+        ? (t) =>
+            itemMove({
+              what: { kind: 'task', id: t.id },
+              page_id: t.page_id,
+              bereich_key: t.page_id === target.page_id ? target.bereich_key : null,
+              label: t.title,
+              sub: t.parent_id !== null,
+            })
+        : undefined,
   };
 
   // The rendered rows: the sorted tree flattened depth-first, minus whatever is folded away.
@@ -871,7 +904,7 @@ function DataCell({ row, columnId }: TaskCellProps) {
   );
 }
 
-/** Trailing row actions: add subtask, colour, delete. Moving to another page is M4-B's „Verschieben". */
+/** Trailing row actions: add subtask, move, colour, delete. */
 function ActionsCell({ row }: TaskCellProps) {
   const api = useTaskTableApi();
   const task = row.original;
@@ -892,6 +925,11 @@ function ActionsCell({ row }: TaskCellProps) {
           onClick={() => api.startSubtask(task.id)}
         >
           <PlusIcon className="h-4 w-4" />
+        </IconButton>
+      )}
+      {api.requestMove && (
+        <IconButton size="sm" title="Verschieben nach …" aria-label="Verschieben nach …" data-move-row onClick={() => api.requestMove?.(task)}>
+          <MoveIcon className="h-4 w-4" />
         </IconButton>
       )}
       <ColorSwatchPicker
