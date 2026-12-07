@@ -29,6 +29,7 @@ import type {
 } from './api/types';
 import { buildTree, type PageTree } from './lib/pageTree';
 import { planTransfers, type TransferPayload } from './lib/transfer';
+import { partialNote, registerTransfer, tokensOf, type TransferRun } from './lib/transferUndo';
 import { postBroadcast } from './lib/broadcast';
 import { retryOnConflict } from './lib/conflict';
 import { errorMessage } from './lib/errors';
@@ -1106,19 +1107,13 @@ export interface TransferRequest {
   leave?: () => (() => void) | void;
 }
 
-export interface TransferOutcome {
-  results: AcrossResult[];
-  /** The request that stopped the run — nothing after it ran; what ran before stays, undoable. */
-  error?: unknown;
-  /** Set when a move reached the target but its source half failed: in both seasons, no undo. */
-  sourceError?: string;
-}
+/** What ran: `error` stopped it (what ran before stays, undoable); `sourceError` is a move now in both seasons. */
+export type TransferOutcome = TransferRun;
 
 /**
  * Run transfers and make them one undoable step: a toast with „Rückgängig", and the same entry on
- * the ⌘Z stack. The undo replays every token newest first; a redo runs the requests again and
- * takes their new tokens. The two-window drop is the second caller (`TransferPayload` →
- * `planTransfers` → this).
+ * the ⌘Z stack (`registerTransfer`). A run that stops partway keeps what went, undoable, and says
+ * so. The two-window drop is the second caller (`TransferPayload` → `planTransfers` → this).
  */
 export function useTransferRunner(): (req: TransferRequest) => Promise<TransferOutcome> {
   const { pushWithToast } = useUndo();
@@ -1151,31 +1146,26 @@ export function useTransferRunner(): (req: TransferRequest) => Promise<TransferO
       };
       const out = await runAll();
       await settle();
-      let tokens = out.results.flatMap((r) => (r.token ? [r.token] : []));
+      const tokens = tokensOf(out.results);
       if (!tokens.length) return out;
-      const entry = {
-        label: req.label,
-        revert: async () => {
-          try {
-            for (const t of [...tokens].reverse()) await api.undoToken(t);
-          } catch (err) {
-            // The server's sentence says why (changed since, already undone); the stack's own toast
-            // only says that it failed.
-            toast.show({ message: errorMessage(err, 'Rückgängig ist nicht möglich.') });
-            throw err;
-          } finally {
-            await invalidate();
-          }
+      const described = await req.describe(out.results);
+      registerTransfer(
+        {
+          label: req.label,
+          total: req.whats.length,
+          rerun: async () => {
+            const again = await runAll();
+            await settle();
+            return again;
+          },
+          undoToken: api.undoToken,
+          settle: invalidate,
+          onUndoFailed: (err) => toast.show({ message: errorMessage(err, 'Rückgängig ist nicht möglich.') }),
+          register: pushWithToast,
         },
-        apply: async () => {
-          const again = await runAll();
-          await settle();
-          tokens = again.results.flatMap((r) => (r.token ? [r.token] : []));
-          if (again.error) throw again.error;
-          if (again.sourceError) throw new Error(again.sourceError);
-        },
-      };
-      pushWithToast(entry, await req.describe(out.results));
+        tokens,
+        out.error ? `${described} — ${partialNote(out.results.length, req.whats.length)}` : described,
+      );
       return out;
     },
     [pushWithToast, toast, invalidate, qc],
