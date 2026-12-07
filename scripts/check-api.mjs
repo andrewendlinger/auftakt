@@ -340,28 +340,27 @@ try {
 
   // ------------------------------------------------- the dashboard's event columns (WP-33)
   //
-  // `upcomingEvents` lists its own columns instead of `e.*`: the dashboard refetches after every
+  // `upcomingEvents` lists its own columns instead of `e.*`: the overview refetches after every
   // write and never renders `notes`. The query returns `unknown[]`, so `e.*` would still compile.
   // Here, not in check:dates, whose per-zone count is documented (docs/ARCHITECTURE.md).
   console.log('\n== the dashboard ships no event notes (WP-33)');
-  if (!skip(ROLLUPS)) {
-    const artist = await ok('POST', '/artists', { name: 'Dashboard' });
+  {
+    const artist = await artistPage('Dashboard');
     await ok('POST', '/events', {
-      artist_id: artist.id,
+      page_id: artist.id,
       type: 'Auftritt',
       title: 'Termin mit Notiz',
       start_at: '2099-09-01',
       all_day: 1,
       notes: '<p>lange Notiz</p>',
     });
-    const dash = await ok('GET', '/dashboard');
+    const dash = await ok('GET', '/dashboard?below=1');
     const row = dash.upcoming.find((e) => e.title === 'Termin mit Notiz');
     check('the event is on the dashboard', row != null, JSON.stringify(dash.upcoming.map((e) => e.title)));
     // `in`, not `== null`: a selected-but-NULL column is still shipped.
     check('no upcoming row carries notes', !dash.upcoming.some((e) => 'notes' in e), JSON.stringify(Object.keys(row ?? {})));
-    // The other half — UpcomingEvent in client/src/api/types.ts: a dropped column is a blank cell.
-    const want = ['id', 'project_id', 'title', 'start_at', 'end_at', 'all_day', 'location',
-      'resolved_artist_id', 'artist_name', 'artist_color', 'project_code', 'project_color'];
+    // The other half — what the Termine Bereich renders: a dropped column is a blank cell.
+    const want = ['id', 'page_id', 'bereich_key', 'type', 'title', 'start_at', 'end_at', 'all_day', 'location'];
     const missing = want.filter((k) => !(k in (row ?? {})));
     check('every column the page renders is there', missing.length === 0, missing.join(', '));
   }
@@ -1052,6 +1051,86 @@ try {
     await ok('DELETE', `/pages/${far.id}`);
     const afterTrash = (await ok('GET', `/tasks?page_id=${top.id}&below=1`)).map((t) => t.title).sort();
     check('a trashed referenced page leaves the roll-up with its subtree', JSON.stringify(afterTrash) === JSON.stringify(['T Rollup', 'T Rollup-Kind']), afterTrash.join(', '));
+  }
+
+  // ------------------------------------------------ the overview rolls up the same way (SPEC §5)
+  // Statistik, Aufmerksamkeit, „Nächste Termine" and the Unterseiten cards all count over a roll-up
+  // scope: the subtree plus referenced pages, each once through a loop, every task whatever its key.
+  console.log('\n== the overview counts over the roll-up scope, each page once (SPEC §1, §5)');
+  {
+    const pad = (n) => String(n).padStart(2, '0');
+    const dayFrom = (n) => {
+      const d = new Date(Date.now() + n * 86400000);
+      return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+    };
+    const cols = await ok('GET', '/custom-columns');
+    const doneValue = JSON.parse(cols.find((c) => c.key === 'status').options).find((o) => o.done).value;
+    const top = await artistPage('Ueberblick');
+    const kid = await projectPage(top.id, 'Ueberblick-Kind');
+    const leaf = await projectPage(kid.id, 'Ueberblick-Blatt');
+    const far = await artistPage('Ueberblick-Fern');
+    const farKid = await projectPage(far.id, 'Ueberblick-Fern-Kind');
+    const stranger = await artistPage('Ueberblick-Fremd');
+    await ok('POST', `/pages/${far.id}/refs`, { under_id: kid.id });
+    await ok('POST', `/pages/${top.id}/refs`, { under_id: farKid.id }); // the loop back to the top
+    // A second Aufgaben Bereich on the top page: its task still counts.
+    const second = { key: 'zweite', kind: 'aufgaben', x: 0, w: 8, y: 9 };
+    const template = JSON.parse((await ok('GET', '/types')).find((t) => t.key === 'kuenstler').template);
+    await ok('PATCH', `/pages/${top.id}`, { layout: [...template, second] });
+
+    await ok('POST', '/tasks', { page_id: top.id, bereich_key: 'zweite', title: 'UB ueberfaellig', due_date: dayFrom(-2) });
+    await ok('POST', '/tasks', { page_id: kid.id, title: 'UB bald', due_date: dayFrom(3) });
+    await ok('POST', '/tasks', { page_id: far.id, title: 'UB fertig', status: doneValue, due_date: dayFrom(-5) });
+    await ok('POST', '/tasks', { page_id: farKid.id, title: 'UB ohne Datum' });
+    await ok('POST', '/tasks', { page_id: leaf.id, title: 'UB Blatt' });
+    await ok('POST', '/tasks', { page_id: stranger.id, title: 'UB fremd', due_date: dayFrom(-1) });
+    const ev = (page, title, start_at) => ok('POST', '/events', { page_id: page.id, type: 'Termin', title, start_at, all_day: 1 });
+    await ev(top, 'UB Termin oben', dayFrom(5));
+    await ev(farKid, 'UB Termin fern', dayFrom(6));
+    await ev(kid, 'UB Termin vorbei', dayFrom(-4));
+    await ev(stranger, 'UB Termin fremd', dayFrom(7));
+
+    const dash = await ok('GET', `/dashboard?page_id=${top.id}&below=1`);
+    const want = [top.id, kid.id, leaf.id, far.id, farKid.id].sort((a, b) => a - b);
+    check('the scope is the subtree and the referenced subtree', JSON.stringify([...dash.scope].sort((a, b) => a - b)) === JSON.stringify(want), JSON.stringify(dash.scope));
+    check('…each page once, through the loop', new Set(dash.scope).size === dash.scope.length, JSON.stringify(dash.scope));
+    const st = dash.stats;
+    check(
+      'Statistik counts every task in scope once, whatever its Bereich',
+      st.total === 5 && st.done === 1 && st.offen === 4 && st.ueberfaellig === 1 && st.baldfaellig === 1 && st.pct === 20,
+      JSON.stringify(st),
+    );
+    const att = dash.attention.map((t) => t.title);
+    check('Aufmerksamkeit lists the overdue then the due-soon task', JSON.stringify(att) === JSON.stringify(['UB ueberfaellig', 'UB bald']), att.join(', '));
+    const up = dash.upcoming.map((e) => e.title);
+    check(
+      '„Nächste Termine" rolls up through the reference, past and foreign events left out',
+      JSON.stringify(up) === JSON.stringify(['UB Termin oben', 'UB Termin fern']),
+      up.join(', '),
+    );
+    const cardIds = Object.keys(dash.cards).map(Number).sort((a, b) => a - b);
+    check('a card for every page in scope but the page itself', JSON.stringify(cardIds) === JSON.stringify(want.filter((id) => id !== top.id)), JSON.stringify(cardIds));
+    check('a card counts its own roll-up', dash.cards[leaf.id]?.total === 1 && dash.cards[leaf.id]?.children === 0, JSON.stringify(dash.cards[leaf.id]));
+    // Every page on the loop reaches every other, so each card holds the whole loop — once.
+    check('…and a loop does not inflate it', dash.cards[far.id]?.total === 5 && dash.cards[far.id]?.children === 1, JSON.stringify(dash.cards[far.id]));
+
+    const own = await ok('GET', `/dashboard?page_id=${top.id}`);
+    check('without below=1 the overview is the page alone', JSON.stringify(own.scope) === JSON.stringify([top.id]) && own.stats.total === 1, JSON.stringify(own.stats));
+    check('…but its cards still cover what its Unterseiten can show', Object.keys(own.cards).length === 4, JSON.stringify(Object.keys(own.cards)));
+
+    const rootEvent = await ok('POST', '/events', { page_id: ROOT, type: 'Termin', title: 'UB Festival-Termin', start_at: dayFrom(1), all_day: 1 });
+    const home = await ok('GET', '/dashboard');
+    check('no page_id is the root', home.page_id === ROOT, String(home.page_id));
+    check('…and lists the root’s own events', home.upcoming.some((e) => e.id === rootEvent.id), JSON.stringify(home.upcoming.map((e) => e.title)));
+    const season = await ok('GET', '/dashboard?below=1');
+    const seasonUp = season.upcoming.map((e) => e.title);
+    check('the root’s roll-up holds its own and every page’s events', ['UB Festival-Termin', 'UB Termin oben', 'UB Termin fremd'].every((t) => seasonUp.includes(t)), seasonUp.join(', '));
+
+    await ok('DELETE', `/pages/${far.id}`);
+    const after = await ok('GET', `/dashboard?page_id=${top.id}&below=1`);
+    check('a trashed referenced page leaves the overview with its subtree', after.stats.total === 3 && !after.upcoming.some((e) => e.title === 'UB Termin fern'), JSON.stringify(after.stats));
+    const gone = await req('GET', `/dashboard?page_id=${far.id}`);
+    check('the overview of a trashed page is a 404', gone.status === 404, String(gone.status));
   }
 
   // ------------------------------------------------------------ the Papierkorb by batch (C4)

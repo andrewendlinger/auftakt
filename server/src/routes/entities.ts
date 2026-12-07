@@ -5,12 +5,12 @@ import { flatBereiche, isBereichKey } from '../lib/bereiche';
 import { crudRouter } from '../lib/crud';
 import { parseCustomValues } from '../lib/customValues';
 import { copyRow, leadingSortOrder } from '../lib/items';
-import { ensureBereich, layoutOf, livePage, rollupScope } from '../lib/pages';
+import { ensureBereich, layoutOf, livePage, requestScope } from '../lib/pages';
 import type { ContentKind } from '../lib/bereiche';
 import { listEvents, listOnPages, listTasks } from '../lib/queries';
 import { transaction } from '../lib/sqlite';
 import { openBatch, restoreBatch, trashRows } from '../lib/trash';
-import { HttpError, numParam as num, orderParam, scopeParam } from '../lib/query';
+import { HttpError, belowParam, numParam as num, orderParam, scopeParam } from '../lib/query';
 
 /*
  * The `writable`/`required` lists below are mirrored by the `…Create`/`…Update` types in
@@ -20,17 +20,9 @@ import { HttpError, numParam as num, orderParam, scopeParam } from '../lib/query
  * anything not on the list without a word).
  */
 
-/**
- * The pages a list covers: `?page_id=` alone is that page's own rows; with `&below=1` the page's
- * roll-up scope (`rollupScope`); no `page_id` is the whole season. A missing or trashed page lists
- * nothing rather than failing open to every row.
- */
+/** The pages a list covers — `requestScope`: `?page_id=`, `&below=1` for the roll-up, none = the season. */
 function pagesOf(req: Request): number[] | undefined {
-  const id = num(req.query.page_id);
-  if (id === undefined) return undefined;
-  const db = getDb();
-  if (!db.prepare('SELECT 1 FROM pages WHERE id = ? AND deleted_at IS NULL').get(id)) return [];
-  return req.query.below === '1' || req.query.below === 'true' ? rollupScope(db, id) : [id];
+  return requestScope(getDb(), num(req.query.page_id), belowParam(req.query.below));
 }
 
 const MOVE_VIA_TRANSFER = 'Ein Eintrag wechselt die Seite über „Verschieben“.';

@@ -94,22 +94,78 @@ export function liveSubtree(db: Database, id: number): number[] {
  * deduplicated by a visited set.
  */
 export function rollupScope(db: Database, id: number): number[] {
-  const children = db.prepare('SELECT id FROM pages WHERE parent_id = ? AND deleted_at IS NULL ORDER BY sort_order, id');
-  const refs = db.prepare(
-    `SELECT r.page_id AS id FROM page_refs r JOIN pages p ON p.id = r.page_id
-      WHERE r.under_id = ? AND p.deleted_at IS NULL ORDER BY r.page_id`,
-  );
-  const out = [id];
-  const seen = new Set(out);
-  for (let i = 0; i < out.length; i++) {
-    const next = [...(children.all(out[i]!) as Array<{ id: number }>), ...(refs.all(out[i]!) as Array<{ id: number }>)];
-    for (const r of next) {
-      if (seen.has(r.id)) continue;
-      seen.add(r.id);
-      out.push(r.id);
-    }
-  }
-  return out;
+  return treeIndex(db).scope(id);
+}
+
+/** The live tree and its references, read once — for reads that need many pages' scopes. */
+export interface TreeIndex {
+  /** Live direct children, in their order. */
+  children(id: number): number[];
+  /** `rollupScope` over this snapshot. */
+  scope(id: number): number[];
+  /** The same pages in reading order — depth-first, a page's children before the pages shown under it. */
+  walk(id: number): Array<{ id: number; depth: number }>;
+}
+
+export function treeIndex(db: Database): TreeIndex {
+  const kids = new Map<number, number[]>();
+  const shown = new Map<number, number[]>();
+  const add = (m: Map<number, number[]>, k: number, v: number): void => {
+    const list = m.get(k);
+    if (list) list.push(v);
+    else m.set(k, [v]);
+  };
+  const pages = db
+    .prepare('SELECT id, parent_id FROM pages WHERE deleted_at IS NULL AND parent_id IS NOT NULL ORDER BY sort_order, id')
+    .all() as Array<{ id: number; parent_id: number }>;
+  for (const p of pages) add(kids, p.parent_id, p.id);
+  // Only the shown page's liveness matters: the page it is shown under is reached by the walk,
+  // which never enters a trashed page.
+  const refs = db
+    .prepare(
+      `SELECT r.page_id, r.under_id FROM page_refs r JOIN pages p ON p.id = r.page_id
+        WHERE p.deleted_at IS NULL ORDER BY r.page_id`,
+    )
+    .all() as Array<{ page_id: number; under_id: number }>;
+  for (const r of refs) add(shown, r.under_id, r.page_id);
+  const next = (id: number): number[] => [...(kids.get(id) ?? []), ...(shown.get(id) ?? [])];
+  return {
+    children: (id) => kids.get(id) ?? [],
+    scope(id) {
+      const out = [id];
+      const seen = new Set(out);
+      for (let i = 0; i < out.length; i++) {
+        for (const n of next(out[i]!)) {
+          if (seen.has(n)) continue;
+          seen.add(n);
+          out.push(n);
+        }
+      }
+      return out;
+    },
+    walk(id) {
+      const out: Array<{ id: number; depth: number }> = [];
+      const seen = new Set<number>();
+      const visit = (p: number, depth: number): void => {
+        seen.add(p);
+        out.push({ id: p, depth });
+        for (const n of next(p)) if (!seen.has(n)) visit(n, depth + 1);
+      };
+      visit(id, 0);
+      return out;
+    },
+  };
+}
+
+/**
+ * The pages a request covers: `page_id` alone is that page, with `below` its roll-up scope, and no
+ * `page_id` is the whole season (undefined). A missing or trashed page covers nothing rather than
+ * failing open to every row.
+ */
+export function requestScope(db: Database, pageId: number | undefined, below: boolean): number[] | undefined {
+  if (pageId === undefined) return undefined;
+  if (!db.prepare('SELECT 1 FROM pages WHERE id = ? AND deleted_at IS NULL').get(pageId)) return [];
+  return below ? rollupScope(db, pageId) : [pageId];
 }
 
 /** What the home tree forbids of showing `page` also under `underId`, or null. */

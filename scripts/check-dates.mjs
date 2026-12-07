@@ -55,7 +55,6 @@ const { check, count } = createCheck(MARKERS.narrow);
  * deleted, and prints why it did not run.
  */
 const SEASON_COPY = 'M3-C: the season copy is rebuilt for the page tree; until then copySeasonData refuses';
-const DASHBOARD = 'M3-C: the dashboard still reads the v1 tables until its page-tree rebuild';
 /**
  * @param {string} what
  * @param {string} reason
@@ -267,7 +266,7 @@ try {
     // The 14-day split is the client's (lib/eventGroups.ts, check:unit). The server owns the *today*
     // edge — „from today onwards, running multi-day events included" — which a bare date('now') gets
     // wrong both ways: Kiritimati would let „gestern" in, Midway would drop „heute".
-    if (!skip('the dashboard window (SDL-10)', DASHBOARD)) {
+    {
       const mk = (title, start_at, /** @type {string | null} */ end_at = null) =>
         api('POST', '/events', { page_id: artist.id, type: 'Auftritt', title, start_at, end_at, all_day: 1 });
       await mk('heute', dayOffset(0));
@@ -277,7 +276,7 @@ try {
       await mk('spaet', dayOffset(400));
       // „Datum offen" carries no date and therefore no all_day either (lib/eventTime.ts).
       await api('POST', '/events', { page_id: artist.id, type: 'Auftritt', title: 'offen', start_at: null, all_day: 0 });
-      const dash = await api('GET', '/dashboard');
+      const dash = await api('GET', `/dashboard?page_id=${artist.id}`);
       const titles = dash.upcoming.map((e) => e.title);
       check('the list includes an event starting today (SDL-10)', titles.includes('heute'), titles.join(', '));
       check('the list excludes yesterday (SDL-10)', !titles.includes('gestern'), titles.join(', '));
