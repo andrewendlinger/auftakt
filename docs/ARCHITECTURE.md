@@ -276,8 +276,11 @@ carries its parent's `page_id` and `bereich_key`. A task's `bereich_key` PATCH r
 lowest, trashed and archived included — so it leads every list there and no restore comes back tied
 with it (WP-32). `erledigt_am` is derived in the `transform`; a body may send it only as the agreeing
 pair the undo stack restores (SDL-02). „Done" is the Status option with `done: true`
-(`doneStatusValue`); done tasks leave the default list after `ARCHIVE_AFTER_DAYS` (30), and any
-`scope` but exactly `archive` or `all` hides the archive (SDL-04).
+(`doneStatusValue`), and a stamp is a completion date only while its task is done: moving the flag
+stamps the tasks it reaches unless they carry one and clears none, so its way back finds the real
+dates — which is why every reader asks the status before the stamp. Done tasks leave the default
+list after `ARCHIVE_AFTER_DAYS` (30), and any `scope` but exactly `archive` or `all` hides the
+archive (SDL-04).
 
 `DELETE /tasks/:id/tree` and `POST …/tree/restore` take a task with its live subtasks (archived too,
 TTU-05) as one batch via `liveSubtreeIds`; the client's `descendantsOf` mirrors that walk for the
