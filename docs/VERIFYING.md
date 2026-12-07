@@ -830,6 +830,13 @@ verified by hand, and the gate itself is written from this list.
   has really gone somewhere (`popover.ts`), which leaves a genuine page scroll closing the menu as
   before. Withholding that one event from the hook took the forced repro from 12/12 to 0/8, and the
   fix takes it to 0/12 with the unforced reopen rate going from 6/30 to 0/20.
+- **…and „stationary" means under a pixel, not zero.** The clamp snaps `scrollLeft` to whole
+  pixels while the width it gives back is fractional, so the pill lands up to just under a pixel
+  off. A half-pixel threshold is the one closer that fits CI's red on both attempts of run
+  `47925184715` — Linux font metrics, every macOS run green, the rounded pill `729 → 729`. Repro on a
+  Mac: a fractional `margin-right` on the editor's input (0.5 px: 4/4 closed) or `letter-spacing`
+  on the table (0.029em and 0.037em gave 0.86 and 0.52 px, 2/2); with the 1 px threshold 0 of 5
+  closed. Compare the pill unrounded — rounding turns half a pixel into a whole one.
 - **…and a reflow that moves the pill with *no* scroll behind it now makes the menu follow, not
   detach (#176).** WP-83's guard closes on a real scroll and holds through the clamp case, but it
   never had a way to notice a layout change that dispatches no `scroll` at all — a column left of

@@ -755,13 +755,16 @@ export async function runColumns(fixtures) {
       }
       return { left: Math.round(w.scrollLeft), sw: Math.round(w.scrollWidth) };
     }, mode);
-  /** Where the pill sits on screen — the reference the hook's own guard decides against. */
+  /**
+   * Where the pill sits on screen — the reference the hook's own guard decides against, unrounded:
+   * the clamp can leave it a fraction of a pixel off, which rounding turns into a whole one.
+   */
   const ccPillBox = () =>
     ccPillIn(CC_TASK, 'Phase')
       .first()
       .evaluate((el) => {
         const r = el.getBoundingClientRect();
-        return { x: Math.round(r.left), y: Math.round(r.top) };
+        return { x: Math.round(r.left * 100) / 100, y: Math.round(r.top * 100) / 100 };
       })
       .catch(() => null);
   /** Park the next task PATCH's answer until `release()`. Same shape as the landing case's. */
@@ -820,11 +823,15 @@ export async function runColumns(fixtures) {
     `Editor ${ccEditorUp}, Menü ${ccMenuUp}, ${ccWrapBefore?.sw}→${ccWrapAfter?.sw} breit, links ${ccWrapBefore?.left}→${ccWrapAfter?.left}`,
   );
   // And the finding. The pill's own position is in the detail because it is the reason: the table
-  // loses exactly what the clamp takes back, so the trigger never moves and the menu was never
-  // out of place — a scroll that moves nothing may not take a menu away mid-Auswahl.
+  // loses what the clamp takes back, to under a pixel, so the trigger does not move and the menu
+  // was never out of place — a scroll that moves nothing may not take a menu away mid-Auswahl.
   check(
     '…und das offene Menü bleibt trotzdem stehen, weil die Pille sich dabei nicht bewegt hat',
-    ccMenuSurvived && !!ccPillBefore && !!ccPillAfter && ccPillBefore.x === ccPillAfter.x && ccPillBefore.y === ccPillAfter.y,
+    ccMenuSurvived &&
+      !!ccPillBefore &&
+      !!ccPillAfter &&
+      Math.abs(ccPillBefore.x - ccPillAfter.x) < 1 &&
+      Math.abs(ccPillBefore.y - ccPillAfter.y) < 1,
     `${ccMenuSurvived ? 'Menü steht' : 'Menü zu'}, Pille ${JSON.stringify(ccPillBefore)} → ${JSON.stringify(ccPillAfter)}`,
   );
   await cc.keyboard.press('Escape');
