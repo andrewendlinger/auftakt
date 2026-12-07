@@ -58,7 +58,7 @@ Two rules keep it true, and both are easy to break by accident:
 
 `npm run check:dates` is the guard. It re-runs the whole API under `TZ=Pacific/Kiritimati` and
 `TZ=Pacific/Midway` — 25 hours apart, so at least one always sits on a different calendar day than
-UTC — and asserts 31 properties per zone. `npm run typecheck` cannot see any of them.
+UTC — and asserts 32 properties per zone. `npm run typecheck` cannot see any of them.
 
 One wart: SQLite cannot alter a column DEFAULT in place, so tables in a pre-existing database still
 carry `DEFAULT (datetime('now'))`. Insert paths therefore write `created_at`/`updated_at`

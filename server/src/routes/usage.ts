@@ -131,14 +131,14 @@ usageRouter.post('/reassign', (req, res) => {
 
   if (field === 'task_status') {
     const done = doneStatusValue(db);
-    // SQLite space format (YYYY-MM-DD HH:MM:SS), matching the transform in entities.ts, so the
-    // string compare behind the archive query stays exact.
+    // Naive local time in the space format, like localStamp() in the entities.ts transform: the
+    // archive cutoff compares it as a string against datetime('now', 'localtime', …).
     const info = db
       .prepare(
         `UPDATE tasks
             SET status = @to,
                 erledigt_am = CASE WHEN @to = @done
-                                   THEN COALESCE(erledigt_am, strftime('%Y-%m-%d %H:%M:%S', 'now'))
+                                   THEN COALESCE(erledigt_am, datetime('now', 'localtime'))
                                    ELSE NULL END,
                 updated_at = datetime('now', 'localtime')
           WHERE status = @from`,
