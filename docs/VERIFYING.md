@@ -2078,8 +2078,7 @@ The sheet is `#/print/p/:id`, one for every page (the legacy print URLs redirect
 
 The v1 fixtures below were carried onto pages with **their ids kept**: a task, contact, event,
 link or text keeps its id; project N is page N, artist N is page 20 + N, and a season-level row
-lives on the root page 20. So „task 29 on `#/project/7`" is task 29 on `#/p/7`. Entries marked
-`[v1 · …]` describe something v2 changed and are rewritten by the case that needs them.
+lives on the root page 20. So „task 29 on `#/project/7`" is task 29 on `#/p/7`.
 
 - **The tree.** Root **20** „Demofest 2026" (Festival); Künstler **21–25** = artists 1–5
   (Nordlicht Quartett, Ana Belém Trio, Kollektiv Halbton, Jonas Wehrmann, Ensemble Weitwinkel);
@@ -2276,42 +2275,33 @@ lives on the root page 20. So „task 29 on `#/project/7`" is task 29 on `#/p/7`
   („Save-the-Date verschickt") is season-wide, so that cell is **empty**. The pair that makes the
   boundary visible without naming a date is **4 against 53**: both are done children of task 1, 4
   finished three days ago and is rendered, 53 finished past the cutoff and is not.
-- [v1 · rewrite for the root page] **The dashboard's „Nächste Termine" has three blocks, and which one a row is in is the
-  assertion**: event 8 under „Datum offen", then 2/5/1/10/11 inside the 14 days, then 4/3/7 under
-  „Danach". Event 10 is the one to check after touching the split: it starts at 23:00 on day 14
-  and ends at 01:00 on day 15, and it belongs to the *near* block, because a row is bucketed by
-  its **start** day. All three blocks cap at 8 rows, but **none of them collapses on the demo** —
-  the largest holds five — so „+ N weitere anzeigen" is not reachable here without POSTing more
-  events first. Event 6 is nine days past and event 9 is soft-deleted; **both must be
-  absent**, and either one appearing is a real bug, not a fixture quirk. Assert on block
-  membership, not on a total — the event fixtures grow. And every offset is relative to the
-  **seed day**, so a `.demo` built days ago drifts rows across the window boundary; rebuild with
-  `npm run demo` first. Event 11 („Team-Sitzung Saisonplanung") is season-level (WP-47): its
-  roll-up row links to `#/dashboard`, not to an artist or project page — a `/artist/null` href
-  there is the regression WP-48 fixed, not a fixture quirk.
+- **The root's „Nächste Termine" is one list: page 20's own Termine and the ones rolled up from
+  below.** Rows without a date come first, „Datum offen" in the date column (event 8), then every
+  row by its **start** — so the overnight event 10 (23:00 to 01:00) sorts by the day it begins.
+  There are no blocks and no window: 8, 2, 11, 5, 1, 10, 4, 3, 20, 7, 21, and the fixed-height
+  Bereich shows what fits before „alle 11 anzeigen" (`[data-show-all]`). Event 6 is nine days past
+  and event 9 is in the Papierkorb; **both must be absent**, and either one appearing is a real
+  bug. Event 11 („Team-Sitzung Saisonplanung") is the root's own row — editable, with its ⠿ and no
+  chip. A rolled-up row is read-only and carries its page: the code badge where the page has one
+  (NQ1 → `#/p/1`), else `[data-page-chip]` with the page's icon and name (event 4 → `#/p/22`).
+  Nothing here links to `#/dashboard`. Assert membership and order, not the total — the fixtures
+  grow — and rebuild a `.demo` seeded on another day first: every date is relative to the seed.
 - **The „Fortschritt" tile is a Statistik Bereich's, and two demo pages have one: page 3 and
   page 10** (`[data-bereich="statistik"]`, both without roll-up). Page 3's is the CCL-04 fixture:
   archived task 25 sits there, so its `scope=all` and `scope=live` counts differ.
-- [v1 · rewrite: own layouts are 20, 21, 22, 1, 3, 10, 11, 12] **Artists 2 and 5 and projects 3 and 10 ship their own `layout`; artists 1/3/4 and every other
-  project are `NULL`** and follow the `artist_layout`/`project_layout` template (WP-25). So the two
-  states are both on the demo — and a check that arranges one artist must assert against a
-  *different* one, because asserting against artist 2 proves nothing. Artist 2 also un-hides
-  `stats` **and tombstones `aufmerksamkeit`** (`hidden: true`, WP-45) — so its „+ Bereich" picker
-  starts with „Braucht Aufmerksamkeit" on offer, and `aufmerksamkeit` is *not* in its
-  `[data-section]` list. Artist 5 and project 10 are WP-78's, and they are about *length* rather
-  than about a branch — see „field sizes" below.
-- [v1 · rewrite: root 20's layout] **The demo seeds `dashboard_layout` with the season sections opted in** — `termine` full-width
-  after the roll-up, `kontakte`+`links` as a half pair. On any *non-demo* database all three ship
-  `defaultHidden`: not in `[data-section]`, only in the „+ Bereich" picker. To drive the
-  picker-restore path on the demo, blank the layout first
-  (`PATCH /api/settings {"dashboard_layout": []}` — a real JSON array; a string is a 400,
-  „muss eine Liste sein") and reload; the three then start hidden like everywhere else. **Or seed
-  that state instead of patching it: `AUFTAKT_DEMO_FRESH=1 npm run demo`** builds the same
-  fixtures without `dashboard_layout` *and* without `artist_layout_saved` (#70) — the seeder
-  prints „Erstlauf-Modus" when it took that branch, and no other row differs.
-  „Saison-Termine" (`termine`, editable) and
-  „Nächste Termine" (`events`, read-only roll-up) are different sections — asserting a created
-  event into the roll-up or a roll-up row into the editable list fails against working code.
+- **Own layouts are 20, 21, 22, 1, 3, 10, 11 and 12; every other page follows its type's template**
+  (`layout` NULL, see „The page tree" above). Both states are on the demo, and a case that changes
+  one page must read a *different* one: arranging follower 2 and reading page 2 proves nothing
+  about the template — follower 4 must not have moved. Page 22 (Ana Belém Trio) adds a rolled-up
+  „Wichtige Termine" the Künstler template has none of; pages 25 and 10 are WP-78's and are about
+  *length* — see „Field sizes" below.
+- **Root 20 carries its own layout: the Festival template plus „Saison-Kontakte" (`kontakte`), the
+  Notiz „Saison-Motto" (`cs1`), „Wichtige Dokumente" (`cs2`) and two Unterseiten lists
+  („Festival-Projekte", „Spielstätten").** A new season's root follows the template instead. Seed
+  that state rather than patching it: `AUFTAKT_DEMO_FRESH=1 npm run demo` builds the root on the
+  template and leaves out the season-level contact, text and link-list rows only the own layout has
+  a Bereich for — the seeder prints „Erstlauf-Modus" when it took that branch. On the normal demo
+  `PATCH /api/pages/20 {"layout": null}` answers 409: it would hide the season's contact.
 - **A root-page item's search hit navigates to `#/`** (the contact „Greta Simoneit" on the demo):
   the root page is `#/`, never `#/p/20`, so asserting a `#/p/:id` there fails against working code.
 - **The landing page's three seasons are a three-way fixture, and 2027 is the one that
@@ -2329,15 +2319,19 @@ lives on the root page 20. So „task 29 on `#/project/7`" is task 29 on `#/p/7`
   whose two rows live inside the section, *not* in `landing.documents` — two rows so the
   within-section drag has somewhere to go (WP-50). The Notiz carries a `**bold**` run, an emoji and
   a Markdown link, so „the note is rendered, not printed as source" is assertable on it.
-- [v1 · rewrite: `[data-tile]`, `layoutOf`] **A layout assertion reads `[data-section]`/`[data-width]`, not the headings** — the arranger
-  stamps both on every rendered section, and in arrange mode the in-card heading is hidden anyway.
-- [v1 · rewrite: templates] **The demo seeds `artist_layout_saved` but leaves `artist_layout` unset** (both unset under
-  `AUFTAKT_DEMO_FRESH`), so „Gespeichertes Layout anwenden" is live from the first run while
-  „Auf Standard zurücksetzen" starts disabled.
-  The two are separate stores — asserting one after writing the other is how you prove the split.
-- [v1 · rewrite: `[data-template-menu]`, Seitenbaum trap 8] **The layout menu is a portal at `[role="menu"]`, not a child of the toolbar.** Its rows are
-  `[role="menuitem"]`; the heading and status line are its first two `div`s. It closes on Escape
-  (capture-phase, from `useAnchoredPopover`) and on a click on the `.fixed.inset-0` backdrop.
+- **A layout assertion reads `[data-tile]` and the server's layout, not the headings.** `[data-tile]`
+  is a top-level tile only — a Gruppe's children are `[data-group-child]`, and `[data-bereich]` is on
+  both (page 10: 13 tiles, 16 Bereiche) — and the stored order is `layoutOf`'s, by `y` then `x`. A
+  heading is the Bereich's title, which the user renames and two Bereiche of one kind can share,
+  and its `innerText` is CSS-uppercased.
+- **A page's layout and its type's template are two stores.** „Auf Vorlage zurücksetzen" writes the
+  page's `layout` NULL; „Als Vorlage für alle … übernehmen" writes the type's `template`
+  (`GET /api/types`) and hands the page back to it. Asserting one after writing the other is how
+  you prove the split. On a page that follows its template both items are disabled (page 4); on
+  one with its own layout both are live (pages 1, 20).
+- **The template marker's menu is a `Panel`**: `[data-template-marker]` opens
+  `[data-panel="template-menu"]` (`role="menu"`, items `[data-menu-item="adopt-template"]` and
+  `[data-menu-item="reset-template"]`), portalled like every menu — Seitenbaum trap 8.
 - **„Künstler" is the Künstler type's name and plural**, renamed on `#/einstellungen/typen`
   (`[data-type-tab="kuenstler"]`, then `[data-type-field="name"|"plural"]`, which write on Enter or
   blur). The name reaches the page kicker and the sidebar's type counter (`[data-type-counts]`); the
@@ -2347,9 +2341,10 @@ lives on the root page 20. So „task 29 on `#/project/7`" is task 29 on `#/p/7`
 - **The page kicker (`[data-kicker]`) has no ✎ and no `[data-label]`.** It renders the type's name
   and then the code badge, so read its first text node — and read `textContent`, since it is
   CSS-uppercased. Rename the type on „Seitentypen", or by `PATCH /api/types/:id`.
-- [v1 · rewrite: Bereich removal (BE)] **An *empty* custom widget's 🗑 deletes straight away** — `nonEmptyKeys` is what routes it to the
-  „Bereich löschen" dialog, so a script that waits for „In den Papierkorb" after binning a fresh
-  widget times out against working code.
+- **An empty Bereich's remove button (`[data-remove="<key>"]`, edit mode) removes it at once** — no
+  dialog, a toast „… entfernt" with Rückgängig. Only a Bereich with entries opens
+  `[data-remove-bereich-dialog]`, so a script that waits for the dialog after removing an empty one
+  times out against working code. Page 10's `termine` is the empty one BE removes.
 - **Project 1's notes contain a Markdown table**, so `thead` first matches *that*, not the task
   table. Project 1 also shares its name with its opening concert, so a text match there hits the
   page heading rather than the event row.
@@ -2579,13 +2574,15 @@ lives on the root page 20. So „task 29 on `#/project/7`" is task 29 on `#/p/7`
 - **`paletteFor('Deadline')` is `#fee2e2`, the same colour `LEGACY_EVENT_COLORS` holds for it**, so
   „Deadline" cannot distinguish the two code paths. „Termin" can (legacy `#e2e8f0` vs palette
   `#dcfce7`).
-- [v1 · rewrite: `[data-remove-bereich-dialog]`] **Removing a *filled* built-in opens the „Bereich entfernen" confirm** (WP-45 — the old
-  „Bereich ist nicht leer" refusal is gone), whose overlay eats every following click until
-  „Entfernen" or „Abbrechen" is pressed. An *empty* built-in skips the dialog and removes at
-  once, with an undo toast. An *empty* custom widget skips the dialog entirely.
-- [v1 · rewrite: `[data-add-bereich]` is inside edit mode] **„+ Bereich" is in the toolbar *outside* edit mode** (WP-45). A script that infers arrange
-  mode from that button's presence is wrong now — the mode signal is „✓ Fertig" vs
-  „✎ Bereiche bearbeiten", or the strip (`.section-title` hidden, dashed outlines).
+- **Removing a Bereich with entries opens „Bereich entfernen"** (`[data-remove-bereich-dialog="<key>"]`),
+  whose overlay takes every click until `[data-remove-confirm]` or „Abbrechen". It offers moving
+  the entries to another Bereich of the kind (`[data-remove-entries="move"]`, the default, the
+  target in `select[data-remove-to]`) or deleting them; the last Bereich of its kind
+  (`[data-last-of-kind]`) offers only deleting, as one Papierkorb batch. Its count includes archived
+  tasks (Seitenbaum trap 15).
+- **„+ Bereich" (`[data-add-bereich]`) exists only in edit mode.** The mode signal is
+  `[data-grid][data-editing="true"]` (`editingGrid()`), entered by `editMode()` and left by „Fertig"
+  or Escape; the catalog's kinds are `[data-catalog-kind]`.
 - **An undo toast appears a React tick *before* the section unmounts.** The toast's setState and
   TanStack's cache notification land in different batches, so asserting a `[data-section]` is
   gone right after `toast.waitFor()` races the second batch and fails against working code. Wait
@@ -2644,12 +2641,13 @@ corrections to the ones above.
   Kategorie" is the whole of every link list — which is what those surfaces look like in the field,
   and the opposite of every other page on the demo. What *is* present in field proportion is the
   **comment**: 36 of the 45 carry one, against 149 of 184 in the field.
-- [v1 · rewrite: page 10's layout above] **Its stored layout has 16 entries, ten of them `cs<id>`** — the customer's biggest is 18, and 17
-  of his 30 artist/project pages carry one at all, where the demo had two of 6 and 3. That is the
-  page for „alles zurücksetzen", the arranger's drag rail and the picker at real length. The ten
-  widgets are `custom_sections` 6–15; four of them are `links` widgets holding 26 documents between
-  them (the customer hangs 30 of one season's 44 links off sections, and across his installation
-  sections carry 41 % of every link he files; the demo had four).
+- **Its own layout has 13 tiles, and three more Bereiche in the Gruppe „Organisation"**: `aufgaben`,
+  `aufgaben2`, `kontakte`, an empty `termine`, four Links lists (`cs6`, `cs9`, `cs10`, `cs14`,
+  holding links 18–43, 26 between them), three Notizen (`cs12`, `cs13`, `cs15`), the Gruppe `orga`
+  (`cs7`, `cs8`, `cs11`) and a `statistik`. That is the page for the grid at real length — edit
+  mode, the catalog, removal with entries. The customer's biggest page has 18 sections, 17 of his
+  30 artist/project pages carry an arrangement of their own, and he hangs 30 of one season's 44
+  links off sections (41 % of every link across his installation).
 - **`#/p/11` („EW2 · Nachwuchsreihe") is the unsorted, statusless page.** Its `status` is
   **NULL** — 8 of the customer's 10 projects have none, so „every project wears a status pill" was
   a demo artefact, and this is the page to check what a missing pill does to a header or a print
