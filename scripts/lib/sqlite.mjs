@@ -1,13 +1,11 @@
-// The gates' raw door into a season file — a mirror of the two helpers in
-// `server/src/lib/sqlite.ts` the gates need, in plain JS because they run under plain Node.
-// Same defaults as the server's `openDb`, so a gate reading beside the running server waits on
-// a lock exactly the way the server's own second connections do.
+// The gates' raw door into a season file: a plain-JS mirror of two helpers in
+// `server/src/lib/sqlite.ts`, with the server's `openDb` defaults so a gate waits on a lock the
+// way the server's own second connections do.
 import { DatabaseSync } from 'node:sqlite';
 
 /**
- * better-sqlite3's `new Database(path, { readonly })` on node:sqlite. Typed `any`, as the
- * untyped `require('better-sqlite3')` it replaces was — the gates read rows by shape, and
- * one passes a path out of a fixture object built up from `{}`.
+ * better-sqlite3's `new Database(path, { readonly })` on node:sqlite. Typed `any`: the gates read
+ * rows by shape, and one passes a path out of a fixture object built up from `{}`.
  * @param {any} path
  * @param {{ readonly?: boolean }} [opts]
  * @returns {any}

@@ -1,16 +1,9 @@
 /**
- * Regression guard for the backup/import path (WP-D) — a standalone script that boots the real
- * server against a throwaway data dir and drives the /api/backup endpoints over HTTP.
- *
- * It covers the parts that can be checked without a GUI. The Electron half —
- * dialogs, relaunch, the Windows crash — stays in docs/BACKUP-TESTING.md.
- *
- * **Standalone by decision, not by default.** This file used to open „there is no test framework
- * in this repo"; that has been false since 2026-08-06, when going commercial reversed it („No
- * test framework — REVERSED", `docs/DECISIONS.md`). That reversal added Vitest over the pure
- * modules and a committed browser gate, and left these scripts „exactly as they are". Nothing
- * here is to be ported into Vitest — a backup is a directory of real files written by a real
- * server, and a suite that mocked either would assert the same names about nothing.
+ * Regression guard for the backup/import path (WP-D): boots the real server against a throwaway
+ * data dir and drives /api/backup over HTTP. The Electron half — dialogs, relaunch, the Windows
+ * crash — stays in docs/BACKUP-TESTING.md. Standalone by decision (docs/DECISIONS.md „No test
+ * framework — REVERSED"): a backup is a directory of real files from a real server, so nothing
+ * here is to be ported into Vitest.
  *
  *   npm run check:backup
  */
@@ -41,14 +34,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = 4319; // not 4317: never collide with a dev server the user has running
 const api = (p) => `http://localhost:${PORT}/api/${p}`;
 
-/**
- * Refuse to run when something already holds :4319.
- *
- * Without this the script happily talks to whatever answers there — typically a leaked `tsx
- * watch` supervisor from an earlier run or another session, still pointing at a long-deleted
- * temp data dir. The run then fails at the second-season fixture with `no such table: artists`,
- * which reads as a product bug and is not one. Fail here instead, naming the real problem.
- */
+/** Refuse to run when something already holds :4319 (see `lib/ports.mjs`). */
 await requireFreePorts(
   [PORT],
   (port) =>
@@ -56,8 +42,7 @@ await requireFreePorts(
     `      früheren Lauf. Dieser Lauf würde gegen dessen (gelöschtes) Datenverzeichnis\n` +
     `      prüfen und mit „no such table“ scheitern.\n` +
     `      Beenden mit:  lsof -ti tcp:${port} | xargs kill`,
-  // Only IPv4: what answers on :4319 is an Express, which binds `127.0.0.1` explicitly. The
-  // `::1` probe `check-browser` also runs is there for Vite, which binds that and only that.
+  // Only IPv4: what answers on :4319 is an Express, which binds `127.0.0.1`.
   { hosts: ['127.0.0.1'] },
 );
 
@@ -69,17 +54,15 @@ mkdirSync(backupDir, { recursive: true });
 const { check, count } = createCheck();
 
 /**
- * `Response.json()` is typed `Promise<unknown>` and every assertion below reads a field off the
- * result; narrowing each would mean restating the API's response shape inside the script whose
- * job is to catch the server disagreeing with it.
+ * `any`, as in `lib/http.mjs`: narrowing would restate the response shapes this script checks.
  * @returns {Promise<{ status: number, body: any }>}
  */
 async function post(path, body) {
   return request(api(path), { method: 'POST', body: body ?? {} });
 }
 
-// The temp dirs go with the group: the server re-creates its data dir on the next registry
-// write (saveRegistry mkdirs it), which is why `shutdown` waits for it to be gone first.
+// The temp dirs go with the group; `shutdown` waits for it first, since the server re-creates its
+// data dir on the next registry write.
 const { adopt, shutdown } = group({
   graceMs: 2000,
   cleanup: () => {
@@ -127,10 +110,8 @@ const second = (await post('seasons', { label: 'Zweite Saison' })).body;
   db.close();
 }
 
-// A hand-installed announcement (WP-63). It lives in `seasons.json` and nowhere else — no route
-// writes it, which is exactly why its survival has to be asserted here: there is no season
-// database to carry it, and „ride along in backups automatically" is the reason the registry was
-// chosen over the settings table in the first place. Written directly, the way the real one is.
+// A hand-installed announcement (WP-63): it lives only in `seasons.json`, written by no route, so
+// its survival in backups is asserted here. Written directly, the way the real one is.
 {
   const reg = JSON.parse(readFileSync(join(dataDir, 'seasons.json'), 'utf8'));
   reg.announcements = [{ id: 'testfest', title: 'Testfest', body: 'Eine Zeile.', date: '03-14' }];
@@ -151,10 +132,8 @@ for (const s of seasons) {
   check(`  ${s.file} contains rows (WAL captured)`, n > 0, `${n} artists`);
 }
 
-// The registry copy has to be the registry, not just a file of the right name: restoring is a
-// hand copy over the data directory, so anything living only in `seasons.json` — the landing
-// content, the season terms, and since WP-63 the announcements and what has already been seen —
-// is only as safe as this copy.
+// The registry copy must be the registry, not just a file of that name: the landing content,
+// season terms and announcements (WP-63) are only as safe as this copy.
 {
   const copied = JSON.parse(readFileSync(join(point, 'seasons.json'), 'utf8'));
   check(
@@ -170,10 +149,8 @@ for (const s of seasons) {
 }
 
 // --- [1c] the folder explains itself: sub-folders, README, MANIFEST (WP-41) ---
-// The customer's complaint was that the backup folder is unreadable, so these two files and
-// the sub-folder split are the deliverable, not decoration. The CRLF/BOM assertions are the
-// load-bearing part: the folder sits on a Windows machine in Google Drive, and without them
-// Notepad shows one endless line of mojibake — which is the state this package fixes.
+// These files are the deliverable. The CRLF/BOM assertions are load-bearing: without them Notepad
+// shows the customer's README as one line of mojibake.
 check(
   'restore points live under backups/',
   (point ?? '').startsWith(join(backupDir, 'backups') + sep),
@@ -181,9 +158,8 @@ check(
 );
 
 /**
- * Read a file the app wrote for the customer, asserting the Windows encoding it needs.
- * The existence check comes before the read: a missing file must be a red line in this list,
- * not an ENOENT stack that takes the remaining assertions down with it.
+ * Read a file the app wrote for the customer, asserting the Windows encoding it needs. Existence
+ * first, so a missing file is one red line, not an ENOENT that takes the rest down.
  */
 function windowsDoc(name, path) {
   if (!existsSync(path)) {
@@ -202,24 +178,19 @@ function windowsDoc(name, path) {
 const readme = windowsDoc('README.txt', join(backupDir, 'README.txt'));
 check('README explains the restore (data dir + the -wal trap)', /%APPDATA%/.test(readme) && /-wal/.test(readme));
 check('README does not mention flat backups it has none of', !readme.includes('auftakt-<Zeitstempel>.db'));
-// The same rule one folder over (WP-70, F8), and the state a real installation was audited in:
-// nothing has imported yet, so there is no pre-import/ — and a README that names one sends the
-// reader looking for a folder that is not there, on the day his data is gone. The premise is
-// asserted alongside the text, so this can never pass because the fixture stopped producing it.
+// WP-70 (F8): nothing has imported yet, so the README must not name a pre-import/ folder. The
+// premise is asserted too, so this cannot pass because the fixture changed.
 check(
   'README does not name a pre-import folder it has none of',
   !existsSync(join(backupDir, 'pre-import')) && !readme.includes('pre-import'),
 );
-// Since WP-68 step 5 names the data directory outright instead of describing where it usually
-// lives. It is the one line the reader has to act on with no app in front of him, and a wrong
-// path there sends him somewhere real and empty. Only *this* machine's rendering is reachable
-// from here — the other platform's is covered by client/src/lib/backupDocs.test.ts.
+// Step 5 names the data directory outright (WP-68). Only this platform's rendering is reachable
+// here; the other is in client/src/lib/backupDocs.test.ts.
 check('README names this machine’s data directory', readme.includes(dataDir), dataDir);
 
 const manifest = windowsDoc('MANIFEST.txt', join(point, 'MANIFEST.txt'));
-// The whole point of the manifest: the season NAME, which the file names cannot carry.
-// Compared as strings, not as a built regex: a label may legally contain ( + [ * , which would
-// either throw and abort the run or silently loosen the assertion.
+// The manifest's point: the season NAME, which file names cannot carry. Compared as strings — a
+// label may contain regex metacharacters.
 for (const s of seasons) {
   const line = manifest.split('\r\n').find((l) => l.includes(s.file));
   check(`  MANIFEST names ${s.file} → „${s.label}“`, (line ?? '').includes(`=  ${s.label}`), line);
@@ -227,11 +198,8 @@ for (const s of seasons) {
 check('MANIFEST names the app version', /App-Version: \S+/.test(manifest));
 
 // --- [1d] a vanished backup folder is refused, not silently recreated (WP-65) ---
-// runBackup opened with mkdirSync(target, { recursive: true }), i.e. mkdir -p, so a folder the
-// user had renamed, moved or left on an unplugged drive came back empty with a fresh README and
-// one restore point in it. The run succeeded, nothing threw, and the startup backup's error
-// dialog was therefore never reached: the customer kept backing up somewhere other than where his
-// older restore points were. Reported from the macOS pass as „es kam nie eine Warnung".
+// A `mkdir -p` here recreated a renamed or unplugged folder empty, so the startup backup's error
+// dialog never fired („es kam nie eine Warnung").
 {
   const ghostRoot = join(workDir, 'weg');
   const ghost = join(ghostRoot, 'auftakt-backups');
@@ -240,9 +208,8 @@ check('MANIFEST names the app version', /App-Version: \S+/.test(manifest));
   check('the refusal names the folder', (missing.body.error ?? '').includes(ghost), missing.body.error);
   check('a vanished backup folder is NOT recreated (the old bug)', !existsSync(ghostRoot), ghostRoot);
 
-  // The trap this must not spring: the folder picker runs with `createDirectory`, so the very
-  // first backup goes into a folder that was created seconds ago and is empty — no README, no
-  // backups/ below it. Checking anything but the *configured* folder would refuse that.
+  // The trap: the picker can create the folder, so the first backup goes into an empty one. Only
+  // the *configured* folder's existence may be checked.
   const fresh = join(workDir, 'frisch-gewaehlt');
   mkdirSync(fresh);
   const first = await post('backup', { dir: fresh });
@@ -252,8 +219,7 @@ check('MANIFEST names the app version', /App-Version: \S+/.test(manifest));
     first.body.error ?? first.body.dir,
   );
 
-  // A file where the folder is expected: mkdir -p fails there anyway, but with a raw EEXIST the
-  // user is left to decode. The message names the cause instead.
+  // A file where the folder is expected: the message names the cause, not a raw EEXIST.
   const notADir = join(workDir, 'kein-ordner');
   writeFileSync(notADir, 'not a folder');
   const refused = await post('backup', { dir: notADir });
@@ -265,10 +231,8 @@ check('MANIFEST names the app version', /App-Version: \S+/.test(manifest));
 }
 
 // --- [1b] the backup folder is season-independent (WP-39) ---
-// It used to live in the active season's settings table, so switching season left an empty
-// backup_dir behind: no backup, and — where an older build had already marked first_run_done
-// on that season — no prompt and no error either. That is how a real installation ran for two
-// days with backups silently off. Switching must change nothing about the folder.
+// It lived in the active season's settings, so switching season silently turned backups off.
+// Switching must change nothing about the folder.
 {
   await post('backup/prompted'); // what Electron does once the first-run prompt was answered
   await post(`seasons/${second.id}/activate`);
@@ -309,8 +273,8 @@ check(
 );
 
 // --- [2a] a real import replaces the data instead of corrupting it ---
-// Built larger than the live DB on purpose: that is the shape that used to leave a
-// stale WAL replaying over the imported file → "database disk image is malformed".
+// Larger than the live DB on purpose: that shape left a stale WAL replaying over the import
+// ("database disk image is malformed").
 const incoming = join(workDir, 'incoming.db');
 {
   const db = openDb(incoming);
@@ -326,8 +290,7 @@ const incoming = join(workDir, 'incoming.db');
   db.exec('BEGIN');
   for (let i = 0; i < 2000; i++) ins.run(`Importiert ${i}`, 'x'.repeat(300));
   db.exec('COMMIT');
-  // One long-expired soft-deleted row — the item a user imports an old backup to recover.
-  // Marked rather than added, so the 2000-row count below still holds.
+  // One long-expired soft-deleted row (see [2c]); marked rather than added, so 2000 still holds.
   db.prepare(`UPDATE artists SET deleted_at = datetime('now', 'localtime', '-60 days') WHERE name = ?`).run(
     'Importiert 0',
   );
@@ -365,11 +328,8 @@ check(
   imported.body.backup,
 );
 
-// A pre-import folder is a restore point, so it carries what the README promises a restore
-// point carries. It held the .db alone until the WP-68 review: the customer whose data an
-// import had just wrecked — the one case this pool exists for — was sent by step 3 to a
-// MANIFEST.txt and by step 4 to a seasons.json that were not there. Asserted on the folder the
-// import actually reported, not on a rebuilt path, so a change to the layout fails here.
+// A pre-import folder is a restore point, so it carries what the README promises one carries
+// (WP-68). Asserted on the folder the import reported, not a rebuilt path.
 {
   const preDir = dirname(imported.body.backup ?? '');
   check('a pre-import folder carries seasons.json', existsSync(join(preDir, 'seasons.json')));
@@ -377,8 +337,7 @@ check(
   check('a pre-import folder carries MANIFEST.txt', existsSync(manifest));
   if (existsSync(manifest)) {
     const text = readFileSync(manifest, 'utf8');
-    // The label is what the .db file names cannot carry — it is the whole reason the manifest
-    // exists — and exactly one season is in there, because an import replaces exactly one.
+    // The label, and exactly one season: an import replaces exactly one.
     const dbLines = text.split('\r\n').filter((l) => /\.db\s+=\s+/.test(l));
     check('…naming the one database the import replaced', dbLines.length === 1, dbLines.join(' | '));
     check(
@@ -391,11 +350,9 @@ check(
 }
 
 // --- [2c] the first request after an import must not purge the imported trash ---
-// getDb() sweeps a season's expired soft-deleted rows on its first request-context open
-// (PR50-07) and the import evicts the pooled handle, so the very next request re-opened the
-// freshly imported file and hard-deleted its 60-day-old trash — the very rows a user imports
-// an old backup to recover, gone before the Papierkorb could list them. skipPurgeOnOpen
-// disarms exactly that one open; the season purges normally again from the next one.
+// getDb() purges expired trash on a season's first request-context open (PR50-07), and the import
+// evicts the pooled handle — so the next request purged the rows a user imports an old backup to
+// recover. skipPurgeOnOpen disarms exactly that one open.
 await fetch(api('artists')); // the first request-context open of the imported file
 check(
   'an import survives the first request with its trash intact',
@@ -404,23 +361,16 @@ check(
 );
 
 // --- [2b] a failing copy must not destroy the live database (DBW-04) ---
-// The import used to copy the picked file straight over the season file, so a copy that
-// died halfway (ENOSPC/EIO/EACCES) left a truncated database behind while the user was
-// told "die bisherige Datenbank wurde nicht verändert". A read-only data dir is the
-// cheapest way to make the staged copy fail at exactly that point.
+// A copy dying halfway (ENOSPC/EIO/EACCES) must leave the live file intact. A read-only data dir
+// makes the staged copy fail at exactly that point.
 if (process.platform === 'win32' || process.getuid?.() === 0) {
   console.log('  ..   failing-copy case skipped (needs POSIX permissions as a non-root user)');
 } else {
-  // The import above replaced the active season with a database carrying its own (empty)
-  // settings. Before WP-39 that wiped backup_dir and the pre-import snapshot had nowhere to
-  // go, so this case had to restore it first; the folder lives in the registry now, which an
-  // import does not touch. Assert that rather than re-setting it — and it doubles as the
-  // request that leaves the server holding an open connection before the chmod.
+  // The folder lives in the registry (WP-39), which an import does not touch — asserted rather
+  // than re-set. It doubles as the request that leaves an open connection before the chmod.
   const survived = /** @type {any} */ (await (await fetch(api('backup/status'))).json()).backupDir;
   check('an import leaves the backup folder configured', survived === backupDir, survived);
-  // Same reasoning one key over (WP-63): an import replaces a season database and never the
-  // registry, so the announcement state has to be exactly where it was — otherwise importing a
-  // backup would replay every announcement the user has already dismissed.
+  // Likewise the announcement state (WP-63), or an import would replay every dismissed one.
   const feed = /** @type {any} */ (await (await fetch(api('announcements'))).json());
   check('an import leaves the announcement state alone', feed.version === '0.0.1', String(feed.version));
   const intact = rows(activePath, 'artists');
@@ -446,12 +396,8 @@ if (process.platform === 'win32' || process.getuid?.() === 0) {
 }
 
 // --- [2d] an import must not resurrect a vanished backup folder (WP-65) ---
-// The other door into the same silence. The pre-import safety copy goes to
-// <backupDir>/pre-import/… through the same mkdir -p, so an import recreated the folder the
-// startup backup had just refused — and the import is exactly what a user reaches for after
-// that warning. From the next launch backups would run into the resurrected empty folder again,
-// with the new warning satisfied and the real restore points still under the old name. The copy
-// falls back to the data dir instead: the rescue survives, nothing is recreated.
+// The other door: the pre-import copy went through the same mkdir -p and recreated the folder
+// the startup backup had just refused. It falls back to the data dir instead.
 {
   const ghost = join(workDir, 'weg-beim-import');
   mkdirSync(ghost);
@@ -475,10 +421,8 @@ if (process.platform === 'win32' || process.getuid?.() === 0) {
 
 // --- pruning keeps the newest KEEP restore points and drops the oldest, and the old flat
 //     layout is migrated into the sub-folders on the way (WP-41) ---
-// The fixtures are written at the TOP level on purpose: that is the shape every installation
-// from before WP-41 has, so this doubles as the migration test. What must come out is one pool
-// of 30 per kind, in the sub-folder — not 30 in each of two places, and not an untouched pile
-// at the old level that nothing writes to and pruning can therefore never shrink.
+// Fixtures at the TOP level, the pre-WP-41 shape, so this doubles as the migration test: one pool
+// of 30 per kind must come out, in the sub-folder.
 const folders = (prefix, dir = backupDir) =>
   existsSync(dir)
     ? readdirSync(dir).filter((f) => f.startsWith(`${prefix}-`) && statSync(join(dir, f)).isDirectory())
@@ -492,9 +436,8 @@ writeFileSync(join(backupDir, 'auftakt-2020-01-33-00-00-00', 'seasons.json'), '{
 const legacy = join(backupDir, 'auftakt-2019-01-01-00-00-00.db');
 await import('node:fs').then((fs) => fs.writeFileSync(legacy, 'legacy flat backup'));
 
-// The customer renamed „Saison" in Einstellungen, so the two files he reads when his data is
-// gone must not be the last place still calling it that (WP-68). Renamed before this run
-// because the README is rewritten on every one.
+// A renamed „Saison" must reach README and MANIFEST too (WP-68); renamed before this run, since
+// the README is rewritten on every one.
 await fetch(api('seasons/terms'), {
   method: 'PATCH',
   headers: { 'content-type': 'application/json' },
@@ -513,9 +456,8 @@ const renamedRun = await post('backup', { dir: backupDir });
   check(
     '…and so does the MANIFEST',
     renamedManifest.includes('Diese Festivals sind gesichert:'),
-    // Index 5, not 4: `heading()` emits title + rule + blank, so the lines are
-    // 0 title, 1 rule, 2 blank, 3 App-Version, 4 blank, 5 „Diese … sind gesichert:".
-    // At 4 the only thing this ever printed — on the one run where it matters — was ''.
+    // Index 5, not 4: 0 title, 1 rule, 2 blank, 3 App-Version, 4 blank,
+    // 5 „Diese … sind gesichert:".
     renamedManifest.split('\r\n')[5],
   );
 }
@@ -537,9 +479,8 @@ check(
   'a migrated restore point arrives with its contents',
   existsSync(join(backupDir, 'backups', 'auftakt-2020-01-33-00-00-00', 'seasons.json')),
 );
-// The README is regenerated on every run, and by now there IS a flat backup to explain — and,
-// since the import far above, a pre-import/ folder to name. The other half of the F8 pair: the
-// two conditionals have to switch on, not merely stay off.
+// The other half of the F8 pair: by now there is a flat backup and a pre-import/ folder, so both
+// conditionals must switch on.
 {
   const rewritten = readFileSync(join(backupDir, 'README.txt'), 'utf8');
   check('the README explains the flat backups once they exist', rewritten.includes('auftakt-<Zeitstempel>.db'));
@@ -552,11 +493,8 @@ check(
 /* ---------- the WP-39 adoption migration, without a server ---------- */
 
 /**
- * Run a snippet against `server/src/db.ts` in its own data dir, the way check-dates.mjs drives
- * the stamp migration. No server: the adoption is a pure registry/database operation, and the
- * states worth testing are ones only an *older* build could produce.
- *
- * A .mts file, not `tsx -e`: the inline form compiles to CJS and rejects top-level await.
+ * Run a snippet against `server/src/db.ts` in its own data dir, no server: the states worth testing
+ * are ones only an older build could produce. A .mts file, since `tsx -e` rejects top-level await.
  */
 function runAgainstDb(body) {
   const dir = mkdtempSync(join(tmpdir(), 'auftakt-adopt-'));
@@ -579,9 +517,8 @@ function runAgainstDb(body) {
   return line ? JSON.parse(line.slice(2)) : { harnessError: (out.stderr || out.stdout || '').slice(-400) };
 }
 
-// The exact state a real installation was found in: the folder was set while season 1 was
-// active, then a second season became active carrying first_run_done from a pre-ELP-05 build.
-// No folder, no prompt, no error — and no backup since.
+// The state a real installation was found in: folder set under season 1, then a second season
+// active with first_run_done from a pre-ELP-05 build — no folder, no prompt, no backup.
 {
   const r = runAgainstDb(`
     setSetting(getDb(), 'backup_dir', '/tmp/kunden-backups');
@@ -612,8 +549,8 @@ function runAgainstDb(body) {
   }
 }
 
-// The other half of the same bug: prompted, but no folder in any season. Carrying that flag
-// over would leave the prompt dead forever, so it is re-derived from what was actually adopted.
+// The other half: prompted, but no folder anywhere. The flag is re-derived from what was adopted,
+// or the prompt would stay dead.
 {
   const r = runAgainstDb(`
     setSetting(getDb(), 'first_run_done', '1');   // marked, but nothing was ever saved

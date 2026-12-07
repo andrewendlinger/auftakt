@@ -1,26 +1,15 @@
 /**
- * Regression guard for the server's data invariants — a standalone script and a sibling of
- * `check-backup.mjs` and `check-dates.mjs`: it boots the real server against a throwaway data
- * dir and drives the API over HTTP.
- *
- * **Standalone by decision, not by default.** This file used to open „there is no test framework
- * in this repo"; that has been false since 2026-08-06, when going commercial reversed it („No
- * test framework — REVERSED", `docs/DECISIONS.md`). What the reversal added was Vitest over the
- * pure modules and a committed browser gate — and what it explicitly did not change was these
- * scripts, which „stay exactly as they are". They are not to be ported into Vitest: the whole
- * value here is a real server, a real sqlite file and a real HTTP round trip, and a port would
- * trade every one of those for a mock while asserting the same names.
- *
- * Everything asserted here is a *server* invariant, deliberately. They do not move when the UI
- * changes, they are all reachable without a browser, and each one is something the 2026-07
- * review found broken at least once — the class of defect `npm run typecheck` cannot see.
+ * Regression guard for the server's data invariants: boots the real server against a throwaway
+ * data dir and drives the API over HTTP. Standalone by decision (docs/DECISIONS.md „No test
+ * framework — REVERSED"): the value is a real server, sqlite file and HTTP round trip, so nothing
+ * here is to be ported into Vitest. Every assertion is a *server* invariant the 2026-07 review
+ * found broken at least once.
  *
  *   npm run check:api
  *
- * The purge cases need a restart (the sweep runs at startup), so the script boots the server
- * twice around a direct sqlite backdating step. That is also why it spawns `tsx` on index.ts
- * rather than `npm run dev`: `tsx watch` leaves a supervisor behind that would answer the
- * second boot's health check from the first run's process.
+ * The purge cases need a restart (the sweep runs at startup), so the server boots twice around a
+ * direct sqlite backdating step — on `tsx index.ts`, not `npm run dev`, whose `tsx watch`
+ * supervisor would answer the second boot's health check from the first process.
  */
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -37,8 +26,7 @@ import { waitUntil } from './lib/wait.mjs';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const require = createRequire(join(REPO, 'server', 'package.json'));
-// The .xlsx export is asserted by reading the sheet back, so the check needs the same reader
-// the route writes with. Both come from the server's own node_modules.
+// The .xlsx is read back with the same ExcelJS the route writes with, from server/node_modules.
 const ExcelJS = require('exceljs');
 
 const PORT = 4323; // not 4317/4319/4321: dev server, check:backup and check:dates own those
@@ -46,11 +34,7 @@ const API = `http://localhost:${PORT}/api`;
 
 const { check, count } = createCheck(MARKERS.narrow);
 
-/**
- * Refuse to run when something already holds the port — same guard and same reasoning as
- * `check-backup.mjs`: a leaked server from an earlier run answers against its own (deleted)
- * data dir, and every failure that follows reads as a product bug.
- */
+/** Refuse to run when something already holds the port (see `lib/ports.mjs`). */
 await requireFreePorts(
   [PORT],
   (port) =>
@@ -65,9 +49,8 @@ const dataDir = mkdtempSync(join(tmpdir(), 'auftakt-check-api-'));
 let server = null;
 const serverLog = tailLog();
 
-// Not a process group like `check-backup`'s: this spawns `tsx` directly rather than through a
-// shell, so the pid held here is the server itself and there are no grandchildren to reap. The
-// purge cases stop and start it around a backdating step, which is what `reset()` is for.
+// No process group: `tsx` is spawned directly, not through a shell, so the pid is the server.
+// `reset()` is for the purge cases' stop/start.
 function startServer() {
   serverLog.reset();
   server = spawn(join(REPO, 'server/node_modules/.bin/tsx'), [join(REPO, 'server/src/index.ts')], {
@@ -85,8 +68,7 @@ function startServer() {
 
 async function stopServer() {
   if (!server) return;
-  // Taken into a const first: `server` is a module-level `let` that `startServer()` reassigns, so
-  // the guard above narrows it for this line but not inside the callback below, which outlives it.
+  // A const, because the module-level `let` is not narrowed inside the callback below.
   const running = server;
   const dead = new Promise((res) => running.once('exit', res));
   running.kill();
@@ -95,11 +77,8 @@ async function stopServer() {
 }
 
 /**
- * Raw request: returns status and parsed body, and never throws on a non-2xx.
- *
- * `body` is `any` on purpose. `Response.json()` is typed `Promise<unknown>`, and every assertion
- * below reads a field off it — narrowing each one would mean restating the API's whole response
- * shape in a check script whose job is to catch the server disagreeing with that shape.
+ * Raw request: status and parsed body, never throws on a non-2xx. `body` is `any`, as in
+ * `lib/http.mjs`.
  * @returns {Promise<{ status: number, body: any }>}
  */
 async function req(method, path, body, headers = {}) {
@@ -130,9 +109,8 @@ let seasonScopeCopy = null;
 /** @type {string | null} */
 let seasonScopeBare = null;
 /**
- * Row ids the purge section plants before the restart and asserts on after it. Typed as a bag
- * because it is filled across two statements — `{ parentId, kidId }` then `.loneId` — and
- * inference from the first assignment alone would make the second one an error.
+ * Row ids the purge section plants before the restart and asserts on after it. A bag, because it
+ * is filled in two statements and inference from the first would reject the second.
  * @type {Record<string, number>}
  */
 let purge = {};
@@ -153,8 +131,8 @@ try {
   await startServer();
 
   // ------------------------------------------------------------------ writable allowlist
-  // A column absent from `writable` is dropped without a word — 200, no error, value gone
-  // (CCL-24). That silence is the whole hazard, so assert the drop rather than an error.
+  // A column absent from `writable` is dropped silently — 200, value gone (CCL-24) — so assert
+  // the drop.
   console.log('\n== writable allowlist (CCL-24)');
   {
     const a = await ok('POST', '/artists', {
@@ -174,10 +152,8 @@ try {
   }
 
   // ------------------------------------------------------------------ per-entity layout (WP-25)
-  // The positive counterpart of the section above: `layout` *is* on both allowlists, is stored as
-  // JSON text via `jsonColumns`, and reads back unparsed — the client's `parseEntityLayout` is
-  // written against that. `null` has to survive as SQL NULL, because NULL is the "never arranged"
-  // sentinel a page falls back to its artist_layout/project_layout template on.
+  // `layout` is on both allowlists, stored as JSON text via `jsonColumns` and read back unparsed
+  // (`parseEntityLayout`). `null` must survive as SQL NULL, the "never arranged" sentinel.
   console.log('\n== an entity carries its own layout (WP-25)');
   {
     const entries = [{ key: 'termine', width: 'half' }, { key: 'aufgaben', width: 'full' }];
@@ -201,11 +177,9 @@ try {
   }
 
   // ------------------------------------------------ per-entity task columns (WP-59)
-  // The same shape one level down: which task columns a page shows is now a property of the pair
-  // (column, page), stored as `task_columns` — on both allowlists and in `jsonColumns`, because
-  // missing either is silent (CCL-24). `null` is the "follows the season default" sentinel, and it
-  // has to survive as SQL NULL or "auf Saison-Vorgabe zurücksetzen" would store an empty map that
-  // reads the same on screen and then stops following Einstellungen.
+  // Same shape for `task_columns`: on both allowlists and in `jsonColumns`, since missing either
+  // is silent (CCL-24). `null` — "follows the season default" — must survive as SQL NULL, or a
+  // reset would store an empty map that stops following Einstellungen.
   console.log('\n== an entity carries its own task columns (WP-59)');
   {
     const map = { due: false, 'custom:99': true };
@@ -223,9 +197,7 @@ try {
       const read = await ok('GET', `${path}/${row.id}`);
       check(`${path}: the map reads back unparsed`, read.task_columns === JSON.stringify(map), String(read.task_columns));
 
-      // The season default itself is untouched by a page's departure from it: `enabled` is what a
-      // page with no override falls back to, so a write that reached the column instead of the
-      // entity would move every other page too.
+      // The season default (`enabled`) is untouched, or every other page would move too.
       const due = (await ok('GET', '/custom-columns?scope=global')).find((c) => c.key === 'due');
       check(`${path}: the column's own enabled is untouched`, due.enabled === 0, String(due.enabled));
 
@@ -266,8 +238,7 @@ try {
   }
 
   // ------------------------------------------------------------------ list filters (SRV-09)
-  // An invalid filter used to fail *open* — invalid meant unfiltered, i.e. every row — and a
-  // repeated param threw a 500 out of better-sqlite3.
+  // An invalid filter must not fail *open* (every row), and a repeated param must not 500.
   console.log('\n== list filter params (SRV-09)');
   {
     const artist = await ok('POST', '/artists', { name: 'Filter' });
@@ -275,9 +246,8 @@ try {
     const scoped = await ok('GET', `/contacts?artist_id=${artist.id}`);
     check('a valid filter narrows the list', scoped.length === 1, `${scoped.length} rows`);
 
-    // The array case is the one that actually reaches the guard. A nested `?f[x]=` cannot:
-    // Express 5 defaults to the `simple` query parser, so that arrives as the literal key
-    // "artist_id[x]" and simply never matches a filter name.
+    // The array case is the one that reaches the guard; Express 5's `simple` parser turns a
+    // nested `?f[x]=` into a literal key that matches no filter.
     const repeated = await req('GET', '/contacts?artist_id=1&artist_id=2');
     check('a repeated filter param is a 400, not a 500', repeated.status === 400, String(repeated.status));
 
@@ -289,10 +259,9 @@ try {
   }
 
   // ------------------------------------------------------------------ season scope (WP-47)
-  // Contacts, events and links may sit directly on the season — every parent FK NULL — like
-  // tasks and custom sections before them. `scope=season` is the only way to list them: an
-  // equality filter cannot express "no parent at all", and `?season=` already means a window
-  // pin (the middleware answers 410 for a non-integer value before any route runs).
+  // Contacts, events and links may sit directly on the season (every parent FK NULL).
+  // `scope=season` lists them: an equality filter cannot say "no parent", and `?season=` is
+  // already the window pin.
   console.log('\n== season scope: parentless contacts, events and links (WP-47)');
   {
     const artist = await ok('POST', '/artists', { name: 'Saison-Ebene' });
@@ -320,8 +289,7 @@ try {
       const back = await ok('GET', `${path}?scope=season`);
       check(`${path}: restore brings it back season-scoped`, back.some((r) => r.id === row.id), `${back.length} rows`);
 
-      // The relaxation is "at most one parent", not "any": two still violate the CHECK, which
-      // the error middleware maps to a 400.
+      // "At most one parent", not "any": two still violate the CHECK (a 400).
       const two = await req('POST', path, { ...seasonBody, artist_id: artist.id, project_id: project.id });
       check(`${path}: two parents are still refused`, two.status === 400, String(two.status));
     }
@@ -329,11 +297,8 @@ try {
 
   // ------------------------------------------------ /reorder follows the allowlist (WP-35)
   //
-  // The endpoint is not declared per resource: `crud.ts` mounts it wherever `sort_order` is
-  // client-writable. That coupling is invisible to typecheck, so dropping `sort_order` from a
-  // `writable` list — a plausible tidy-up — would silently 404 the endpoint and leave the client's
-  // drag handles pointing at nothing. Contacts and artists are the two the UI reorders since
-  // WP-35; tasks have their own coverage further down.
+  // `crud.ts` mounts it wherever `sort_order` is client-writable — a coupling typecheck cannot
+  // see, so dropping `sort_order` from `writable` would silently 404 the drag handles.
   console.log('\n== /reorder is mounted wherever sort_order is writable (WP-35)');
   {
     const artist = await ok('POST', '/artists', { name: 'Sortierbar' });
@@ -361,13 +326,8 @@ try {
       listed.join(','),
     );
 
-    // The 409 arm, on a resource that had no coverage for it: a half-applied batch would leave
-    // two rows sharing an ordinal, so a stale id has to roll the whole transaction back.
-    //
-    // The batch has to *permute* the rows, not repeat the order they are already in. Sending
-    // `ids` again would write 0,1,2 onto rows that already hold 0,1,2 — the endpoint would still
-    // 409, and „nothing moved" would still pass with the rollback deleted. The assertion has to
-    // be able to fail.
+    // The 409 arm: a stale id must roll the whole batch back, or two rows share an ordinal. The
+    // batch *permutes* the rows, or „nothing moved" would pass with the rollback deleted.
     const staleIds = [...ids].reverse();
     const stale = await req('POST', '/contacts/reorder', { ids: [...staleIds, 999999] });
     check('a stale id rolls the whole batch back', stale.status === 409, String(stale.status));
@@ -381,11 +341,9 @@ try {
 
   // ------------------------------------------------- the dashboard's event columns (WP-33)
   //
-  // `upcomingEvents` has its own column list instead of `EVENT_SELECT`'s `e.*`, because the
-  // dashboard refetches after every write and `notes` is rich-text HTML it never renders. Nothing
-  // in typecheck can see that: the query returns `unknown[]`, so putting `e.*` back would ship the
-  // notes again and still compile. Asserted here rather than in check:dates, whose 31 properties
-  // per zone are a documented count (docs/ARCHITECTURE.md).
+  // `upcomingEvents` lists its own columns instead of `e.*`: the dashboard refetches after every
+  // write and never renders `notes`. The query returns `unknown[]`, so `e.*` would still compile.
+  // Here, not in check:dates, whose per-zone count is documented (docs/ARCHITECTURE.md).
   console.log('\n== the dashboard ships no event notes (WP-33)');
   {
     const artist = await ok('POST', '/artists', { name: 'Dashboard' });
@@ -400,11 +358,9 @@ try {
     const dash = await ok('GET', '/dashboard');
     const row = dash.upcoming.find((e) => e.title === 'Termin mit Notiz');
     check('the event is on the dashboard', row != null, JSON.stringify(dash.upcoming.map((e) => e.title)));
-    // `in`, not `== null`: a selected-but-NULL column is still a shipped column, and the point
-    // here is that the query stopped asking for it at all.
+    // `in`, not `== null`: a selected-but-NULL column is still shipped.
     check('no upcoming row carries notes', !dash.upcoming.some((e) => 'notes' in e), JSON.stringify(Object.keys(row ?? {})));
-    // The other half of the contract — UpcomingEvent in client/src/api/types.ts. A column dropped
-    // by accident is a blank cell on the page, and nothing else would catch it.
+    // The other half — UpcomingEvent in client/src/api/types.ts: a dropped column is a blank cell.
     const want = ['id', 'project_id', 'title', 'start_at', 'end_at', 'all_day', 'location',
       'resolved_artist_id', 'artist_name', 'artist_color', 'project_code', 'project_color'];
     const missing = want.filter((k) => !(k in (row ?? {})));
@@ -428,9 +384,8 @@ try {
     const readonly = await ok('PATCH', '/settings', { purge_after_days: 1 });
     check('…and are read-only by construction', readonly.purge_after_days === 30, String(readonly.purge_after_days));
 
-    // The saved layout is a *second* store beside the standard new pages inherit (WP-31). It is
-    // only useful if writing one leaves the other alone, which is the whole point of the split —
-    // and it has to be on ARRAY_KEYS, or it round-trips as a string and the client reads no layout.
+    // The saved layout is a *second* store beside the standard new pages inherit (WP-31): writing
+    // one leaves the other alone, and it must be on ARRAY_KEYS or it round-trips as a string.
     const entries = [{ key: 'termine', width: 'half' }];
     const saved = await ok('PATCH', '/settings', { artist_layout_saved: entries });
     check('a saved layout round-trips parsed', JSON.stringify(saved.artist_layout_saved) === JSON.stringify(entries), JSON.stringify(saved.artist_layout_saved));
@@ -440,15 +395,9 @@ try {
   }
 
   // --------------------------------------------------------------- announcements (WP-63)
-  // Dated announcements are hand-installed into `seasons.json` and nothing writes them, so the
-  // invariants worth asserting are the two that make the mechanism safe to ship: it is silent
-  // on an installation that has no payload, and its state cannot be reached through the one
-  // endpoint that does take arbitrary keys.
-  //
-  // The registry lives *beside* the season databases on purpose — a value per season would be
-  // forgotten on the next season switch and every announcement would come back, which is WP-39
-  // one key over. That is also why the `settings` half below matters: a key that were writable
-  // there would be exactly the wrong storage, silently.
+  // Hand-installed into `seasons.json`, written by nothing, so two invariants make it safe: silent
+  // without a payload, and unreachable through `settings`, which takes arbitrary keys — per-season
+  // storage would forget dismissals on the next switch (WP-39 one key over).
   console.log('\n== announcements are registry-only and inert without a payload (WP-63)');
   {
     const registry = join(dataDir, 'seasons.json');
@@ -469,8 +418,7 @@ try {
     check('an installation with no payload has nothing to announce', fresh.dated.length === 0, JSON.stringify(fresh.dated));
     check('…and no start has recorded a version yet', fresh.version === null, String(fresh.version));
 
-    // The allowlist. `crudRouter`'s silence is the hazard (CCL-24) and the settings table's is
-    // the same: assert the drop, and assert that the drop did not reach the registry either.
+    // The allowlist drops silently (CCL-24): assert the drop, and that it did not reach the registry.
     const dropped = await ok('PATCH', '/settings', {
       announcements: [{ id: 'via-settings', title: 'Nein', body: 'Nein', date: today.slice(5) }],
       announcementsSeen: { version: '9.9.9' },
@@ -480,38 +428,32 @@ try {
     const untouched = await ok('GET', '/announcements');
     check('…and neither reached the registry', untouched.version === null && untouched.dated.length === 0, JSON.stringify(untouched));
 
-    // The first-start marker: written once, and it is what keeps the „Was ist neu" card quiet
-    // on a fresh install.
+    // The first-start marker keeps „Was ist neu" quiet on a fresh install.
     const marked = await ok('POST', '/announcements/seen', { version: '0.0.1' });
     check('a version can be marked seen', marked.version === '0.0.1', String(marked.version));
     check('…and it survives a re-read', (await ok('GET', '/announcements')).version === '0.0.1');
     const badVersion = await req('POST', '/announcements/seen', { version: '' });
     check('an empty version is refused', badVersion.status === 400, String(badVersion.status));
 
-    // A hand-installed payload, with a neutral name and a date that is simply today. The three
-    // rejects beside it are the shapes a hand-edited file really produces.
+    // A neutral payload dated today, beside three rejects a hand-edited file really produces.
     install([
       { id: 'testfest', title: 'Testfest', body: 'Eine Zeile.\n\nGrüße', date: today.slice(5), celebrate: true, version: '9.9.9' },
       { id: 'spaeter', title: 'Später', body: 'Noch nicht.', date: day(inTwoMonths).slice(5) },
       { id: 'kaputt', title: 'Kaputt', body: 'x', date: 'irgendwann' },
-      // A day February does not have. Not a non-match: `Date.UTC(y, 1, 31)` rolls forward to
-      // 3 March, so before the calendar check this fired on a day the payload never named.
+      // A day February lacks: `Date.UTC(y, 1, 31)` rolls to 3 March, a day the payload never named.
       { id: 'unmoeglich', title: 'Unmöglich', body: 'x', date: '02-31' },
       'gar kein Objekt',
     ]);
     const due = await ok('GET', '/announcements');
     check('a payload dated today is due', due.dated.map((a) => a.id).join(',') === 'testfest', JSON.stringify(due.dated.map((a) => a.id)));
     check('…and carries its celebrate flag', due.dated[0]?.celebrate === true);
-    // The invariant every client branch reads: a *stored* announcement is a dated one. Carrying a
-    // `version` would make it render as „Was ist neu" and confirm as a version — so its id would
-    // never be stamped and the card would come back on every start of the whole catch-up window.
+    // A *stored* announcement is a dated one: with a `version` it would confirm as a version, its
+    // id never stamped, and come back on every start.
     check('…but never a version, whatever the file says', due.dated[0]?.version === undefined, JSON.stringify(due.dated[0]?.version));
-    // seasons.json is hand-edited by design, so a wrong shape is ordinary input: it has to drop
-    // out silently rather than take the route — and the app's start — down with it.
+    // A wrong shape in the hand-edited file drops out silently, never takes the route down.
     check('a malformed entry drops out instead of throwing', due.dated.length === 1);
 
-    // The day is stamped server-side (localDay), never sent: a client that could name the day
-    // could name yesterday and make a yearly announcement repeat on every start.
+    // The day is stamped server-side, never sent, or a client could make one repeat every start.
     const confirmed = await ok('POST', '/announcements/seen', { id: 'testfest' });
     check('confirming a dated announcement takes it out of the feed', confirmed.dated.length === 0, JSON.stringify(confirmed.dated));
     const storedDay = JSON.parse(readFileSync(registry, 'utf8')).announcementsSeen?.ids?.testfest;
@@ -519,9 +461,8 @@ try {
     const badId = await req('POST', '/announcements/seen', { id: 42 });
     check('a non-string id is refused', badId.status === 400, String(badId.status));
 
-    // „Seen" is a map keyed by the id, so an id taken from the body would be a property name the
-    // caller chose. The route answers only for an id this installation's own seasons.json
-    // carries, and writes that spelling — so an unknown one is a 404 and stores nothing at all.
+    // „Seen" is keyed by id, so only an id seasons.json carries is accepted, in its own spelling;
+    // an unknown one is a 404 and stores nothing.
     const unknown = await req('POST', '/announcements/seen', { id: 'gibt-es-nicht' });
     check('an id no stored announcement carries is refused', unknown.status === 404, String(unknown.status));
     const polluting = await req('POST', '/announcements/seen', { id: '__proto__' });
@@ -538,9 +479,8 @@ try {
   }
 
   // ------------------------------------------------------------- landing conflicts (WP-53)
-  // The two-window lost update, driven as what it actually is: two reads of one generation and
-  // two writes computed from it. No browser needed — this is a server invariant, and the
-  // interesting assertion is not the 409 but that the refused write left the blob untouched.
+  // The two-window lost update: two reads of one generation, two writes computed from it. The
+  // assertion that matters is that the refused write left the blob untouched.
   console.log('\n== a landing write built on a superseded read is refused (WP-53)');
   {
     const fresh = await ok('GET', '/landing');
@@ -567,8 +507,7 @@ try {
     });
     check('the first writer wins normally', afterB.documents.some((d) => d.label === 'Von B'));
 
-    // A now writes the array *it* read — the whole of the old bug. Before WP-53 this stored A's
-    // array verbatim and „Von B" ceased to exist, with no Papierkorb behind seasons.json.
+    // A writes the array *it* read — the old bug, which silently erased „Von B".
     const refused = await req('PATCH', '/landing', {
       documents: [...windowA.documents, { label: 'Von A', url: null }],
       rev: windowA.rev,
@@ -581,8 +520,7 @@ try {
     check("…so the other window's document is still there", afterRefusal.documents.some((d) => d.label === 'Von B'));
     check('…and the refused one is not', !afterRefusal.documents.some((d) => d.label === 'Von A'));
 
-    // The retry: A re-applies its change to what the 409 handed back. This is the case the whole
-    // package exists for — both windows' work survives, and neither user was asked anything.
+    // The retry onto what the 409 handed back: both windows' work survives, nobody is asked.
     const retried = await ok('PATCH', '/landing', {
       documents: [...refused.body.landing.documents, { label: 'Von A', url: null }],
       rev: refused.body.landing.rev,
@@ -590,9 +528,8 @@ try {
     check('a retry at the current generation is accepted', retried.rev === afterB.rev + 1, String(retried.rev));
     check('…and both windows kept their document', ['Von A', 'Von B'].every((l) => retried.documents.some((d) => d.label === l)), JSON.stringify(retried.documents.map((d) => d.label)));
 
-    // The generation covers the whole blob, so an omitted key is not an untouched one as far as
-    // the guard is concerned — that is the deliberate false conflict the client answers with one
-    // extra round trip (see useLanding().update).
+    // One generation for the whole blob: a deliberate false conflict on an untouched key, which
+    // the client answers with one extra round trip (useLanding().update).
     const staleNotes = await req('PATCH', '/landing', { notes: 'Notiz', rev: windowA.rev });
     check('a stale write is refused even for a key nobody else touched', staleNotes.status === 409, String(staleNotes.status));
 
@@ -602,19 +539,14 @@ try {
   }
 
   // ------------------------------------------------------------ settings conflicts (WP-R5)
-  // The same lost update, one table over. WP-53 left it open for want of a generation column on
-  // the key/value `settings` table; WP-R5 adds it while the migration chain is open, so two
-  // windows can no longer replace each other's `dashboard_layout` or renamed headings unnoticed.
+  // The same lost update on the key/value `settings` table, which has a generation since WP-R5.
   console.log('\n== a settings write built on a superseded read is refused (WP-R5)');
   {
-    // The in-process path — the seeders, demo.ts and the Einstellungen page's single-field
-    // editors have no generation to name, and must not need one.
+    // The in-process path and single-field editors have no generation to name, and need none.
     const unconditional = await ok('PATCH', '/settings', { labels: [{ key: 'aufgaben', label: 'Ohne rev' }] });
     check('a patch without a rev still writes', unconditional.labels?.[0]?.label === 'Ohne rev', JSON.stringify(unconditional.labels));
     check('the settings response carries a generation', Number.isInteger(unconditional.rev), String(unconditional.rev));
-    // `rev` is a precondition, never a value: a patch carrying only a matching one writes
-    // nothing at all — and in particular stores no settings row of that name, which would then
-    // shadow the real generation in the response.
+    // `rev` is a precondition, never a value: stored as a row, it would shadow the real generation.
     const revOnly = await ok('PATCH', '/settings', { rev: unconditional.rev });
     check('a rev is a precondition, not a stored setting', revOnly.rev === unconditional.rev, `${unconditional.rev} → ${revOnly.rev}`);
 
@@ -652,18 +584,15 @@ try {
     check('a retry at the current generation is accepted', retried.rev === afterB.rev + 1, String(retried.rev));
     check('…and both windows kept their heading', ['Von A', 'Von B'].every((l) => retried.labels.some((r) => r.label === l)), JSON.stringify(retried.labels));
 
-    // One generation for the whole blob, as on the landing: a stale write is refused even for a
-    // key nobody else touched. Deliberate — the client answers it with one extra round trip.
+    // One generation for the whole blob, as on the landing — deliberately.
     const staleOther = await req('PATCH', '/settings', { task_stats: [], rev: windowA.rev });
     check('a stale write is refused even for a key nobody else touched', staleOther.status === 409, String(staleOther.status));
 
-    // A patch carrying several keys is ONE generation, not one per key — otherwise the counter
-    // would measure keys touched rather than the state of the settings.
+    // Several keys in one patch are ONE generation, not one per key.
     const multi = await ok('PATCH', '/settings', { task_stats: [], link_categories: [], rev: retried.rev });
     check('a multi-key patch bumps the generation once', multi.rev === retried.rev + 1, `${retried.rev} → ${multi.rev}`);
 
-    // An empty patch (everything dropped by the allowlist) writes nothing, so it must not move
-    // the generation and refuse another window's in-flight write over a change nobody made.
+    // An empty patch (all dropped by the allowlist) must not move the generation.
     const noop = await ok('PATCH', '/settings', { luftschloss: 'x', rev: multi.rev });
     check('a patch with nothing writable leaves the generation alone', noop.rev === multi.rev, `${multi.rev} → ${noop.rev}`);
   }
@@ -706,10 +635,8 @@ try {
   }
 
   // --------------------------------------------------------------- delete preview (WP-34)
-  // The numbers behind „Löschen" on an artist or a project. This is a *soft* delete: it stamps
-  // one row and `parentLive` hides the rest, so the count describes what stops being visible,
-  // not what is destroyed — which is why it must skip rows already in the Papierkorb. Getting
-  // that wrong overstates the cost of a click that costs nothing permanent.
+  // The numbers behind „Löschen" on an artist or project: a soft delete, so the count is what
+  // stops being visible, skipping rows already in the Papierkorb.
   console.log('\n== delete preview counts live descendants only (WP-34)');
   {
     const artist = await ok('POST', '/artists', { name: 'Vorschau' });
@@ -723,8 +650,7 @@ try {
     const full = await ok('GET', `/artists/${artist.id}/dependents`);
     check('the artist counts both projects while both are live', full.byType.project === 2, JSON.stringify(full.byType));
 
-    // Soft-deleting the second project must remove it *and* its event from the count: the walk
-    // stops at a trashed row rather than stepping through it, exactly as `liveSubtreeIds` does.
+    // The walk stops at a trashed row, as `liveSubtreeIds` does, so its event leaves the count too.
     await ok('DELETE', `/projects/${gone.id}`);
     const live = await ok('GET', `/artists/${artist.id}/dependents`);
     check('a trashed project drops out of the count', live.byType.project === 1, JSON.stringify(live.byType));
@@ -733,14 +659,12 @@ try {
     check('a project-level contact reaches the artist count', live.byType.contact === 1, JSON.stringify(live.byType));
     check('total agrees with the parts', live.total === Object.values(live.byType).reduce((a, b) => a + b, 0), JSON.stringify(live));
 
-    // The project arm answers for itself, and never counts its own artist — the walk only ever
-    // goes down the FK graph.
+    // The walk only goes down the FK graph, never to the project's own artist.
     const proj = await ok('GET', `/projects/${keep.id}/dependents`);
     check('a project counts its own children', proj.byType.task === 1 && proj.byType.contact === 1, JSON.stringify(proj.byType));
     check('…and never counts upwards to its artist', proj.byType.artist === undefined, JSON.stringify(proj.byType));
 
-    // There is no delete to preview for a row that is gone or already trashed, and `{total: 0}`
-    // would read in the dialog as „nothing depends on it".
+    // No preview for a gone or trashed row — `{total: 0}` would read as „nothing depends on it".
     const trashed = await req('GET', `/projects/${gone.id}/dependents`);
     check('a preview of an already-trashed row is a 404', trashed.status === 404, String(trashed.status));
     const nobody = await req('GET', '/artists/999999/dependents');
@@ -748,9 +672,8 @@ try {
   }
 
   // ------------------------------------------------------ search hides orphaned projects (WP-34)
-  // Every other hit type runs through `parentLive`; projects were filtered on their own
-  // `deleted_at` alone, so one under a trashed artist stayed findable and its link led to a page
-  // whose artist no longer exists — the dead end SHL-07 closed everywhere else.
+  // Projects go through `parentLive` like every hit type, or one under a trashed artist stays
+  // findable — the dead end SHL-07 closed elsewhere.
   console.log('\n== search drops projects whose artist is in the trash (WP-34)');
   {
     const artist = await ok('POST', '/artists', { name: 'Suchbar' });
@@ -764,10 +687,8 @@ try {
   }
 
   // -------------------------------------------------- projects go with their artist (WP-34)
-  // The same hole as the search one above, one layer down: `/projects` and `/projects/:id` are
-  // where the project page and „Verschieben" read, so filtering only the project's own
-  // `deleted_at` served a row every other view hides. The page then rendered — own row live, its
-  // artist a 404 the component never gates on — with no artist name and an empty task table.
+  // The same hole one layer down: `/projects` and `/projects/:id` feed the project page and
+  // „Verschieben", and must hide a project whose artist is trashed.
   console.log('\n== projects leave the live reads with their artist (WP-34)');
   {
     const artist = await ok('POST', '/artists', { name: 'Verwaist' });
@@ -782,18 +703,15 @@ try {
     const filtered = await ok('GET', `/projects?artist_id=${artist.id}`);
     check('the artist_id filter hides it too', filtered.length === 0, JSON.stringify(filtered));
 
-    // The row itself is untouched — this is a read filter, not a cascade. Restoring the artist
-    // has to bring the whole page back with nothing else to undo.
+    // A read filter, not a cascade: restoring the artist brings the whole page back.
     await ok('POST', `/artists/${artist.id}/restore`);
     check('restoring the artist brings the project back', await listed());
     check('…with its page reachable again', (await req('GET', `/projects/${project.id}`)).status === 200);
   }
 
   // ------------------------------------- the season card counts what the season shows (WP-34)
-  // Kennzahlen on the landing page. `seasonStats` is a bare COUNT rather than a row list, so it
-  // carries no `parentLive` and needs the artist-liveness test spelled out — without it the card
-  // contradicted itself the moment an artist could be trashed: one Künstler fewer, every one of
-  // their Projekte still counted.
+  // Kennzahlen on the landing page: `seasonStats` is a bare COUNT with no `parentLive`, so the
+  // artist-liveness test is spelled out — or a trashed artist's Projekte still count.
   console.log('\n== the season card drops an artist and its projects together (WP-34)');
   {
     const seasonId = (await ok('GET', '/seasons')).activeId;
@@ -809,13 +727,10 @@ try {
   }
 
   // ------------------------------------------------------- the baseline order (WP-32, was TTU-11)
-  // What the API returns when no sort rule is in effect is what the client keeps: `sortTasks`
-  // short-circuits on an empty rule list. So the ORDER BY may rank by nothing the user cannot see
-  // — priority used to be in it while the Priorität column ships hidden. TTU-11 guarded the
-  // priority CASE against renamed options; the invariant that outlived it is that this ordering
-  // and `SERVER_DEFAULT_RULES` (TaskTable.tsx) describe the same thing, or `canDrop` refuses
-  // drops the server considers ties (TTU-07). The renamed options stay: they prove priority is
-  // ignored by name, not merely by its factory value order.
+  // With no sort rule in effect the client keeps the API's order (`sortTasks` short-circuits), so
+  // the ORDER BY may rank by nothing the user cannot see — not priority, whose column ships
+  // hidden. It must match `SERVER_DEFAULT_RULES` (TaskTable.tsx), or `canDrop` refuses drops the
+  // server considers ties (TTU-07). Renamed options prove priority is ignored by name too.
   console.log('\n== the baseline order is the manual order (WP-32, was TTU-11)');
   {
     const artist = await ok('POST', '/artists', { name: 'Reihenfolge' });
@@ -831,8 +746,8 @@ try {
     await ok('PATCH', `/custom-columns/${priority.id}`, { options: JSON.stringify(renamed) });
     await ok('PATCH', '/settings', { task_sort: [] });
 
-    // Created in configured priority order, so an ORDER BY that still ranks by priority hands
-    // them back unchanged. Each create leads its list, so the expected answer is the reverse.
+    // Created in priority order, so ranking by priority would return them unchanged; each create
+    // leads its list, so the expected answer is the reverse.
     const made = [];
     for (const p of ['A-dringend', 'B-normal', 'C-später']) {
       made.push(await ok('POST', '/tasks', { title: `Prio ${p}`, artist_id: artist.id, priority: p }));
@@ -844,8 +759,7 @@ try {
       prios.join(' < '),
     );
 
-    // The one ORDER BY key that must not go: with no rules in effect it is the only thing
-    // sinking finished rows, and compareByRules relies on it on the client side.
+    // The one ORDER BY key that must stay: it sinks finished rows, and compareByRules relies on it.
     const newest = made[made.length - 1];
     await ok('PATCH', `/tasks/${newest.id}`, { status: doneValue });
     const afterDone = await ok('GET', `/tasks?artist_id=${artist.id}`);
@@ -857,9 +771,8 @@ try {
   }
 
   // ------------------------------------------------------------ a new task lands on top (WP-32)
-  // The complaint the package came from: a new task appeared at position 2 or 3. It carried the
-  // column default sort_order 0, tied with every never-dragged sibling, and the id tiebreak —
-  // highest — put it last. The transform now stamps it below its scope's minimum.
+  // A new task tied at sort_order 0 with every never-dragged sibling and the id tiebreak put it
+  // last; the transform stamps it below its scope's minimum.
   console.log('\n== a new task lands on top (WP-32)');
   {
     const artist = await ok('POST', '/artists', { name: 'Obenauf' });
@@ -905,8 +818,7 @@ try {
     // The scope is the artist/project pair: another list's ordinals must not drag this one down.
     const elsewhere = await ok('POST', '/tasks', { title: 'woanders', artist_id: artist.id });
     check('a task in another scope starts at 0', elsewhere.sort_order === 0, String(elsewhere.sort_order));
-    // `project_id = NULL` is NULL, not true — with `=` instead of `IS` every festival todo would
-    // tie at 0 and the id tiebreak would put the newest one last again.
+    // `IS`, not `=`: `project_id = NULL` is NULL, and every festival todo would tie at 0 again.
     const general1 = await ok('POST', '/tasks', { title: 'Festival 1' });
     const general2 = await ok('POST', '/tasks', { title: 'Festival 2' });
     check(
@@ -958,8 +870,8 @@ try {
   }
 
   // ----------------------------------------------- a move re-places the task (WP-32 follow-up)
-  // An ordinal means nothing outside its own list, so carrying it across scopes dropped a moved
-  // task anywhere: the destination is hand-dragged 0..n-1, the source counts downwards from 0.
+  // An ordinal means nothing outside its own list (the destination is 0..n-1, the source counts
+  // down from 0), so a move re-places the task.
   console.log('\n== a move places the task, and undo puts the slot back (WP-32)');
   {
     const artist = await ok('POST', '/artists', { name: 'Umzug' });
@@ -1034,11 +946,8 @@ try {
   }
 
   // ------------------------------------------------------ column scopes (WP-51, #58)
-  // A task column belongs to the whole season, to one artist or to one project, and „belongs
-  // to" is spelled twice: in `scope`, which every list filters on, and in the FK, which the
-  // cascade, the trash and the season copy follow. Writing one half without the other put the
-  // row somewhere no list looks — `scope = 'project'` with a NULL project_id was accepted and
-  // then invisible everywhere, because every list binds the pair together.
+  // A task column's owner is spelled twice — `scope`, which lists filter on, and the FK, which the
+  // cascade, trash and copy follow. One half without the other put the row where no list looks.
   console.log('\n== a column names its scope and its parent together (WP-51, #58)');
   {
     const artist = await ok('POST', '/artists', { name: 'Spalten-Künstler' });
@@ -1061,8 +970,7 @@ try {
       check(`${what} is refused`, r.status === 400, `${r.status} ${JSON.stringify(r.body)}`);
     }
 
-    // A PATCH moving one half of the pair is judged against the half already stored, or the
-    // guard would only ever hold for creates.
+    // A PATCH moving one half is judged against the half already stored.
     const halfMove = await req('PATCH', `/custom-columns/${mine.id}`, { scope: 'project' });
     check('moving the scope without the parent is refused', halfMove.status === 400, String(halfMove.status));
     const stillMine = await ok('GET', `/custom-columns/${mine.id}`);
@@ -1070,9 +978,7 @@ try {
     const renamed = await ok('PATCH', `/custom-columns/${mine.id}`, { name: 'Freigabe' });
     check('an edit that touches neither half still goes through', renamed.name === 'Freigabe', JSON.stringify(renamed));
 
-    // The list side of the same rule. `?scope=artist` alone used to hand back every artist's
-    // columns — a set that belongs to no one page, and that a caller merging it with the
-    // globals would render on the wrong task table.
+    // The list side: `?scope=artist` alone must not hand back every artist's columns.
     const loose = await req('GET', '/custom-columns?scope=artist');
     check('a scoped list without its parent is refused', loose.status === 400, String(loose.status));
     const names = (await ok('GET', `/custom-columns?scope=artist&artist_id=${artist.id}`)).map((c) => c.name);
@@ -1084,20 +990,15 @@ try {
       `${globals.length} rows`,
     );
 
-    // The .xlsx is the reader that spans lists, so its column set is assembled per scope too —
-    // and it is the one that fails silently: a missing column is a missing sheet column, not
-    // an error. The artist arm reads `resolved_artist_id`, because that is what the artist
-    // page's own export button sends (PGS-31).
+    // The .xlsx assembles its columns per scope too, and fails silently. The artist arm reads
+    // `resolved_artist_id`, which the artist page's export button sends (PGS-31).
     const headersOf = async (query) => {
       const res = await fetch(`${API}/export/tasks.xlsx${query}`);
       const wb = new ExcelJS.Workbook();
-      // Both casts are the type layer only. ExcelJS's bundled types predate the generic `Buffer`,
-      // so today's `Buffer<ArrayBuffer>` does not match its plain `Buffer`; and it types
-      // `Row.values` as a union with the by-key object form, which the array access below is not.
+      // Type-layer casts: ExcelJS's types predate the generic `Buffer`, and type `Row.values` as
+      // a union with the by-key object form.
       await wb.xlsx.load(/** @type {any} */ (Buffer.from(await res.arrayBuffer())));
-      // No sheet by that name is the export having broken outright, not a column missing off it —
-      // the case below can say nothing about that, so stop here with the reason rather than let
-      // it read as „die Spalte fehlt".
+      // No such sheet is the export broken outright, not a missing column: stop with the reason.
       const sheet = wb.getWorksheet('Aufgaben');
       if (!sheet) throw new Error(`Die .xlsx zu „${query}“ hat kein Blatt „Aufgaben“ (HTTP ${res.status})`);
       const header = /** @type {import('exceljs').CellValue[]} */ (sheet.getRow(1).values);
@@ -1111,10 +1012,8 @@ try {
     check('the project sheet carries the project column', projectSheet.includes('Projektspalte'), projectSheet.join(', '));
     check('…and not the artist’s', !projectSheet.includes('Freigabe'), projectSheet.join(', '));
 
-    // …and the sheet shows what the *page* shows (WP-59). It filtered nothing before — a column
-    // hidden in Einstellungen still landed in the .xlsx — and once visibility became per page,
-    // exporting a column the project deliberately hides is the reported inconsistency one layer
-    // down. Both directions, because the map is a departure from the season default in either.
+    // …and the sheet shows what the *page* shows (WP-59), in both directions, since the override
+    // map can depart from the season default either way.
     const dormant = await ok('POST', '/custom-columns', { name: 'Saisonweit', type: 'text', scope: 'global', enabled: 0 });
     check('a globally hidden column stays out of the sheet', !(await headersOf(`?project_id=${project.id}`)).includes('Saisonweit'));
 
@@ -1138,13 +1037,11 @@ try {
     const restored = await headersOf(`?resolved_artist_id=${artist.id}`);
     check('clearing the map puts the column back', restored.includes('Freigabe'), restored.join(', '));
 
-    // The cascade hangs off the FK, so an artist's columns are part of what deleting it costs —
-    // its project's columns included, since the walk steps through the project.
+    // The cascade follows the FK: deleting an artist costs its columns and its projects' columns.
     const deps = await ok('GET', `/artists/${artist.id}/dependents`);
     check('an artist counts its columns, its project’s included', deps.byType.column === 2, JSON.stringify(deps.byType));
 
-    // The Papierkorb names the owner, so two columns called „Freigabe" on two artists are
-    // told apart there.
+    // The Papierkorb names the owner, so two „Freigabe" columns are told apart.
     await ok('DELETE', `/custom-columns/${mine.id}`);
     const trashed = (await ok('GET', '/deleted')).find((d) => d.type === 'column' && d.id === mine.id);
     check('a trashed artist column names its artist', trashed?.sublabel === 'Spalten-Künstler', JSON.stringify(trashed));
@@ -1152,10 +1049,9 @@ try {
   }
 
   // ------------------------------------------------------------------ season copy (DBW-06)
-  // Every child row is gated on the parent that *actually arrived*, not on the group flag.
-  // `includeEvents` forces artists along (db.ts closes that edge) but NOT projects — so an
-  // event hanging off a project has no parent in the target and must stay behind. Copying it
-  // anyway is DBW-06, and it stays invisible until a foreign_key_check or an export.
+  // Every child row is gated on the parent that *actually arrived*, not on the group flag:
+  // `includeEvents` forces artists along but NOT projects, so a project's event stays behind.
+  // Copying it anyway (DBW-06) is invisible until a foreign_key_check or an export.
   console.log('\n== season copy leaves no dangling rows (DBW-06)');
   {
     const artist = await ok('POST', '/artists', { name: 'Kopie' });
@@ -1163,29 +1059,22 @@ try {
     await ok('POST', '/events', { artist_id: artist.id, type: 'Auftritt', title: 'Termin am Künstler', start_at: '2026-09-01', all_day: 1 });
     await ok('POST', '/events', { project_id: project.id, type: 'Auftritt', title: 'Termin am Projekt', start_at: '2026-09-02', all_day: 1 });
 
-    // Arranged before the copy: `layout` is in COPY_COLS, so a season copy has to carry the
-    // arrangement over. It is the one column of these two tables that holds no user *content*,
-    // which is exactly why it is easy to forget there (WP-25).
+    // Arranged before the copy: `layout` holds no user *content*, which makes it easy to forget
+    // in COPY_COLS (WP-25).
     await ok('PATCH', `/artists/${artist.id}`, { layout: [{ key: 'kontakte', width: 'half' }] });
     await ok('PATCH', `/projects/${project.id}`, { layout: [{ key: 'termine', width: 'half' }] });
 
-    // …and the same for the page's task columns (WP-59). It rides `COPY_COLS` like `layout` does,
-    // which is exactly why it is worth asserting: both are columns of these two tables that hold
-    // no user *content*, so a copy that forgets one is invisible until somebody notices their
-    // columns are back.
+    // …and the page's task columns (WP-59), for the same reason.
     await ok('PATCH', `/artists/${artist.id}`, { task_columns: { priority: true } });
     await ok('PATCH', `/projects/${project.id}`, { task_columns: { due: false } });
 
-    // A scoped column travels with the parent whose page it appears on (WP-51) — and only if
-    // that parent actually arrived, the DBW-06 rule this whole section is about. The first copy
-    // takes artists (forced by includeEvents) but not projects, so the pair splits.
+    // A scoped column travels with its parent only if that parent arrived (WP-51, DBW-06). This
+    // copy takes artists but not projects, so the pair splits.
     await ok('POST', '/custom-columns', { name: 'Kopie-Künstlerspalte', type: 'text', scope: 'artist', artist_id: artist.id });
     await ok('POST', '/custom-columns', { name: 'Kopie-Projektspalte', type: 'text', scope: 'project', project_id: project.id });
 
-    // The projects arm of the same rule, and the one row type it was never applied to. A project
-    // whose artist is in the Papierkorb is still live — that is the ordinary state of a season
-    // for the 30 days before the purge — and `projects.artist_id` is NOT NULL, so copying it
-    // without its artist plants a row pointing at nothing.
+    // The projects arm: a project whose artist is in the Papierkorb is still live, and
+    // `projects.artist_id` is NOT NULL, so copying it alone plants a row pointing at nothing.
     const trashedArtist = await ok('POST', '/artists', { name: 'Kopie-Papierkorb' });
     await ok('POST', '/projects', { artist_id: trashedArtist.id, name: 'Kopie-Waise', code: 'W1' });
     await ok('DELETE', `/artists/${trashedArtist.id}`);
@@ -1202,9 +1091,8 @@ try {
 
   // ------------------------------------------- season copy, season-level rows (WP-47)
   // Parentless rows travel with their groups: contacts with includeContacts, events with
-  // includeEvents (whose ids feed the event-link edge), and parentless links with
-  // includeSettings — like the dashboard widgets, their placement lives in dashboard_layout,
-  // which is a setting. Asserted on disk after the shutdown, next to the DBW-06 checks.
+  // includeEvents, and links with includeSettings (their placement lives in dashboard_layout).
+  // Asserted on disk after the shutdown.
   console.log('\n== season copy carries season-level rows with their groups (WP-47)');
   {
     const seasonEvent = (await ok('GET', '/events?scope=season')).find((e) => e.title === 'Saison-Termin');
@@ -1220,9 +1108,8 @@ try {
   }
 
   // ----------------------------------------------------------- per-window season routing
-  // A window pins its season and sends it with every request (X-Auftakt-Season, or ?season=
-  // for the one <a href> download); no header means the registry default. Each assertion is
-  // one leg of that contract — the client's pin, recovery and Excel export all key on them.
+  // A window pins its season and sends it with every request (X-Auftakt-Season, or ?season=);
+  // no header means the registry default. Each assertion is one leg of that contract.
   console.log('\n== per-window season routing');
   {
     const routing = await ok('POST', '/seasons', { label: 'Routing-Saison' });
@@ -1235,9 +1122,8 @@ try {
     check('headerless requests stay on the default season', headerless.saison !== 'Routing-Saison', String(headerless.saison));
 
     const viaQuery = await ok('GET', `/settings?season=${routing.id}`);
-    // The header's equivalent for callers that cannot set one — today only the main process's
-    // own HTTP (seasonPath() in electron/main.ts). The .xlsx export used to be the other, as a
-    // plain <a href>, until a 410 answered as a navigation stranded the window (PR50-04).
+    // For callers that cannot set a header — today only main's own HTTP (seasonPath() in
+    // electron/main.ts; PR50-04).
     check('?season= routes like the header', viaQuery.saison === 'Routing-Saison', String(viaQuery.saison));
 
     // The echo is what a fresh window pins itself from — it must name the resolved season.
@@ -1248,8 +1134,7 @@ try {
     const gone = await req('GET', '/settings', undefined, { 'x-auftakt-season': '9999' });
     check('an unknown season answers 410, not 404', gone.status === 410, String(gone.status));
 
-    // Renaming the Saison from a pinned window must relabel *that* season in the registry,
-    // not the default one (the setActiveSeasonLabel scoping fix).
+    // A rename from a pinned window relabels *that* season, not the default.
     await ok('PATCH', '/settings', { saison: 'Routing II' }, { 'x-auftakt-season': String(routing.id) });
     const after = await ok('GET', '/seasons');
     check(
@@ -1271,18 +1156,14 @@ try {
   }
 
   // ---------------------------------------- a rename writes into the renamed season's file
-  // updateSeason used to guard the settings.saison sync with `id === reg.activeId` while
-  // getDb() resolved the request's pin — so a pinned rename of the default wrote the label
-  // into the pinned season's DB, and a non-default rename synced nothing at all (#52).
+  // The settings.saison sync must follow the renamed season, not the request's pin (#52).
   console.log("\n== a season rename writes into the renamed season's file (#52)");
   {
     const reg = await ok('GET', '/seasons');
     const defaultId = reg.activeId;
     const defaultLabel = reg.seasons.find((s) => s.id === defaultId).label;
-    // withSeasonDb has two branches and the pinned cases below only reach the pooled one.
-    // Renaming a season no window has open — the ordinary case — takes the raw open instead,
-    // and createSeason leaves exactly that state: the file is written and initialised but
-    // never pooled, so this PATCH is the first thing to touch it.
+    // withSeasonDb's raw-open branch: a freshly created season is initialised but never pooled,
+    // so this PATCH is the first to touch it. The pinned cases below reach the pooled branch.
     const cold = await ok('POST', '/seasons', { label: 'Kalt' });
     await ok('PATCH', `/seasons/${cold.id}`, { label: 'Kalt umbenannt' });
     const coldRead = await ok('GET', '/settings', undefined, { 'x-auftakt-season': String(cold.id) });
@@ -1308,9 +1189,7 @@ try {
   }
 
   // --------------------------------------------------------- seasonStats is pin-independent
-  // seasonStats decided getDb()-vs-raw with `s.id === reg.activeId` while getDb() resolved
-  // the request's pin — so under a pinned request the default's card carried the pinned
-  // season's counts and the default's own file was never opened (#53).
+  // Each card must count its own season's file, whatever the request's pin (#53).
   console.log('\n== seasonStats is pin-independent (#53)');
   {
     const s = await ok('POST', '/seasons', { label: 'Statistik' });
@@ -1335,9 +1214,8 @@ try {
   }
 
   // ------------------------------------------------ deleted season ids are never recycled
-  // max(ids)+1 handed a just-deleted max id straight back out, and a window still pinned to
-  // it was silently routed into the new season's DB — the 410 recovery only fires for ids
-  // the registry does not know (PR50-02). The registry's nextSeasonId is monotonic instead.
+  // A recycled id would silently route a window still pinned to it into the new season (the 410
+  // recovery fires only for unknown ids, PR50-02), so nextSeasonId is monotonic.
   console.log("\n== a deleted season's id is never recycled (PR50-02)");
   {
     const first = await ok('POST', '/seasons', { label: 'Wegwerf A' }); // takes the current max id
@@ -1359,17 +1237,15 @@ try {
     const lone = await ok('POST', '/artists', { name: 'Eltern ohne Kind' });
     await ok('DELETE', `/artists/${lone.id}`);
     purge.loneId = lone.id;
-    // Over HTTP the child now reads as gone: `parent` (lib/crud.ts) hides a project whose artist
-    // is in the trash. The row itself is untouched, which is the whole point of the sweep case
-    // below — „…and its live child is untouched" asserts that against the file, not the API.
+    // Over HTTP the child reads as gone (`parent` in lib/crud.ts), but the row is untouched — the
+    // sweep case below asserts that against the file.
     const hidden = await req('GET', `/projects/${kid.id}`);
     check('the fixture is set up: parent trashed, child hidden behind it', hidden.status === 404, String(hidden.status));
   }
 
   // ------------------------------------- purge fixture in a NON-default season (PR50-07)
-  // Boot only sweeps the registry default; a season lived in from a pinned window purges
-  // on its first request-context open instead. Planted here, backdated after the stop,
-  // asserted around the second boot below.
+  // Boot sweeps only the registry default; a pinned season purges on its first request-context
+  // open. Planted here, backdated after the stop, asserted around the second boot.
   console.log('\n== purge fixture, non-default season');
   {
     const s = await ok('POST', '/seasons', { label: 'Kehr-Saison' });
@@ -1381,10 +1257,7 @@ try {
 
   await stopServer();
 
-  // The four copies the sections above recorded are opened by name below. A `null` here is never
-  // a product defect — it is this script's own two-phase shape having come apart, a copy section
-  // not having run before the section that reads its file back. Say so, rather than handing
-  // node:sqlite a `null` it answers with a bare error.
+  // A `null` here is this script's two-phase shape coming apart, never a product defect: say so.
   if (!copyTarget || !projectCopyTarget || !seasonScopeCopy || !seasonScopeBare) {
     throw new Error(
       `Eine Saison-Kopie wurde nie angelegt: ${JSON.stringify({ copyTarget, projectCopyTarget, seasonScopeCopy, seasonScopeBare })}`,
@@ -1404,8 +1277,7 @@ try {
     check('the artist layout travelled with the copy (WP-25)', copied?.layout === '[{"key":"kontakte","width":"half"}]', String(copied?.layout));
     check('the artist task columns travelled with it (WP-59)', copied?.task_columns === '{"priority":true}', String(copied?.task_columns));
 
-    // The scoped columns split along the same line as their parents (WP-51): artists came,
-    // projects did not.
+    // The scoped columns split like their parents (WP-51): artists came, projects did not.
     const col = (name) => db.prepare('SELECT * FROM custom_columns WHERE name = ?').get(name);
     const artistCol = col('Kopie-Künstlerspalte');
     check(
@@ -1484,8 +1356,8 @@ try {
     db.close();
   }
 
-  // The non-default season's fixture, same backdating (read-write open recovers the killed
-  // run's WAL; the clean close checkpoints it away).
+  // The non-default season's fixture, same backdating (read-write recovers the WAL; the close
+  // checkpoints it).
   {
     const db = openDb(sweep.file);
     db.prepare(`UPDATE artists SET deleted_at = datetime('now', 'localtime', '-60 days') WHERE id = ?`).run(sweep.artistId);
@@ -1495,9 +1367,7 @@ try {
   console.log('\n== purge never destroys live children (SDL-01) / reaches a pinned season (PR50-07)');
   await startServer(); // boot purgeExpired() runs here — default season only
   {
-    // The server has not touched this file yet (boot opens only the default), so a direct
-    // readonly peek is safe while it runs. Without this check, a boot that swept every
-    // season would also pass the assertion after the pinned request.
+    // Boot opens only the default, so a readonly peek is safe — and proves boot did not sweep it.
     const db = openDb(sweep.file, { readonly: true });
     const there = db.prepare('SELECT COUNT(*) c FROM artists WHERE id = ?').get(sweep.artistId).c === 1;
     db.close();
@@ -1512,8 +1382,8 @@ try {
     check('one pinned request swept the season on first open (PR50-07)', gone);
   }
   {
-    // Read the file, not the API: `GET /:id` 404s on soft-deleted rows too (crud.ts), so over
-    // HTTP a parked row and a purged one look identical. The whole point is telling them apart.
+    // The file, not the API: `GET /:id` 404s on soft-deleted rows too, so parked and purged look
+    // identical over HTTP.
     const db = openDb(seasonFile('auftakt.db'), { readonly: true });
     const exists = (table, id) => db.prepare(`SELECT COUNT(*) c FROM ${table} WHERE id = ?`).get(id).c === 1;
     check('an expired parent with a live child survives the sweep', exists('artists', purge.parentId));
@@ -1549,10 +1419,8 @@ try {
   }
 
   // `links.notes` (WP-26) is an ensureColumn, but `migrateLinksSectionParent` *rebuilds* the
-  // table from a hardcoded column list that does not name it — so the two are order-dependent
-  // and the wrong order costs the column again on any database that jumps both versions in one
-  // open. Silently: nothing re-adds it before the next launch, and by then the write that
-  // filled it has already been dropped. Plant a pre-WP-S links table and boot once.
+  // table from a column list without it — order-dependent, and the wrong order silently drops
+  // the column on a database that jumps both versions. Plant a pre-WP-S links table, boot once.
   console.log('\n== a pre-WP-S links table gains section_id *and* notes (WP-26)');
   {
     const db = openDb(seasonFile('auftakt.db'));
@@ -1596,9 +1464,8 @@ try {
     db2.close();
   }
 
-  // The whole WP-25 fallback rests on NULL meaning "never arranged": an upgraded database has to
-  // read back NULL, not '', or every existing page would show an *empty* layout instead of the
-  // artist_layout/project_layout template it showed before the column existed.
+  // WP-25's fallback rests on NULL meaning "never arranged": an upgraded database reads NULL,
+  // not '', or every existing page shows an *empty* layout instead of its template.
   console.log('\n== a pre-WP-25 database gains the layout column, reading NULL');
   {
     const db = openDb(seasonFile('auftakt.db'));
@@ -1621,16 +1488,13 @@ try {
     db2.close();
   }
 
-  // The season-scope rebuilds (WP-47): a legacy "exactly one parent" CHECK on contacts, events
-  // or links must relax to "<= 1" on the next launch, keeping every row and — because DROP
-  // TABLE takes the indexes down and SCHEMA only re-runs on the boot after — every index.
-  // idx_links_section is the sharp one: it lives outside SCHEMA, so only the rebuild itself
-  // can bring it back.
+  // The season-scope rebuilds (WP-47): a legacy "exactly one parent" CHECK relaxes to "<= 1",
+  // keeping every row and every index (DROP TABLE takes them down). idx_links_section lives
+  // outside SCHEMA, so only the rebuild can bring it back.
   console.log('\n== legacy parent CHECKs relax to the season scope (WP-47)');
   {
     const db = openDb(seasonFile('auftakt.db'));
-    // The raw connection enforces FKs (node:sqlite default); links rows reference events
-    // and tasks, so the drops below need them off, exactly like the migration itself.
+    // node:sqlite enforces FKs by default; the drops below need them off, like the migration.
     pragma(db, 'foreign_keys = OFF');
     db.exec(`
       DROP TABLE contacts;
@@ -1718,10 +1582,8 @@ try {
     db2.close();
   }
 
-  // The column-scope rebuild (WP-51): a database from before the artist scope has no artist_id
-  // and no CHECK, so it may hold a row whose `scope` names a parent it does not carry. Those
-  // are normalised on the way in — the FK is the half that decides — because the CHECK would
-  // otherwise fail the rebuild and take the whole open with it.
+  // The column-scope rebuild (WP-51): a pre-artist-scope row whose `scope` names a parent it
+  // lacks is normalised by its FK on the way in, or the CHECK would fail the whole open.
   console.log('\n== a legacy custom_columns gains the artist scope (WP-51)');
   {
     const db = openDb(seasonFile('auftakt.db'));
@@ -1786,12 +1648,9 @@ try {
     db2.close();
   }
 
-  // The same legacy rows, reached down the other path (WP-51). copySeasonData opens the *source*
-  // season raw — migrations only ever run on the active database — while the target is built from
-  // SCHEMA and carries the CHECK. A mismatched row copied verbatim therefore aborts the copy
-  // between groups, and there is no outer transaction: the user gets `copyError` and a season with
-  // its artists but no tasks. The mirror row cannot be planted through the API any more (route and
-  // CHECK both refuse it), so it goes into a season file that is never opened as the active one.
+  // The same legacy rows down the other path (WP-51): copySeasonData reads the source raw
+  // (unmigrated) into a target with the CHECK, so a mismatched row would abort the copy between
+  // groups — artists but no tasks. Planted in a season file never opened as the active one.
   console.log('\n== a copy from a legacy season normalises instead of aborting (WP-51)');
   {
     await startServer();
@@ -1802,8 +1661,7 @@ try {
     await ok('POST', '/tasks', { title: 'Aufgabe nach den Spalten' }, pin);
     await stopServer();
 
-    // Now roll that season's custom_columns back to the pre-WP-51 shape, holding both mismatched
-    // rows. Boot only sweeps the registry default, so nothing opens this file and re-migrates it.
+    // Roll its custom_columns back to the pre-WP-51 shape; nothing re-migrates a non-default file.
     const old = openDb(seasonFile(src.file));
     pragma(old, 'foreign_keys = OFF');
     old.exec(`
@@ -1853,15 +1711,12 @@ try {
     db3.close();
   }
 
-  // Images in flowing text (WP-37). The reference stored in the Markdown is season-free by
-  // design, so the two things worth pinning here are that the *serving* side is season-scoped
-  // anyway — an <img> carries no header, and resolving one season's token against another's
-  // database would hand back the wrong picture — and that a copied season carries its bytes.
+  // Images in flowing text (WP-37). The stored reference is season-free, so pin that serving is
+  // season-scoped anyway (an <img> sends no header) and that a copied season carries the bytes.
   console.log('\n== Bilder im Text: speichern, ausliefern, mitkopieren (WP-37)');
   {
     await startServer();
-    // 1×1 white JPEG. Spelled as base64 because a fixture that is binary on disk is a fixture
-    // nobody can read in a diff.
+    // 1×1 white JPEG, as base64 so the fixture reads in a diff.
     const JPEG =
       '/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AKp//2Q==';
     const raw = Buffer.from(JPEG, 'base64');
@@ -1870,8 +1725,7 @@ try {
     check('der Upload liefert ein Inhalts-Token', /^[0-9a-f]{32}$/.test(up.token), up.token);
     check('der Server nennt die zu speichernde URL', up.url === `/api/images/${up.token}`, up.url);
 
-    // The property the content token exists for: the same picture pasted twice is one row, so a
-    // hall plan in five projects costs its bytes once — and once in each restore point, not five.
+    // The point of the content token: the same picture pasted twice is one row.
     const again = await ok('POST', '/images', { data: `data:image/jpeg;base64,${JPEG}` });
     check('gleiche Bytes ergeben dasselbe Token', again.token === up.token, `${up.token} / ${again.token}`);
 
@@ -1880,21 +1734,15 @@ try {
     const servedBytes = Buffer.from(await served.arrayBuffer());
     check('GET liefert das Bild', served.status === 200, String(served.status));
     check('die Bytes kommen unverändert zurück', servedBytes.equals(raw));
-    // From the allowlist, never the stored string — the header must not become user-controlled
-    // the day an importer writes rows this route did not create.
+    // From the allowlist, never the stored string, so an importer cannot control the header.
     check('Content-Type ist die feste Kennung', served.headers.get('content-type') === 'image/jpeg', String(served.headers.get('content-type')));
     check('nosniff ist gesetzt', served.headers.get('x-content-type-options') === 'nosniff');
     check('das ETag ist das Token', served.headers.get('etag') === `"${up.token}"`, String(served.headers.get('etag')));
     check('immutable ist gesetzt', /immutable/.test(served.headers.get('cache-control') ?? ''), String(served.headers.get('cache-control')));
 
-    // Reasoned from Express's documented behaviour when we set the ETag ourselves; asserted
-    // because „reasoned" is how a caching bug gets shipped.
-    //
-    // `cache-control: ''` is not decoration. Node's fetch (undici) adds `cache-control: no-cache`
-    // and `pragma: no-cache` to every request it sends, and Express's `fresh` honours that — as it
-    // must, since the client explicitly asked not to be given a cached answer. Without the
-    // override this reads 200 and looks like a broken ETag when the server is correct; a browser
-    // revalidating an <img> sends no such header. Verified against curl, which gets the 304.
+    // `cache-control: ''`, because Node's fetch (undici) sends `no-cache`, which Express's `fresh`
+    // honours — without it this reads 200 against a correct ETag. A browser's <img> revalidation
+    // sends no such header (curl gets the 304).
     const revalidated = await fetch(API + imgPath, {
       headers: { 'if-none-match': `"${up.token}"`, 'cache-control': '' },
     });
@@ -1910,16 +1758,13 @@ try {
     const oversize = await req('POST', '/images', { data: Buffer.concat([raw, Buffer.alloc(1_600_000)]).toString('base64') });
     check('ein zu großes Bild wird abgelehnt', oversize.status === 400, String(oversize.status));
 
-    // The F1 case. An <img> sends no X-Auftakt-Season, so the *route* has to be season-scoped or
-    // a window pinned to season 2 would be served season 1's picture — silently, because the DOM
-    // looks perfect either way and only the pixels are wrong.
+    // F1: an <img> sends no X-Auftakt-Season, so the *route* is season-scoped, or a pinned window
+    // gets another season's picture — silently.
     const other = await ok('POST', '/seasons', { label: 'Saison ohne Bilder' });
     const crossSeason = await fetch(`${API}${imgPath}?season=${other.id}`);
     check('ein Bild der einen Saison ist in der anderen 404', crossSeason.status === 404, String(crossSeason.status));
 
-    // …and a copy carries the bytes, whatever groups were ticked: the reference lives inside a
-    // Markdown string, so gating images on a group would show up as a broken picture and nothing
-    // here could see it.
+    // …and a copy carries the bytes whatever groups were ticked: the reference lives in Markdown.
     const copied = await ok('POST', '/seasons', { label: 'Kopie mit Bildern', copyFrom: 1, includeArtists: true });
     const inCopy = await fetch(`${API}${imgPath}?season=${copied.id}`);
     check('eine kopierte Saison bringt ihre Bilder mit', inCopy.status === 200, String(inCopy.status));
@@ -1934,12 +1779,8 @@ try {
     check('das Token überlebt die Kopie unverändert', copiedRow?.token === up.token, JSON.stringify(copiedRow));
     db5.close();
 
-    // A season file written before WP-37 has no `images` table at all — the ordinary state of
-    // every existing installation, and the *only* thing the try/catch around the copy is allowed
-    // to swallow. It used to span the write as well, so a failure inserting into the new season
-    // was reported as a successful copy; the guard now covers the read alone, and this is the
-    // case that proves the read is still guarded. Faked by dropping the table, because the app
-    // cannot create a pre-WP-37 file any more.
+    // A pre-WP-37 season file has no `images` table — the only thing the copy's try/catch may
+    // swallow, around the read alone. Faked by dropping the table.
     const db6 = openDb(seasonFile('auftakt.db'));
     db6.exec('DROP TABLE images');
     db6.close();
@@ -1955,19 +1796,12 @@ try {
 
   // ------------------------------------------------------------- Schema-Version (WP-R5, #8)
   //
-  // The migration chain repairs forward and only forward, and several of its steps are lossy
-  // (the subtask flatten reparents, the notes merge folds a column away). Without a stamp, a
-  // file a newer build had already migrated opened in an older one without a word — the
-  // multi-window rebuild made that ordinary rather than exotic, since seasons of different ages
-  // sit side by side and the import path takes any .db the user picks.
-  //
-  // **The refusal is one-sided**, and that is the half most easily broken by a later tidy-up:
-  // an older or unstamped file is exactly what the chain exists for and must keep opening.
+  // The migration chain repairs forward only, and some steps are lossy, so a file a newer build
+  // stamped must not open in an older one. **The refusal is one-sided**: an older or unstamped
+  // file is what the chain exists for and must keep opening.
   console.log('\n== die Schema-Version stempelt vorwärts und weigert sich rückwärts (WP-R5)');
   {
-    // Opened read-write, not read-only: a read-only handle cannot create the WAL shared-memory
-    // file when none is there, which is the same reason seasonStats and copySeasonData open
-    // inactive seasons read-write. Nothing here writes.
+    // Read-write: a read-only handle cannot create the WAL shared-memory file. Nothing writes.
     const versionOf = (file) => {
       const db = openDb(seasonFile(file));
       const v = pragma(db, 'user_version', { simple: true });
@@ -1981,8 +1815,7 @@ try {
     };
 
     await startServer();
-    // The app's own generation, read off a file this build just wrote — rather than from a
-    // constant this script would have to keep in step with db.ts by hand.
+    // The app's own generation, read off a file this build wrote, not a copied constant.
     const future = await ok('POST', '/seasons', { label: 'Aus der Zukunft' });
     await stopServer();
     const APP = versionOf(future.file);
@@ -2003,27 +1836,23 @@ try {
     check('a season from a newer build is refused', refused.status >= 400, String(refused.status));
     check('…with a message naming both versions', new RegExp(`Datenformat ${APP + 1}, diese App: ${APP}`).test(refused.body?.error ?? ''), String(refused.body?.error));
 
-    // The refusal belongs to that season, not to the app: with several seasons open at once, one
-    // file from a newer build must not take the others down with it — nor the server, which is
-    // why the boot warm is guarded (server/src/index.ts).
+    // The refusal belongs to that season: it must not take the others or the server down (the
+    // boot warm is guarded, server/src/index.ts).
     const neighbour = await req('GET', '/artists');
     check('…and every other season keeps working', neighbour.status === 200, String(neighbour.status));
 
-    // Refusing means refusing to touch it, too: a migration chain that ran halfway and then threw
-    // would be the very damage the stamp exists to prevent.
+    // Refusing means not touching it: a half-run migration is the damage the stamp prevents.
     check('…and the refused file was not rewritten', versionOf(future.file) === APP + 1, String(versionOf(future.file)));
 
-    // The window pinned to that season has to be able to leave it, so the two reads it needs for
-    // that must not go down with the season's own data: the registry list, and the Kennzahlen,
-    // which open every season file and degrade per season rather than failing the response.
+    // A window pinned there must be able to leave: the registry list and the Kennzahlen degrade
+    // per season rather than fail.
     const pinned = { 'x-auftakt-season': String(future.id) };
     const list = await req('GET', '/seasons', undefined, pinned);
     check('…the season switcher still lists every season', list.status === 200 && list.body?.seasons?.length > 1, `${list.status}, ${list.body?.seasons?.length} seasons`);
     const stats = await req('GET', '/seasons/stats', undefined, pinned);
     check('…and the Kennzahlen degrade to null for it instead of failing', stats.status === 200 && stats.body?.[future.id] === null, `${stats.status} ${JSON.stringify(stats.body?.[future.id])}`);
 
-    // The other door into a season file: the copy reads a fixed column list per table, so a
-    // newer source would come over shorn of whatever that build added — silently.
+    // The copy reads a fixed column list, so a newer source would arrive silently shorn.
     const copyAttempt = await req('POST', '/seasons', {
       label: 'Kopie aus der Zukunft',
       copyFrom: future.id,
@@ -2031,8 +1860,7 @@ try {
     });
     check('a copy from a newer season is refused too', /Datenformat/.test(copyAttempt.body?.copyError ?? ''), String(copyAttempt.body?.copyError));
 
-    // 3. The import — the path that replaces a real database with a user-picked file, so the
-    // check has to happen *before* anything is snapshotted, copied or renamed.
+    // 3. The import, checked *before* anything is snapshotted, copied or renamed.
     const candidate = join(dataDir, 'zukunft.db');
     await ok('POST', '/backup/export', { path: candidate }); // VACUUM INTO: one consistent file
     {
@@ -2051,22 +1879,16 @@ try {
     check('the import itself is refused', imported.status === 400, String(imported.status));
     check('…with the same message', /Datenformat/.test(imported.body?.error ?? ''), String(imported.body?.error));
 
-    // …and nothing was replaced. Three separate ways of saying it, because the failure this
-    // guards against is „refused *after* the old database was already gone".
-    //
-    // The pre-import assertion is the one that would actually catch it — the rows survive and no
-    // temp file is left behind however far into `importIntoCurrentSeason` the check sits, but
-    // the snapshot is written the moment it sits below `snapshotDb()`. `includes`, not
-    // `startsWith`: with no backup folder configured the snapshot lands *beside* the live file
-    // as `auftakt.db.pre-import-<stamp>.bak` (preImportBackupPath), so a prefix test could never
-    // fire and the assertion passed against a snapshot sitting right there.
+    // …and nothing was replaced — the failure is „refused *after* the old database was gone".
+    // The pre-import assertion is the one that catches a check moved below `snapshotDb()`.
+    // `includes`, not `startsWith`: without a backup folder the snapshot lands *beside* the live
+    // file as `auftakt.db.pre-import-<stamp>.bak` (preImportBackupPath).
     const alive = await req('GET', `/artists/${marker.id}`);
     check('the live database is untouched: its rows are still there', alive.status === 200, String(alive.status));
     check('…no pre-import snapshot was written', !readdirSync(dataDir).some((f) => f.includes('pre-import')), readdirSync(dataDir).join(', '));
     check('…and no staged copy was left behind', !existsSync(seasonFile('auftakt.db.import-tmp')));
 
-    // One-sided here as well: the candidate whose generation is *older* is precisely what the
-    // import is usually for — a backup from before the upgrade.
+    // One-sided here too: an *older* candidate is what an import is usually for.
     const older = join(dataDir, 'vergangenheit.db');
     await ok('POST', '/backup/export', { path: older });
     {
@@ -2078,13 +1900,9 @@ try {
     check('an older, unstamped file is still importable', oldCheck.ok === true, JSON.stringify(oldCheck));
     check('…and the dialog can name its generation', oldCheck.schema?.file === 0 && oldCheck.schema?.app === APP, JSON.stringify(oldCheck.schema));
 
-    // 4. The refusal must not disable the backups — and the *default* season is the case that
-    // gets this wrong, because the main process reads `/backup/status` headerless. A 500 there
-    // is indistinguishable from „no folder configured" one caller up (`ensureBackupDir` finds no
-    // backupDir on the error body and returns ''), so `runStartupChores` would skip the startup
-    // backup for **every** season, without throwing and therefore without reporting: backups
-    // stop for the healthy seasons because a season nobody has open is from a newer build. That
-    // is the WP-39 failure mode, and it is the last thing this package should reintroduce.
+    // 4. The refusal must not disable the backups. Main reads `/backup/status` headerless, and a
+    // 500 for the *default* season reads as „no folder configured" (`ensureBackupDir` returns ''),
+    // so the startup backup would silently stop for **every** season — the WP-39 failure mode.
     await stopServer();
     setVersion('auftakt.db', APP + 1);
     await startServer();
@@ -2093,13 +1911,9 @@ try {
     check('a refused default season still answers /backup/status', status.status === 200, `${status.status} ${JSON.stringify(status.body)}`);
     check('…and reports data worth protecting rather than none', status.body?.hasData === true, JSON.stringify(status.body));
 
-    // The backup itself never opens a season through the migration chain — `VACUUM INTO` on the
-    // file — so the refused season is backed up like every other one. Asserting the *files*, not
-    // just the 200: „the run reported success but skipped the season it could not open" is the
-    // shape that would still leave the customer without the backup they think they have.
-    // Created first: since WP-65 the run refuses a configured folder that is not there rather
-    // than recreating it (a renamed or unplugged one used to come back empty, silently), and the
-    // folder picker this stands in for only ever returns a folder that exists.
+    // The backup is `VACUUM INTO` on the file, never the migration chain, so the refused season is
+    // backed up too — asserted on the *files*, not the 200. Created first: since WP-65 a missing
+    // folder is refused, and the picker only returns one that exists.
     const target = join(dataDir, 'sicherungen');
     mkdirSync(target, { recursive: true });
     const run = await req('POST', '/backup', { dir: target });
