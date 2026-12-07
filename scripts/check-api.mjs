@@ -1091,8 +1091,9 @@ try {
     const beside = await req('POST', `/trash/${olderGone.batch}/restore`);
     const notes = JSON.parse((await ok('GET', `/pages/${noted.id}`)).layout ?? '[]').filter((b) => b.kind === 'notiz');
     const textOf = async (key) => (await ok('GET', `/texts?page_id=${noted.id}`)).find((t) => t.bereich_key === key)?.body;
+    const slotTitle = JSON.parse((await ok('GET', `/types/${TYPE.projekt}`)).template).find((b) => b.key === 'notiz1').title;
     check('a text whose Notiz has a newer one comes back in a Notiz of its own', beside.status === 200 && beside.body.bereich?.key !== 'notiz1' && (await textOf(beside.body.bereich?.key)) === '<p>alt</p>', `${beside.status} ${JSON.stringify(beside.body)}`);
-    check('…titled like the one it left, which keeps the newer text', notes.find((b) => b.key === beside.body.bereich?.key)?.title === 'Technik & Ablauf' && (await textOf('notiz1')) === '<p>neu</p>', JSON.stringify(notes));
+    check('…titled like the one it left, which keeps the newer text', notes.find((b) => b.key === beside.body.bereich?.key)?.title === slotTitle && (await textOf('notiz1')) === '<p>neu</p>', JSON.stringify(notes));
     const removedNote = await ok('DELETE', `/pages/${noted.id}/bereiche/notiz1`, { entries: 'delete' });
     const layoutNow = JSON.parse((await ok('GET', `/pages/${noted.id}`)).layout ?? '[]');
     await ok('PATCH', `/pages/${noted.id}`, { layout: [...layoutNow, { key: 'notiz1', kind: 'notiz', x: 0, w: 7, y: 20 }] });
