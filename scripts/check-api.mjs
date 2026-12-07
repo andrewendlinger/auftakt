@@ -2499,6 +2499,34 @@ try {
     check('a custom column still can be', (await req('DELETE', `/custom-columns/${own.id}`)).status === 200);
   }
 
+  // ------------------------------------------- moving the done flag re-derives stamps (full review)
+  // erledigt_am belongs to the done status. Making another option the done one stamps the tasks
+  // that hold it now and unstamps those that no longer count as done — in the same write.
+  console.log('\n== a new done status re-derives erledigt_am (full review)');
+  {
+    const S = await ok('POST', '/seasons', { label: 'Status-Wechsel' });
+    const SH = { 'x-auftakt-season': String(S.id) };
+    const sRoot = (await ok('GET', '/pages', undefined, SH)).find((p) => p.parent_id === null);
+    const kType = (await ok('GET', '/types', undefined, SH)).find((t) => t.key === 'kuenstler');
+    const page = await ok('POST', '/pages', { type_id: kType.id, parent_id: sRoot.id, name: 'Status-Seite' }, SH);
+    const wasDone = await ok('POST', '/tasks', { page_id: page.id, title: 'war erledigt', status: 'done' }, SH);
+    const nowDone = await ok('POST', '/tasks', { page_id: page.id, title: 'wird erledigt', status: 'active' }, SH);
+    check('the fixture starts consistent', !!(await ok('GET', `/tasks/${wasDone.id}`, undefined, SH)).erledigt_am && (await ok('GET', `/tasks/${nowDone.id}`, undefined, SH)).erledigt_am === null);
+    const status = (await ok('GET', '/custom-columns', undefined, SH)).find((c) => c.key === 'status');
+    await ok('PATCH', `/custom-columns/${status.id}`, {
+      options: [
+        { value: 'new', label: 'Not Started', color: '#e2e8f0' },
+        { value: 'active', label: 'Fertig', color: '#dcfce7', done: true },
+        { value: 'done', label: 'Abgelegt', color: '#e5e7eb' },
+      ],
+    }, SH);
+    const after = async (id) => (await ok('GET', `/tasks/${id}`, undefined, SH)).erledigt_am;
+    const now = new Date();
+    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    check('a task whose status became the done one is stamped', (await after(nowDone.id))?.slice(0, 10) === today, String(await after(nowDone.id)));
+    check('…and one whose status stopped being it loses its stamp', (await after(wasDone.id)) === null, String(await after(wasDone.id)));
+  }
+
   // ----------------------------------------------------------- per-window season routing
   // A window pins its season and sends it with every request (X-Auftakt-Season, or ?season=);
   // no header means the registry default. Each assertion is one leg of that contract.
