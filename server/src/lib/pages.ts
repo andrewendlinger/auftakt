@@ -18,12 +18,6 @@ import type { Database } from './sqlite';
  * `deleted_at IS NULL` has a live page and live ancestors; nothing here joins upwards to check.
  */
 
-/**
- * Whether `?below=1` and „inkl. Unterseiten" also take the pages shown *also* under a page, with
- * their subtrees. Still open with Andre (SPEC §9 R) — one switch, so the answer is one line.
- */
-export const ROLLUP_FOLLOWS_REFS = true;
-
 export const ITEM_TABLES = ['tasks', 'events', 'contacts', 'links'] as const;
 export type ItemTable = (typeof ITEM_TABLES)[number];
 export const KIND_OF_TABLE: Record<ItemTable, ContentKind> = {
@@ -102,9 +96,10 @@ export function liveSubtree(db: Database, id: number): number[] {
 }
 
 /**
- * What a roll-up spans: the page, its live subtree and — with ROLLUP_FOLLOWS_REFS — every live
- * page referenced under any page in scope, with its subtree. References can loop (A under B, B
- * under A; `canReference` allows it), so the walk is deduplicated by a visited set.
+ * What a roll-up („inkl. Unterseiten", `?below=1`) spans: the page, its live subtree, and every
+ * live page shown also under a page in scope, with its subtree (decided with Andre, SPEC §9 R).
+ * References can loop (A under B, B under A; `canReference` allows it), so the walk is
+ * deduplicated by a visited set.
  */
 export function rollupScope(db: Database, id: number): number[] {
   const children = db.prepare('SELECT id FROM pages WHERE parent_id = ? AND deleted_at IS NULL ORDER BY sort_order, id');
@@ -115,8 +110,7 @@ export function rollupScope(db: Database, id: number): number[] {
   const out = [id];
   const seen = new Set(out);
   for (let i = 0; i < out.length; i++) {
-    const next = children.all(out[i]!) as Array<{ id: number }>;
-    if (ROLLUP_FOLLOWS_REFS) next.push(...(refs.all(out[i]!) as Array<{ id: number }>));
+    const next = [...(children.all(out[i]!) as Array<{ id: number }>), ...(refs.all(out[i]!) as Array<{ id: number }>)];
     for (const r of next) {
       if (seen.has(r.id)) continue;
       seen.add(r.id);
@@ -180,6 +174,7 @@ export function movePage(db: Database, pageId: number, parentId: number, index: 
       db.prepare('INSERT OR IGNORE INTO page_refs (page_id, under_id) VALUES (?, ?)').run(pageId, under);
     }
   }
+  ensureVisible(db, parentId);
   return before;
 }
 
@@ -247,7 +242,34 @@ export function hiddenBy(db: Database, pageId: number, layout: readonly Bereich[
     pageId,
     notes,
   );
-  return texts > 0 ? 'Eine Notiz mit Text hätte keinen Bereich mehr.' : null;
+  if (texts > 0) return 'Eine Notiz mit Text hätte keinen Bereich mehr.';
+  const unlisted = unlistedChildTypes(db, pageId, layout);
+  return unlisted.length ? `„${unlisted[0]!.plural}“ stünden auf der Übersicht in keiner Liste mehr.` : null;
+}
+
+/** Whether a layout has an Unterseiten Bereich that lists pages of `typeKey` (no filter = every type). */
+export function listsType(layout: readonly Bereich[], typeKey: string): boolean {
+  return flatBereiche(layout).some(
+    (b) => b.kind === 'unterseiten' && (!b.config?.typeFilter || b.config.typeFilter.includes(typeKey)),
+  );
+}
+
+/**
+ * Types of the root's live children that no Unterseiten Bereich of `layout` lists. Only the root:
+ * it is the one page reached by nothing but its own lists, so a child it does not list is on no
+ * page at all (the conversion's `verify` holds every season to this). Deeper down a page may sit
+ * in no list — that is an arrangement, not a loss.
+ */
+function unlistedChildTypes(db: Database, pageId: number, layout: readonly Bereich[]): Array<{ key: string; plural: string }> {
+  const kids = db
+    .prepare(
+      `SELECT DISTINCT t.key, t.plural FROM pages p JOIN page_types t ON t.id = p.type_id
+        WHERE p.parent_id = ? AND p.deleted_at IS NULL
+          AND EXISTS (SELECT 1 FROM pages r WHERE r.id = ? AND r.parent_id IS NULL)
+        ORDER BY t.sort_order, t.id`,
+    )
+    .all(pageId, pageId) as Array<{ key: string; plural: string }>;
+  return kids.filter((k) => !listsType(layout, k.key));
 }
 
 /**
@@ -256,17 +278,26 @@ export function hiddenBy(db: Database, pageId: number, layout: readonly Bereich[
  * „Zurück zur Vorlage" and an edit that happens to restore it read the same (the mockup's
  * `writeLayout`).
  */
-export function storedLayout(db: Database, page: Pick<PageRow, 'id' | 'type_id'>, next: Bereich[] | null): string | null {
+export function storedLayout(
+  db: Database,
+  page: Pick<PageRow, 'id' | 'type_id'>,
+  next: Bereich[] | null,
+  check = true,
+): string | null {
   const template = templateOf(db, page.type_id);
-  const problem = hiddenBy(db, page.id, next ?? template);
+  const problem = check ? hiddenBy(db, page.id, next ?? template) : null;
   if (problem) throw new HttpError(409, problem);
   return next === null || sameLayout(next, template) ? null : JSON.stringify(next);
 }
 
-/** Write a page's layout through `storedLayout`; stamps the page only when the stored value moves. */
-export function writeLayout(db: Database, pageId: number, next: Bereich[] | null): string | null {
+/**
+ * Write a page's layout through `storedLayout`; stamps the page only when the stored value moves.
+ * `check: false` is for a write that only adds Bereiche — it cannot hide anything, and the rows
+ * it makes room for may still lack theirs halfway through `ensureVisible`.
+ */
+export function writeLayout(db: Database, pageId: number, next: Bereich[] | null, check = true): string | null {
   const page = getPage(db, pageId)!;
-  const stored = storedLayout(db, page, next);
+  const stored = storedLayout(db, page, next, check);
   if (stored !== page.layout) {
     db.prepare("UPDATE pages SET layout = ?, updated_at = datetime('now', 'localtime') WHERE id = ?").run(stored, pageId);
   }
@@ -298,6 +329,8 @@ export interface AppendOptions {
   rowKeys?: boolean;
   /** Rows of this trash batch do not take their keys: they are the ones coming back with the Bereich. */
   exceptBatch?: number;
+  /** Keep the Bereich's own x and y instead of putting it last — a restore back to its place. */
+  keepPlace?: boolean;
 }
 
 function freeKey(base: string, taken: Set<string>): string {
@@ -333,8 +366,8 @@ export function appendBereich(
   }
   placed.w = Math.min(12, Math.max(placed.w, KIND_META[placed.kind].minW));
   placed.x = Math.max(0, Math.min(placed.x, 12 - placed.w));
-  placed.y = layout.reduce((m, x) => Math.max(m, x.y), -1) + 1;
-  writeLayout(db, pageId, [...layout, placed]);
+  if (!opts.keepPlace) placed.y = layout.reduce((m, x) => Math.max(m, x.y), -1) + 1;
+  writeLayout(db, pageId, [...layout, placed], false);
   return { placed, keys };
 }
 
@@ -347,8 +380,9 @@ export function ensureBereich(db: Database, pageId: number, kind: BereichKind): 
 
 /**
  * Give every live item and text on the page a Bereich again, appending what is missing — for rows
- * that come back (a restore) onto a page that meanwhile lost their Bereich. A text keeps its key
- * when it can; one whose key is now taken by another kind is re-keyed.
+ * that come back (a restore, an undo) or arrive (a move) onto a page lacking their Bereich. A text
+ * keeps its key when it can; one whose key another Bereich now uses is re-keyed. On the root, a
+ * child page of a type no list shows gets an Unterseiten Bereich for its type.
  */
 export function ensureVisible(db: Database, pageId: number, titles: ReadonlyMap<string, string> = new Map()): Bereich[] {
   const added: Bereich[] = [];
@@ -360,9 +394,14 @@ export function ensureVisible(db: Database, pageId: number, titles: ReadonlyMap<
   const texts = db
     .prepare(`SELECT id, bereich_key FROM texts WHERE page_id = ? AND deleted_at IS NULL AND TRIM(COALESCE(body, '')) <> ''`)
     .all(pageId) as Array<{ id: number; bereich_key: string }>;
+  const layout = layoutOf(db, getPage(db, pageId)!);
+  for (const type of unlistedChildTypes(db, pageId, layout)) {
+    const key = type.key === 'projekt' ? 'projekte' : type.key;
+    const b: Bereich = { key, kind: 'unterseiten', x: 0, w: KIND_META.unterseiten.w, y: 0, title: type.plural, config: { typeFilter: [type.key] } };
+    added.push(appendBereich(db, pageId, b, { rowKeys: false }).placed);
+  }
   for (const t of texts) {
-    const layout = layoutOf(db, getPage(db, pageId)!);
-    if (flatBereiche(layout).some((b) => b.kind === 'notiz' && b.key === t.bereich_key)) continue;
+    if (flatBereiche(layoutOf(db, getPage(db, pageId)!)).some((b) => b.kind === 'notiz' && b.key === t.bereich_key)) continue;
     const title = titles.get(t.bereich_key);
     const { placed } = appendBereich(
       db,

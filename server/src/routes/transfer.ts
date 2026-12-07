@@ -7,6 +7,7 @@ import {
   KIND_OF_TABLE,
   appendBereich,
   ensureBereich,
+  ensureVisible,
   holdings,
   isWithin,
   layoutOf,
@@ -243,6 +244,7 @@ function transferBereich(db: Database, journal: Journal, fromId: number, key: st
 
 function movePageTo(db: Database, journal: Journal, id: number, toId: number, index: unknown): Outcome {
   const at = index == null ? Number.POSITIVE_INFINITY : Number(index);
+  journal.touch('pages', toId, ['layout']);
   const before = movePage(db, id, toId, Number.isNaN(at) ? Number.POSITIVE_INFINITY : at);
   journal.place(id, toId, before.parent_id, before.index, before.refs);
   return { id, key: null, created_bereich: null, created_types: [] };
@@ -306,6 +308,8 @@ function copyPage(db: Database, journal: Journal, id: number, toId: number, incl
       }
     }
   }
+  journal.touch('pages', toId, ['layout']);
+  ensureVisible(db, toId);
   return { id: map.get(id)!, key: null, created_bereich: null, created_types: [] };
 }
 

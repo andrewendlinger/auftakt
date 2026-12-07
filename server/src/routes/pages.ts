@@ -6,6 +6,7 @@ import { crudRouter } from '../lib/crud';
 import { Journal } from '../lib/journal';
 import {
   ITEM_TABLES,
+  ensureVisible,
   freezeFollowers,
   getPage,
   holdings,
@@ -258,9 +259,14 @@ const pagesCrud = crudRouter({
     }
     return body;
   },
-  // The root is the season: its name is the season's (`saison`, the landing card).
+  // A new child of the root gets a list there (`ensureVisible`). The root is the season: its
+  // name is the season's (`saison`, the landing card).
   afterWrite: ({ mode, row, before }) => {
-    if (mode !== 'update' || row.parent_id !== null || row.name === before?.name) return;
+    if (mode === 'create') {
+      ensureVisible(getDb(), Number(row.parent_id));
+      return;
+    }
+    if (row.parent_id !== null || row.name === before?.name) return;
     setSetting(getDb(), 'saison', String(row.name));
     setActiveSeasonLabel(String(row.name));
   },

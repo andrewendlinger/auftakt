@@ -62,6 +62,8 @@ interface BatchRow {
 
 interface BereichNote {
   bereich: Bereich;
+  /** Whether the note kept the Bereich's grid place (the conversion's notes do not). */
+  placed: boolean;
   /** The Gruppe it sat in, if any — it goes back there while that Gruppe exists. */
   group?: string | null;
   page_id?: number;
@@ -88,6 +90,7 @@ function bereichNote(batch: BatchRow): BereichNote | null {
     if (!v.ok) return null;
     return {
       bereich: v.layout[0]!,
+      placed: typeof raw.y === 'number' && !note.group,
       group: typeof note.group === 'string' ? note.group : null,
       page_id: typeof note.page_id === 'number' ? note.page_id : undefined,
     };
@@ -168,9 +171,12 @@ export function restoreBatch(db: Database, batchId: unknown): { restored: Record
     const touched = new Set<number>();
     for (const t of BATCHED_TABLES) {
       if (t === 'custom_columns') continue;
-      const col = t === 'pages' ? 'id' : 'page_id';
-      for (const r of db.prepare(`SELECT ${col} AS p FROM ${t} WHERE del_batch = ?`).all(batch.id) as Array<{ p: number }>) {
-        touched.add(r.p);
+      // A page's parent too: the root must list a child that comes back (`ensureVisible`).
+      const cols = t === 'pages' ? ['id', 'parent_id'] : ['page_id'];
+      for (const col of cols) {
+        for (const r of db.prepare(`SELECT ${col} AS p FROM ${t} WHERE del_batch = ?`).all(batch.id) as Array<{ p: number | null }>) {
+          if (r.p !== null) touched.add(r.p);
+        }
       }
     }
 
@@ -193,10 +199,12 @@ export function restoreBatch(db: Database, batchId: unknown): { restored: Record
         if (group && group.b.kind === 'gruppe' && !present && !named) {
           // Back into its Gruppe, under its old key — nothing on the page names it but its own rows.
           const next = layout.map((x) => (x.key === group.b.key ? { ...x, children: [...(x.children ?? []), b] } : x));
-          writeLayout(db, pageId, next);
+          writeLayout(db, pageId, next, false);
           bereich = { page_id: pageId, key: b.key };
         } else {
-          const { placed, keys } = appendBereich(db, pageId, b, { exceptBatch: batch.id });
+          // Back where it stood when the note remembers it — a restored Bereich at the end of the
+          // page is the jump the v0.8.1 complaint was about.
+          const { placed, keys } = appendBereich(db, pageId, b, { exceptBatch: batch.id, keepPlace: note.placed });
           for (const [from, to] of keys) {
             if (from === to) continue;
             for (const t of ['texts', 'tasks', 'events', 'contacts', 'links']) {
@@ -292,7 +300,10 @@ function purgeBlocked(db: Database, batchId: number): boolean {
 export interface BatchView {
   id: number;
   at: string;
-  /** NULL while a live row still references the batch — the sweep then never takes it. */
+  /**
+   * NULL for a batch the sweep never takes: one the conversion marked `expires = 0` (v1 would have
+   * kept it until deleted by hand), or one a live row still references.
+   */
   purge_at: string | null;
   reason: string;
   note: unknown;
@@ -318,8 +329,11 @@ const LABEL_SQL: Record<string, string> = {
 /** The Papierkorb: one entry per batch that still carries rows (or a Bereich to put back), newest first. */
 export function listBatches(db: Database): BatchView[] {
   const batches = db
-    .prepare(`SELECT *, datetime(at, '+${PURGE_AFTER_DAYS} days') AS purge_at FROM trash_batches ORDER BY at DESC, id DESC`)
-    .all() as unknown as Array<BatchRow & { purge_at: string }>;
+    .prepare(
+      `SELECT *, CASE WHEN expires = 1 THEN datetime(at, '+${PURGE_AFTER_DAYS} days') END AS purge_at
+         FROM trash_batches ORDER BY at DESC, id DESC`,
+    )
+    .all() as unknown as Array<BatchRow & { purge_at: string | null }>;
   const out: BatchView[] = [];
   for (const b of batches) {
     const rows = batchRows(db, b.id);
