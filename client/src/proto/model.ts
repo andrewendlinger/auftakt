@@ -4,6 +4,11 @@
  * Throwaway: nothing here is the real schema. `Page.alsoUnder` is the „erscheint auch hier"
  * reference, content rows carry a `pageId` so they can move between pages, and a `Season` is a
  * self-contained database like today's SQLite file — types, templates and the task setup included.
+ *
+ * Increment 2b (spec draft 2): a page may hold several Bereiche of one kind — two task lists,
+ * two link lists. Every content row carries a `bereichKey`; absent, or a key the page's layout no
+ * longer has, means the page's *primary* Bereich of that kind (the first in reading order), so a
+ * row can never end up hidden by a layout change.
  */
 import { hexToHsl, hslToHex, projectShade } from '../lib/colors';
 
@@ -87,6 +92,9 @@ export type TaskStatus = 'offen' | 'arbeit' | 'warten' | 'erledigt';
 export interface Task {
   id: ID;
   pageId: ID;
+  /** The Bereich it sits in on its page (`Bereich.id`); absent = the page's primary one of its kind. */
+  /** A subtask always carries its parent's key — they move between Bereiche together. */
+  bereichKey?: ID;
   /** One level of subtasks, as in practice. */
   parentTaskId?: ID;
   title: string;
@@ -101,6 +109,8 @@ export type EventKind = 'Probe' | 'Konzert' | 'Anreise' | 'Presse' | 'Workshop' 
 export interface Ev {
   id: ID;
   pageId: ID;
+  /** The Bereich it sits in on its page (`Bereich.id`); absent = the page's primary one of its kind. */
+  bereichKey?: ID;
   title: string;
   /** Naive local: `YYYY-MM-DD` (ganztägig) or `YYYY-MM-DDTHH:mm`. */
   start: string;
@@ -111,6 +121,8 @@ export interface Ev {
 export interface Contact {
   id: ID;
   pageId: ID;
+  /** The Bereich it sits in on its page (`Bereich.id`); absent = the page's primary one of its kind. */
+  bereichKey?: ID;
   name: string;
   role: string;
   email?: string;
@@ -120,6 +132,8 @@ export interface Contact {
 export interface DocLink {
   id: ID;
   pageId: ID;
+  /** The Bereich it sits in on its page (`Bereich.id`); absent = the page's primary one of its kind. */
+  bereichKey?: ID;
   label: string;
   url: string;
   note?: string;
@@ -176,8 +190,8 @@ export interface KindMeta {
 export const KINDS: Record<BereichKind, KindMeta> = {
   aufgaben: { label: 'Aufgaben', hint: 'Aufgabentabelle mit Status, Fälligkeit und Zuständigen', rollup: true, w: 8, minW: 4, est: 320 },
   termine: { label: 'Termine', hint: 'Proben, Konzerte, Anreisen und Fristen', rollup: true, w: 5, minW: 3, est: 200 },
-  kontakte: { label: 'Kontakte', hint: 'Ansprechpersonen mit Rolle, E-Mail und Telefon', rollup: false, w: 4, minW: 3, est: 160 },
-  links: { label: 'Links & Dokumente', hint: 'Verträge, Rider, Pläne, Tabellen', rollup: false, w: 4, minW: 3, est: 160 },
+  kontakte: { label: 'Kontakte', hint: 'Ansprechpersonen mit Rolle, E-Mail und Telefon', rollup: true, w: 4, minW: 3, est: 160 },
+  links: { label: 'Links & Dokumente', hint: 'Verträge, Rider, Pläne, Tabellen', rollup: true, w: 4, minW: 3, est: 160 },
   notiz: { label: 'Notiz', hint: 'Freier Text mit eigenem Namen, z. B. „Technik & Ablauf"', rollup: false, w: 4, minW: 2, est: 140 },
   unterseiten: { label: 'Unterseiten', hint: 'Karten der Seiten darunter, nach Typ filterbar', rollup: true, w: 12, minW: 3, est: 200 },
   aufmerksamkeit: { label: 'Braucht Aufmerksamkeit', hint: 'Überfälliges und bald Fälliges', rollup: true, w: 6, minW: 3, est: 220 },
@@ -231,6 +245,9 @@ export const ITEM_META: Record<ItemKind, { coll: Coll; bereich: BereichKind; lab
 };
 
 export type AnyItem = Task | Ev | Contact | DocLink;
+
+/** The item kind a content Bereich holds; views and Notiz hold none. */
+export const ITEM_OF_KIND: Partial<Record<BereichKind, ItemKind>> = { aufgaben: 'task', termine: 'event', kontakte: 'contact', links: 'link' };
 
 export function findItem(s: Season, kind: ItemKind, id: ID): AnyItem | undefined {
   return (s[ITEM_META[kind].coll] as AnyItem[]).find((x) => x.id === id);
@@ -399,6 +416,46 @@ export function bereichOfKind(items: Bereich[], kind: BereichKind): Bereich | un
     for (const c of b.children ?? []) if (c.kind === kind) return c;
   }
   return undefined;
+}
+
+/** Every Bereich of a kind in reading order, Gruppe children included — the first is the primary. */
+export function bereicheOfKind(items: Bereich[], kind: BereichKind): Bereich[] {
+  const out: Bereich[] = [];
+  for (const b of ordered(items)) {
+    if (b.kind === kind) out.push(b);
+    for (const c of b.children ?? []) if (c.kind === kind) out.push(c);
+  }
+  return out;
+}
+
+/** The Bereich a row sits in: its own key if the layout has it, else the primary of its kind. */
+export function placementOf(layout: Bereich[], kind: BereichKind, key: ID | undefined): ID | undefined {
+  const all = bereicheOfKind(layout, kind);
+  if (key && all.some((b) => b.id === key)) return key;
+  return all[0]?.id;
+}
+
+/**
+ * What a content Bereich lists: the page's rows placed in it, and with „inkl. Unterseiten" every
+ * row of its kind from the pages below — whatever Bereich they sit in there, because how a child
+ * page splits its lists is that page's business.
+ */
+export function itemsIn<T extends { pageId: ID; bereichKey?: ID }>(s: Season, page: Page, b: Bereich, rows: T[]): T[] {
+  const layout = layoutOf(s, page);
+  const below = b.config.rollup ? new Set(descendants(s, page.id).map((p) => p.id)) : null;
+  return rows.filter((r) => (r.pageId === page.id ? placementOf(layout, b.kind, r.bereichKey) === b.id : !!below?.has(r.pageId)));
+}
+
+/** A page's own rows placed in a Bereich (no roll-up) — what removing or moving it concerns. */
+export function ownItemsIn<T extends { pageId: ID; bereichKey?: ID }>(s: Season, page: Page, b: Bereich, rows: T[]): T[] {
+  const layout = layoutOf(s, page);
+  return rows.filter((r) => r.pageId === page.id && placementOf(layout, b.kind, r.bereichKey) === b.id);
+}
+
+/** The rows of a season a content Bereich kind draws from. */
+export function rowsOfKind(s: Season, kind: BereichKind): (AnyItem & { bereichKey?: ID })[] {
+  const ik = ITEM_OF_KIND[kind];
+  return ik ? (s[ITEM_META[ik].coll] as AnyItem[]) : [];
 }
 
 /** Re-number order keys 0, 1, 2 … in reading order. */

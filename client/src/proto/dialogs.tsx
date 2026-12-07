@@ -1,25 +1,32 @@
 /**
  * The mockup's dialogs: „+ Bereich" catalog, the „+ Seite" type picker, „Neuer Typ…", the
- * confirmation for „Als Vorlage für alle <Typ> übernehmen", and the searchable page picker behind
- * every „Verschieben nach…" / „Hier auch zeigen…".
+ * confirmation for „Als Vorlage für alle <Typ> übernehmen", the question before removing a
+ * Bereich that still holds entries, and the searchable page picker behind every „Verschieben
+ * nach…" / „Hier auch zeigen…" (with a page's lists as sub-targets when it has several of a kind).
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { withAlpha } from '../lib/colors';
 import { PlusIcon } from '../components/icons';
 import { KindIcon } from './bereiche';
 import {
+  findBereich,
+  ITEM_META,
+  ITEM_OF_KIND,
   KIND_ORDER,
   KINDS,
+  layoutOf,
   pageById,
   pageColor,
   pathTo,
   treeOrder,
   typeById,
+  type Bereich,
   type BereichKind,
   type ID,
   type Page,
   type Season,
 } from './model';
+import { holdings, removeBereich } from './store';
 import { Btn, CodeBadge, MenuItem, Modal, Popover, TypeIcon } from './ui';
 
 // ---------------------------------------------------------------- + Bereich
@@ -390,27 +397,38 @@ export function AdoptTemplateDialog({
 
 // ---------------------------------------------------------------- the page picker
 
+/** A list on a page the picked thing can go into — offered when the page has several of its kind. */
+export interface SubTarget {
+  key: ID;
+  label: string;
+  reason: string | null;
+}
+
 /**
  * The season's tree, searchable. Without a query: the whole tree, indented. With one: the
  * matching pages with the path to them. ↑/↓ and Enter work; pages that cannot be picked say why.
+ * With `subTargets`, a page that has several lists for the thing being moved shows them as rows
+ * of their own under it, and those are what gets picked.
  */
 export function PageTreeList({
   season,
   selected,
   onSelect,
   disabledReason,
+  subTargets,
   autoFocus = true,
   maxHeight = 360,
   onEnter,
 }: {
   season: Season;
   selected?: ID | null;
-  onSelect: (id: ID) => void;
+  onSelect: (id: ID, key?: ID) => void;
   disabledReason: (p: Page) => string | null;
+  subTargets?: (p: Page) => SubTarget[];
   autoFocus?: boolean;
   maxHeight?: number;
   /** Enter on the active row — defaults to selecting it. */
-  onEnter?: (id: ID) => void;
+  onEnter?: (id: ID, key?: ID) => void;
 }) {
   const [q, setQ] = useState('');
   const query = q.trim().toLowerCase();
@@ -419,20 +437,33 @@ export function PageTreeList({
     if (!query) return all;
     return all.filter(({ page }) => page.name.toLowerCase().includes(query) || page.code?.toLowerCase().includes(query));
   }, [season, query]);
-  const enabled = rows.filter(({ page }) => !disabledReason(page));
-  const [active, setActive] = useState<ID | null>(selected ?? null);
+  // Everything that can be stepped through with the arrow keys: a page, or one of its lists.
+  type Option = { id: string; pageId: ID; key?: ID };
+  const options: Option[] = [];
+  for (const { page } of rows) {
+    const subs = subTargets?.(page) ?? [];
+    if (subs.length) {
+      for (const t of subs) if (!t.reason) options.push({ id: `${page.id}:${t.key}`, pageId: page.id, key: t.key });
+    } else if (!disabledReason(page)) options.push({ id: page.id, pageId: page.id });
+  }
+  const [active, setActive] = useState<string | null>(selected ?? null);
   const listRef = useRef<HTMLDivElement>(null);
+  const optionIds = options.map((o) => o.id).join();
   useEffect(() => {
-    if (!enabled.some((r) => r.page.id === active)) setActive(enabled[0]?.page.id ?? null);
-  }, [enabled, active]);
+    if (!options.some((o) => o.id === active)) setActive(options[0]?.id ?? null);
+  }, [optionIds, active]);
   useEffect(() => {
-    listRef.current?.querySelector(`[data-pick-page="${active}"]`)?.scrollIntoView({ block: 'nearest' });
+    listRef.current?.querySelector(`[data-option="${active}"]`)?.scrollIntoView({ block: 'nearest' });
   }, [active]);
 
   const step = (d: number) => {
-    const i = enabled.findIndex((r) => r.page.id === active);
-    const next = enabled[Math.max(0, Math.min(enabled.length - 1, i + d))];
-    if (next) setActive(next.page.id);
+    const i = options.findIndex((o) => o.id === active);
+    const next = options[Math.max(0, Math.min(options.length - 1, i + d))];
+    if (next) setActive(next.id);
+  };
+  const choose = (o: Option | undefined, how: 'select' | 'enter') => {
+    if (!o) return;
+    (how === 'enter' ? (onEnter ?? onSelect) : onSelect)(o.pageId, o.key);
   };
 
   return (
@@ -450,9 +481,10 @@ export function PageTreeList({
           } else if (e.key === 'ArrowUp') {
             e.preventDefault();
             step(-1);
-          } else if (e.key === 'Enter' && active) {
+          } else if (e.key === 'Enter') {
             e.preventDefault();
-            (onEnter ?? onSelect)(active);
+            // Typing and Enter can outrun the effect that moves the highlight onto the first match.
+            choose(options.find((o) => o.id === active) ?? options[0], 'enter');
           }
         }}
         className="mb-2 w-full rounded-lg border border-neutral-200 px-3 py-1.5 text-sm outline-none focus:border-neutral-400"
@@ -460,32 +492,59 @@ export function PageTreeList({
       <div ref={listRef} className="proto-scroll overflow-y-auto rounded-lg border border-neutral-100 p-1" style={{ maxHeight }}>
         {rows.length === 0 && <div className="px-2 py-3 text-sm text-neutral-400">Keine Seite heißt so.</div>}
         {rows.map(({ page, depth }) => {
-          const reason = disabledReason(page);
+          const subs = subTargets?.(page) ?? [];
+          const reason = subs.length ? null : disabledReason(page);
           const type = typeById(season, page.typeId);
           const path = query ? pathTo(season, page.id).slice(1, -1) : [];
           const isSel = selected === page.id;
           const isActive = active === page.id;
+          const indent = 8 + (query ? 0 : depth * 14);
           return (
-            <button
-              key={page.id}
-              type="button"
-              disabled={!!reason}
-              data-pick-page={page.id}
-              onClick={() => onSelect(page.id)}
-              onMouseEnter={() => !reason && setActive(page.id)}
-              className={`flex w-full items-center gap-2 rounded-md py-1 pr-2 text-left text-sm disabled:cursor-default ${
-                isSel ? 'bg-neutral-900 text-white' : isActive ? 'bg-neutral-100' : ''
-              } ${reason ? 'text-neutral-300' : ''}`}
-              style={{ paddingLeft: 8 + (query ? 0 : depth * 14) }}
-            >
-              <TypeIcon icon={type.icon} color={type.color} size="sm" />
-              <span className="min-w-0 flex-1 truncate">
-                {page.name}
-                {path.length > 0 && <span className={`ml-1.5 text-xs ${isSel ? 'text-white/60' : 'text-neutral-400'}`}>in {path.map((p) => p.name).join(' › ')}</span>}
-              </span>
-              {page.code && <CodeBadge code={page.code} color={pageColor(season, page)} />}
-              {reason && <span className="shrink-0 text-[11px] text-neutral-400">{reason}</span>}
-            </button>
+            <div key={page.id}>
+              <button
+                type="button"
+                disabled={!!reason || subs.length > 0}
+                data-pick-page={page.id}
+                data-option={page.id}
+                onClick={() => onSelect(page.id)}
+                onMouseEnter={() => !reason && !subs.length && setActive(page.id)}
+                className={`flex w-full items-center gap-2 rounded-md py-1 pr-2 text-left text-sm disabled:cursor-default ${
+                  isSel ? 'bg-neutral-900 text-white' : isActive ? 'bg-neutral-100' : ''
+                } ${reason ? 'text-neutral-300' : ''}`}
+                style={{ paddingLeft: indent }}
+              >
+                <TypeIcon icon={type.icon} color={type.color} size="sm" />
+                <span className="min-w-0 flex-1 truncate">
+                  {page.name}
+                  {path.length > 0 && <span className={`ml-1.5 text-xs ${isSel ? 'text-white/60' : 'text-neutral-400'}`}>in {path.map((p) => p.name).join(' › ')}</span>}
+                </span>
+                {page.code && <CodeBadge code={page.code} color={pageColor(season, page)} />}
+                {reason && <span className="shrink-0 text-[11px] text-neutral-400">{reason}</span>}
+                {subs.length > 0 && <span className="shrink-0 text-[11px] text-neutral-400">{subs.length} Listen</span>}
+              </button>
+              {subs.map((t) => {
+                const id = `${page.id}:${t.key}`;
+                return (
+                  <button
+                    key={t.key}
+                    type="button"
+                    disabled={!!t.reason}
+                    data-pick-bereich={id}
+                    data-option={id}
+                    onClick={() => onSelect(page.id, t.key)}
+                    onMouseEnter={() => !t.reason && setActive(id)}
+                    className={`flex w-full items-center gap-2 rounded-md py-1 pr-2 text-left text-[13px] disabled:cursor-default ${
+                      active === id ? 'bg-neutral-100' : ''
+                    } ${t.reason ? 'text-neutral-300' : 'text-neutral-700'}`}
+                    style={{ paddingLeft: indent + 26 }}
+                  >
+                    <span className="text-neutral-300">↳</span>
+                    <span className="min-w-0 flex-1 truncate">{t.label}</span>
+                    {t.reason && <span className="shrink-0 text-[11px] text-neutral-400">{t.reason}</span>}
+                  </button>
+                );
+              })}
+            </div>
           );
         })}
       </div>
@@ -498,6 +557,7 @@ export function PagePicker({
   title,
   intro,
   disabledReason,
+  subTargets,
   onPick,
   onClose,
 }: {
@@ -505,15 +565,125 @@ export function PagePicker({
   title: string;
   intro?: React.ReactNode;
   disabledReason: (p: Page) => string | null;
-  onPick: (id: ID) => void;
+  subTargets?: (p: Page) => SubTarget[];
+  onPick: (id: ID, key?: ID) => void;
   onClose: () => void;
 }) {
   return (
     <Modal title={title} onClose={onClose} width="max-w-lg">
       {intro && <p className="mb-3 text-sm text-neutral-500">{intro}</p>}
-      <PageTreeList season={season} onSelect={onPick} disabledReason={disabledReason} />
+      <PageTreeList season={season} onSelect={onPick} disabledReason={disabledReason} subTargets={subTargets} />
       <p className="mt-2 text-xs text-neutral-400">↑ ↓ wählen · Enter übernimmt · Esc bricht ab</p>
     </Modal>
   );
 }
 
+
+// ---------------------------------------------------------------- removing a Bereich that holds entries
+
+/**
+ * Asked once, before a Bereich with entries goes: move them to another list of that kind on this
+ * page (the first one that stays, unless picked otherwise) or delete them with it. When it is the
+ * last list of its kind, moving is not on offer — there would be nowhere for them to show.
+ */
+export function RemoveBereichDialog({ season, page, bereichId, onClose }: { season: Season; page: Page; bereichId: ID; onClose: () => void }) {
+  const held = holdings(season, page, bereichId);
+  const found = findBereich(layoutOf(season, page), bereichId);
+  const canMove = held.length > 0 && held.every((h) => h.alternatives.length > 0);
+  const [mode, setMode] = useState<'move' | 'delete'>(canMove ? 'move' : 'delete');
+  const [to, setTo] = useState<Record<ID, ID>>(() => Object.fromEntries(held.filter((h) => h.alternatives[0]).map((h) => [h.bereich.id, h.alternatives[0]!.id])));
+  if (!found) return null;
+  const name = (b: Bereich) => b.title ?? KINDS[b.kind].label;
+  const amount = (h: (typeof held)[number]) => {
+    const meta = ITEM_META[ITEM_OF_KIND[h.bereich.kind]!];
+    return `${h.count} ${h.count === 1 ? meta.label : meta.plural}`;
+  };
+  const inside = held.map((h) => (h.bereich.id === bereichId ? amount(h) : `${amount(h)} in „${name(h.bereich)}"`)).join(', ');
+  const confirm = () => {
+    if (removeBereich(season.id, page.id, bereichId, mode, to)) onClose();
+  };
+  const radio = (value: 'move' | 'delete', label: string, body: React.ReactNode, disabled = false) => (
+    <label
+      className={`flex cursor-pointer gap-2.5 rounded-xl p-3 ring-1 ${mode === value ? 'bg-neutral-50 ring-neutral-300' : 'ring-black/5'} ${disabled ? 'cursor-default opacity-50' : ''}`}
+    >
+      <input
+        type="radio"
+        name="entries"
+        className="mt-0.5 accent-neutral-800"
+        checked={mode === value}
+        disabled={disabled}
+        onChange={() => setMode(value)}
+        data-remove-entries={value}
+      />
+      <span className="min-w-0 flex-1">
+        <span className="block text-sm font-medium text-neutral-800">{label}</span>
+        <span className="mt-1 block text-xs text-neutral-500">{body}</span>
+      </span>
+    </label>
+  );
+  return (
+    <Modal
+      title={`„${name(found.b)}" entfernen?`}
+      onClose={onClose}
+      footer={
+        <>
+          <Btn variant="ghost" onClick={onClose} data-remove-cancel>
+            Abbrechen
+          </Btn>
+          <Btn variant="primary" className={mode === 'delete' ? 'bg-red-600! hover:bg-red-700!' : ''} onClick={confirm} data-remove-confirm>
+            {mode === 'move' ? 'Verschieben und entfernen' : 'Löschen und entfernen'}
+          </Btn>
+        </>
+      }
+    >
+      <div className="space-y-3 text-sm text-neutral-600" data-remove-bereich-dialog={bereichId}>
+        <p>
+          Darin {held.length === 1 && held[0]!.count === 1 ? 'steht' : 'stehen'} noch <b className="text-neutral-800">{inside}</b> von „{page.name}".
+        </p>
+        {canMove ? (
+          radio(
+            'move',
+            'In einen anderen Bereich dieser Seite verschieben',
+            <span className="flex flex-col gap-1.5">
+              {held.map((h) => (
+                <span key={h.bereich.id} className="flex items-center gap-2">
+                  {held.length > 1 && <span>{name(h.bereich)} →</span>}
+                  {h.alternatives.length > 1 ? (
+                    <select
+                      value={to[h.bereich.id]}
+                      onChange={(e) => {
+                        setTo({ ...to, [h.bereich.id]: e.target.value });
+                        setMode('move');
+                      }}
+                      data-remove-to={h.bereich.id}
+                      className="rounded-md border border-neutral-200 bg-white px-1.5 py-0.5 text-xs text-neutral-800"
+                    >
+                      {h.alternatives.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {name(a)}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <b className="text-neutral-700" data-remove-to={h.bereich.id}>
+                      „{name(h.alternatives[0]!)}"
+                    </b>
+                  )}
+                </span>
+              ))}
+            </span>,
+          )
+        ) : (
+          <p className="rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-900" data-last-of-kind>
+            {held
+              .filter((h) => !h.alternatives.length)
+              .map((h) => `„${name(h.bereich)}" ist der einzige ${KINDS[h.bereich.kind].label}-Bereich dieser Seite`)
+              .join('; ')}{' '}
+            — woanders auf der Seite hätten die Einträge keinen Platz. Sie lassen sich nur mitlöschen; vorher verschieben geht über „⋯ › Verschieben nach…" an jedem Eintrag.
+          </p>
+        )}
+        {radio('delete', 'Mit dem Bereich löschen', <>Die Einträge kommen mit weg — „Rückgängig" im Hinweis danach holt beides zurück.</>)}
+      </div>
+    </Modal>
+  );
+}

@@ -2,15 +2,16 @@
  * What each Bereich shows. Believable, not functional: the task list ticks, the Notiz can be
  * typed into, everything else is read-only fake content drawn from the season's rows.
  *
- * Content belongs to *pages* (`pageId` on every row), a Bereich is only a view onto it. Every row
- * — task, Termin, contact, link — can be dragged onto another page (natively, so also into a
- * second window) and has a „⋯" with „Verschieben nach…" and the season moves.
+ * Content belongs to *pages* (`pageId` on every row) and sits in one of the page's Bereiche of
+ * its kind (`bereichKey`, else the primary — see `placementOf`). Every row — task, Termin,
+ * contact, link — can be dragged onto another page (natively, so also into a second window) or
+ * into another list of its kind, and has a „⋯" with „Verschieben nach…" and the season moves.
  */
 import { useContext, useMemo, useState, type ReactNode } from 'react';
 import { daysUntil, formatTime, parseLocal, todayUtcMs, weekdayShort } from '../lib/dates';
 import { withAlpha } from '../lib/colors';
 import { LinkIcon, PencilIcon, PlusIcon } from '../components/icons';
-import { beginDrag, pageDropProps } from './dnd';
+import { beginDrag, bereichDropProps, pageDropProps, useDropHover } from './dnd';
 import { contentMenu, refMenu } from './menus';
 import {
   bereichTitle,
@@ -19,11 +20,15 @@ import {
   duePhrase,
   EVENT_KIND_COLOR,
   initials,
+  ITEM_META,
   itemLabel,
+  itemsIn,
   KINDS,
+  layoutOf,
   pageById,
   pageColor,
   pathTo,
+  placementOf,
   refsUnder,
   STATUS,
   typeById,
@@ -56,12 +61,16 @@ const ITEM_ICON: Record<ItemKind, string> = { task: '☑︎', event: '📅', con
 function useItem(kind: ItemKind, item: AnyItem) {
   const { season } = useSeason();
   const target = { kind, seasonId: season.id, id: item.id } as const;
+  const home = pageById(season, item.pageId);
+  const placed = home ? placementOf(layoutOf(season, home), ITEM_META[kind].bereich, item.bereichKey) : undefined;
+  const sub = kind === 'task' && !!(item as Task).parentTaskId;
   return {
     row: {
       draggable: true,
       'data-item': `${kind}:${item.id}`,
+      'data-in': placed,
       onDragStart: (e: React.DragEvent) =>
-        beginDrag(e, { kind, seasonId: season.id, id: item.id, pageId: item.pageId, label: itemLabel(kind, item), icon: ITEM_ICON[kind] }),
+        beginDrag(e, { kind, seasonId: season.id, id: item.id, pageId: item.pageId, label: itemLabel(kind, item), icon: ITEM_ICON[kind], placed, sub }),
       onContextMenu: (e: React.MouseEvent) => {
         e.preventDefault();
         overlay.open({ type: 'menu', anchor: pointAnchor(e), title: itemLabel(kind, item), entries: contentMenu(target) });
@@ -91,6 +100,27 @@ function scopeOf(season: Season, page: Page, b: Bereich): Set<ID> {
   return ids;
 }
 
+/** The ring and the little label a content Bereich shows while a row hovers over it. */
+function useBereichDrop(page: Page, b: Bereich) {
+  const { season } = useSeason();
+  const hover = useDropHover();
+  const h = hover?.bereichId === b.id && hover.pageId === page.id ? hover : null;
+  return {
+    props: bereichDropProps(season, page, b),
+    ring: h ? (h.tone === 'invalid' ? 'ring-2 ring-red-200' : 'ring-2 ring-sky-500 bg-sky-50/40') : '',
+    hint: h ? (
+      <span
+        data-bereich-drop-hint={b.id}
+        className={`pointer-events-none absolute right-3 top-0 z-10 -translate-y-1/2 whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-medium shadow-md ring-1 ring-black/5 ${
+          h.tone === 'invalid' ? 'bg-red-50 text-red-700' : 'bg-white text-sky-800'
+        }`}
+      >
+        {h.text}
+      </span>
+    ) : null,
+  };
+}
+
 // ---------------------------------------------------------------- the card around every Bereich
 
 export function BereichCard({ b, page, editing, width, auto, inGroup = false, onAddToGroup, onRemoveChild }: BereichProps & {
@@ -117,9 +147,15 @@ export function BereichCard({ b, page, editing, width, auto, inGroup = false, on
   const body = (
     <BereichBody b={b} page={page} editing={editing} width={width} auto={auto} onAddToGroup={onAddToGroup} onRemoveChild={onRemoveChild} />
   );
+  const drop = useBereichDrop(page, b);
+  const dropProps = editing ? {} : drop.props;
   if (inGroup) {
     return (
-      <div className={`flex min-w-0 flex-1 flex-col ${auto ? '' : 'min-h-0'}`}>
+      <div
+        {...dropProps}
+        className={`relative -m-1.5 flex min-w-0 flex-1 flex-col rounded-xl p-1.5 ${auto ? '' : 'min-h-0'} ${drop.ring}`}
+      >
+        {drop.hint}
         <div className="mb-2 flex items-center justify-between gap-2">
           <h3 className="truncate text-xs font-semibold uppercase tracking-wide text-neutral-400">{title}</h3>
           {controls}
@@ -131,10 +167,12 @@ export function BereichCard({ b, page, editing, width, auto, inGroup = false, on
   return (
     <div
       data-card={b.id}
-      className={`flex flex-col rounded-2xl bg-white shadow-sm ring-1 ring-black/5 ${auto ? '' : 'h-full'} ${
+      {...dropProps}
+      className={`relative flex flex-col rounded-2xl bg-white shadow-sm ring-1 ring-black/5 ${auto ? '' : 'h-full'} ${
         b.kind === 'gruppe' ? 'bg-neutral-50/80' : ''
-      }`}
+      } ${drop.ring}`}
     >
+      {drop.hint}
       <div className="flex items-center justify-between gap-2 px-4 pb-2 pt-3">
         {edit && edit.renaming === b.id ? (
           <TitleInput
@@ -288,8 +326,7 @@ function TaskRow({ t, sub, page }: { t: Task; sub: boolean; page: Page }) {
 function Aufgaben({ b, page }: BereichProps) {
   const { season } = useSeason();
   const [draft, setDraft] = useState('');
-  const scope = scopeOf(season, page, b);
-  const tasks = season.tasks.filter((t) => scope.has(t.pageId));
+  const tasks = itemsIn(season, page, b, season.tasks);
   const tops = tasks
     .filter((t) => !t.parentTaskId || !tasks.some((p) => p.id === t.parentTaskId))
     .sort((x, y) => {
@@ -326,7 +363,7 @@ function Aufgaben({ b, page }: BereichProps) {
         className="mt-1.5 flex items-center gap-2 border-t border-neutral-100 pt-2"
         onSubmit={(e) => {
           e.preventDefault();
-          if (draft.trim()) addTask(season.id, page.id, draft.trim());
+          if (draft.trim()) addTask(season.id, page.id, draft.trim(), b.id);
           setDraft('');
         }}
       >
@@ -346,10 +383,7 @@ function Aufgaben({ b, page }: BereichProps) {
 
 function Termine({ b, page }: BereichProps) {
   const { season } = useSeason();
-  const scope = scopeOf(season, page, b);
-  const events = season.events
-    .filter((e) => scope.has(e.pageId))
-    .sort((x, y) => x.start.localeCompare(y.start));
+  const events = itemsIn(season, page, b, season.events).sort((x, y) => x.start.localeCompare(y.start));
   if (events.length === 0) return <EmptyLine>Keine Termine.</EmptyLine>;
   return (
     <ul className="divide-y divide-neutral-100">
@@ -397,21 +431,28 @@ function EventRow({ e, page }: { e: Season['events'][number]; page: Page }) {
 
 // ---------------------------------------------------------------- Kontakte
 
-function Kontakte({ page }: BereichProps) {
+function Kontakte({ b, page }: BereichProps) {
   const { season } = useSeason();
   const color = pageColor(season, page);
-  const list = season.contacts.filter((c) => c.pageId === page.id);
+  const list = itemsIn(season, page, b, season.contacts);
   if (list.length === 0) return <EmptyLine>Noch keine Kontakte.</EmptyLine>;
   return (
     <ul className="space-y-1.5">
       {list.map((c) => (
-        <ContactRow key={c.id} c={c} color={color} />
+        <ContactRow key={c.id} c={c} color={color} page={page} />
       ))}
     </ul>
   );
 }
 
-function ContactRow({ c, color }: { c: Season['contacts'][number]; color: string }) {
+/** On a roll-up, the page a row comes from. */
+function FromChip({ pageId, page }: { pageId: ID; page: Page }) {
+  const { season, go } = useSeason();
+  const owner = pageById(season, pageId);
+  return owner && owner.id !== page.id ? <PageChip season={season} page={owner} onGo={go} /> : null;
+}
+
+function ContactRow({ c, color, page }: { c: Season['contacts'][number]; color: string; page: Page }) {
   const { row, menu } = useItem('contact', c);
   return (
     <li className="group -mx-1 flex items-start gap-2.5 rounded-lg px-1 py-1 hover:bg-neutral-50" data-contact={c.id} {...row}>
@@ -426,6 +467,7 @@ function ContactRow({ c, color }: { c: Season['contacts'][number]; color: string
           <span className="font-medium text-neutral-800">{c.name}</span>
           <span className="text-neutral-400"> · {c.role}</span>
         </div>
+        <FromChip pageId={c.pageId} page={page} />
         <div className="flex flex-wrap gap-x-3 text-xs">
           {c.email && <span className="truncate text-sky-700">{c.email}</span>}
           {c.phone && <span className="tabular-nums text-neutral-500">{c.phone}</span>}
@@ -438,20 +480,20 @@ function ContactRow({ c, color }: { c: Season['contacts'][number]; color: string
 
 // ---------------------------------------------------------------- Links
 
-function Links({ page }: BereichProps) {
+function Links({ b, page }: BereichProps) {
   const { season } = useSeason();
-  const list = season.links.filter((l) => l.pageId === page.id);
+  const list = itemsIn(season, page, b, season.links);
   if (list.length === 0) return <EmptyLine>Noch keine Links oder Dokumente.</EmptyLine>;
   return (
     <ul className="space-y-1">
       {list.map((l) => (
-        <LinkRow key={l.id} l={l} />
+        <LinkRow key={l.id} l={l} page={page} />
       ))}
     </ul>
   );
 }
 
-function LinkRow({ l }: { l: Season['links'][number] }) {
+function LinkRow({ l, page }: { l: Season['links'][number]; page: Page }) {
   const { row, menu } = useItem('link', l);
   return (
     <li className="group -mx-1 flex items-start gap-2.5 rounded-lg px-1 py-1.5 hover:bg-neutral-50" data-link={l.id} {...row}>
@@ -461,6 +503,7 @@ function LinkRow({ l }: { l: Season['links'][number] }) {
       <div className="min-w-0 flex-1">
         <div className="truncate text-sm font-medium text-sky-700">{l.label}</div>
         <div className="truncate text-xs text-neutral-400">{l.note ?? l.url.replace(/^https?:\/\//, '')}</div>
+        <FromChip pageId={l.pageId} page={page} />
       </div>
       {menu}
     </li>

@@ -26,6 +26,8 @@ export type Overlay =
   /** „Kopieren / Verschieben nach Saison…" — also what a drop from another window opens. */
   | { type: 'transfer'; target: Target; mode: 'copy' | 'move'; dstSeasonId?: ID; dstPageId?: ID; viaDrop?: boolean }
   | { type: 'new-season' }
+  /** Removing a Bereich that still holds entries: move them to another list of that kind, or delete them. */
+  | { type: 'remove-bereich'; seasonId: ID; pageId: ID; bereichId: ID }
   | { type: 'menu'; anchor: DOMRect; title?: string; entries: MenuEntry[] };
 
 let current: Overlay | null = null;

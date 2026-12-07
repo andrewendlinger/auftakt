@@ -115,7 +115,8 @@ export function TransferDialog({
   const twin = target.kind === 'page' && srcPage ? dst.pages.find((p) => p.name === srcPage.name && p.typeId === srcPage.typeId) : undefined;
   const itemKind = target.kind !== 'page' && target.kind !== 'bereich' ? target.kind : null;
   const needsBereich = itemKind ? !bereichOfKind(layoutOf(dst, dstPage), ITEM_META[itemKind].bereich) : false;
-  const mergesInto = bereich && ['aufgaben', 'termine', 'kontakte', 'links'].includes(bereich.kind) ? bereichOfKind(layoutOf(dst, dstPage), bereich.kind) : undefined;
+  // A Bereich travels as itself; one of the same kind already on the target page stays beside it.
+  const besides = bereich && ['aufgaben', 'termine', 'kontakte', 'links'].includes(bereich.kind) ? bereichOfKind(layoutOf(dst, dstPage), bereich.kind) : undefined;
 
   let what: ReactNode = null;
   if (target.kind === 'page' && srcPage) {
@@ -285,9 +286,9 @@ export function TransferDialog({
               {ITEM_META[itemKind].plural}.
             </Notice>
           )}
-          {mergesInto && (
+          {besides && bereich && (
             <Notice data-bereich-notice>
-              „{dstPage.name}" hat schon „{bereichTitle(dst, mergesInto)}" — der Inhalt kommt dort hinein, kein zweiter Bereich.
+              „{dstPage.name}" hat schon „{bereichTitle(dst, besides)}" — „{bereichTitle(src, bereich)}" kommt als eigener Bereich daneben, mit seinen Einträgen.
             </Notice>
           )}
           {twin && mode === 'copy' && (
