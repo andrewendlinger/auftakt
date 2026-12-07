@@ -2175,6 +2175,46 @@ try {
     check('a created type’s template does too, and drops a type that never came along', JSON.stringify(filterOf(halleThere?.template ?? '[]')) === JSON.stringify([fresh?.key]), String(halleThere?.template));
   }
 
+  // ------------------------------------------- done ⇔ erledigt_am across seasons (M3-C1 review)
+  // A done task is done in the target too, whatever the target calls its done status; and after
+  // the mapping, a move squares `erledigt_am` with what the status became there.
+  console.log('\n== a moved task is done there exactly when it carries erledigt_am (M3-C1 review)');
+  {
+    const statusOptions = async (season, options) => {
+      const H = { 'x-auftakt-season': String(season.id) };
+      const status = (await ok('GET', '/custom-columns', undefined, H)).find((c) => c.key === 'status');
+      await ok('PATCH', `/custom-columns/${status.id}`, { options }, H);
+      return H;
+    };
+    const home = await artistPage('Status-Quelle');
+    const doneTask = await ok('POST', '/tasks', { page_id: home.id, title: 'erledigt, reist', status: 'done' });
+    const stamped = (await ok('GET', `/tasks/${doneTask.id}`)).erledigt_am;
+
+    // The target lists the source's done value, but as an open status; its done status is another.
+    const X1 = await ok('POST', '/seasons', { label: 'Status-Ziel 1' });
+    const H1 = await statusOptions(X1, [
+      { value: 'new', label: 'Not Started', color: '#e2e8f0' },
+      { value: 'done', label: 'Abgegeben', color: '#fef9c3' },
+      { value: 'fertig', label: 'Fertig', color: '#dcfce7', done: true },
+    ]);
+    const m1 = await ok('POST', '/transfer', { what: { kind: 'task', id: doneTask.id }, to: { season: X1.id }, mode: 'move' });
+    const there1 = await ok('GET', `/tasks/${m1.id}`, undefined, H1);
+    check('a done task moves onto the target’s done status, not onto its value there', there1.status === 'fertig' && there1.erledigt_am === stamped, JSON.stringify([there1.status, there1.erledigt_am, stamped]));
+
+    // The target's done status carries the label of the source's open one.
+    const openTask = await ok('POST', '/tasks', { page_id: home.id, title: 'in Arbeit, reist', status: 'active' });
+    const X2 = await ok('POST', '/seasons', { label: 'Status-Ziel 2' });
+    const H2 = await statusOptions(X2, [
+      { value: 'new', label: 'Not Started', color: '#e2e8f0' },
+      { value: 'zu', label: 'In Progress', color: '#dcfce7', done: true },
+    ]);
+    const m2 = await ok('POST', '/transfer', { what: { kind: 'task', id: openTask.id }, to: { season: X2.id }, mode: 'move' });
+    const there2 = await ok('GET', `/tasks/${m2.id}`, undefined, H2);
+    const now = new Date();
+    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    check('a task that becomes done there by its label is stamped done', there2.status === 'zu' && typeof there2.erledigt_am === 'string' && there2.erledigt_am.slice(0, 10) === today, JSON.stringify([there2.status, there2.erledigt_am]));
+  }
+
   // ----------------------------------------------------------- per-window season routing
   // A window pins its season and sends it with every request (X-Auftakt-Season, or ?season=);
   // no header means the registry default. Each assertion is one leg of that contract.

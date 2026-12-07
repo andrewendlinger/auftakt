@@ -284,20 +284,21 @@ export class SeasonMatcher {
   /* ---------- option values ---------- */
 
   /**
-   * A value through two option lists: kept where the target has it, else the target's option of
-   * the same label, else — a done status — the target's done status, else the source's option is
-   * appended (not done) and the value kept. A value the source does not list either stays as it is.
+   * A value through two option lists: a done status becomes the target's done status, whatever the
+   * target means by the same value; any other is kept where the target has it, else the target's
+   * option of the same label, else the source's option is appended (not done) and the value kept.
+   * A value the source does not list either stays as it is.
    */
   private mapOption(value: string, from: OptionList, to: OptionList, done?: { src: string; dst: string }): string {
     const target = to.get(this.dst);
     const dstOpts = optionsOf(target);
-    if (dstOpts.some((o) => o.value === value)) return value;
     const own = optionsOf(from.get(this.src)).find((o) => o.value === value);
+    if (done && (value === done.src || own?.done)) return done.dst;
+    if (dstOpts.some((o) => o.value === value)) return value;
     if (own) {
       const byLabel = dstOpts.find((o) => fold(o.label) === fold(own.label));
       if (byLabel) return byLabel.value;
     }
-    if (done && (value === done.src || own?.done)) return done.dst;
     if (!own) return value;
     const { done: _done, ...appended } = own;
     to.set(this.dst, [...target, appended]);

@@ -1,3 +1,4 @@
+import { localStamp } from '../../../shared/time';
 import { ARCHIVE_AFTER_DAYS, doneStatusValue, seasonById, seasonDb, type Season } from '../db';
 import { KIND_META, findBereich, flatBereiche, withoutBereich, type Bereich } from './bereiche';
 import { firstOpenStatus, leadingSortOrder } from './items';
@@ -67,7 +68,13 @@ function mapped(m: SeasonMatcher, table: string, row: Row, set: Row): Row {
   const out: Row = {};
   const free = (k: string): boolean => !(k in set);
   if (table === 'tasks') {
-    if (free('status') && typeof row.status === 'string') out.status = m.taskStatus(row.status);
+    if (free('status') && typeof row.status === 'string') {
+      out.status = m.taskStatus(row.status);
+      // The mapping can land a task on done or off it: done ⇔ erledigt_am holds in the target too.
+      const done = out.status === doneStatusValue(m.dst);
+      if (free('erledigt_am') && done && !row.erledigt_am) out.erledigt_am = localStamp();
+      if (free('erledigt_am') && !done && row.erledigt_am) out.erledigt_am = null;
+    }
     if (free('priority') && typeof row.priority === 'string' && row.priority) out.priority = m.priority(row.priority);
     if (free('custom_values')) out.custom_values = m.customValues(row.custom_values ?? null);
   } else if (table === 'events') {
