@@ -4,7 +4,7 @@
  */
 
 import { RUN, UI } from '../config.mjs';
-import { clickIfThere, gone, gotoPage, open, openPageMenu, pageView, pin, refRow, shown, treeRow, until, windows } from '../browser.mjs';
+import { clickIfThere, gone, gotoPage, open, openPageMenu, pageView, pin, refRow, rowAction, shown, treeRow, until, windows } from '../browser.mjs';
 import { check } from '../report.mjs';
 import { api, scoped } from '../stack.mjs';
 
@@ -150,8 +150,7 @@ export async function runTree(fixtures) {
     return Number.isNaN(id) || `#/p/${id}` === from ? null : api(T(`/pages/${id}`));
   };
   await gotoPage(a, 22);
-  await treeRow(a, 27).hover();
-  await clickIfThere(a.locator('[data-new-subpage-of="27"]'));
+  await rowAction(treeRow(a, 27), '[data-new-subpage-of="27"]');
   await clickIfThere(a.locator('[data-new-page-type="projekt"]'));
   const underRow = await madeFrom('#/p/22');
   check(
