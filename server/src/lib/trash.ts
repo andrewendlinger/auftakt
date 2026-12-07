@@ -180,6 +180,21 @@ export function batchPages(db: Database, batchId: number): Set<number> {
 }
 
 /**
+ * The pages a batch's items land on — read before `untrash` clears `del_batch`. Whoever untrashes
+ * the batch pins their stale keys after `ensureVisible`, once the batch's own Bereiche are back: a
+ * key still naming no Bereich of its kind (a template dropped it meanwhile, and repinFollowers
+ * reaches live rows only) goes to the primary it shows in, or the next Bereich arriving above that
+ * would take the row along.
+ */
+export function batchItemPages(db: Database, batchId: number): Set<number> {
+  return new Set(
+    ITEM_TABLES.flatMap((t) =>
+      (db.prepare(`SELECT DISTINCT page_id AS p FROM ${t} WHERE del_batch = ?`).all(batchId) as Array<{ p: number }>).map((r) => r.p),
+    ),
+  );
+}
+
+/**
  * Drop batches that can restore nothing: no row carries them any more, and they hold no Bereich
  * to put back — or one for a page that is gone. Every such batch, not only those whose rows the
  * purge took: a Bereich batch without rows of its own goes with its page.
@@ -269,17 +284,9 @@ export function restoreBatch(db: Database, batchId: unknown): { restored: Record
       bereich ??= { page_id: t.page_id, key: placed.key };
     }
 
-    // Read before `untrash` clears `del_batch`.
-    const landing = new Set(
-      ITEM_TABLES.flatMap((t) =>
-        (db.prepare(`SELECT DISTINCT page_id AS p FROM ${t} WHERE del_batch = ?`).all(batch.id) as Array<{ p: number }>).map((r) => r.p),
-      ),
-    );
+    const landing = batchItemPages(db, batch.id);
     const restored = untrash(db, batch.id);
     for (const id of touched) if (getPage(db, id)?.deleted_at === null) ensureVisible(db, id, titles);
-    // Once the batch's own Bereiche are back: a key that still names no Bereich of its kind (a
-    // template dropped it meanwhile, and repinFollowers reaches live rows only) is pinned to the
-    // primary it shows in, or the next Bereich arriving above that would take the row along.
     for (const id of landing) pinKeys(db, id, { stale: true });
     return { restored, bereich };
   })();

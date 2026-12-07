@@ -1648,6 +1648,25 @@ try {
     check('…so a list then moved above the primary leaves it where it is', after === 'links', String(after));
   }
 
+  // A delete's own Rückgängig follows the Papierkorb's rule: the Bereich removal leaves the page an
+  // own layout, so a template drop meanwhile goes past it, and the undo's return to the template
+  // brings the entry back under the dropped list's key.
+  console.log('\n== an entry an undo brings back after its list left the template is pinned too');
+  {
+    const L = (key, y) => ({ key, kind: 'links', x: 0, w: 12, y });
+    const type = await ok('POST', '/types', { name: 'Kiste', plural: 'Kisten', color: '#884466', template: [L('links', 0), L('l2', 1)] });
+    const page = await ok('POST', '/pages', { type_id: type.id, parent_id: ROOT, name: 'Kiste-1' });
+    const link = await ok('POST', '/links', { page_id: page.id, label: 'in l2, mit der Liste gelöscht', url: 'https://e.org/kiste', bereich_key: 'l2' });
+    const removed = await ok('DELETE', `/pages/${page.id}/bereiche/l2`, { entries: 'delete' });
+    await ok('PATCH', `/types/${type.id}`, { template: [L('links', 0)] });
+    const undone = await req('POST', `/transfer/${removed.token}/undo`);
+    const back = (await ok('GET', `/links/${link.id}`)).bereich_key;
+    check('an undo that brings back an entry whose list the template dropped keys it to the primary', undone.status === 200 && back === 'links', `${undone.status} ${back}`);
+    await ok('PATCH', `/types/${type.id}`, { template: [L('l3', 0), L('links', 1)] });
+    const after = (await ok('GET', `/links/${link.id}`)).bereich_key;
+    check('…so a list then moved above the primary leaves it where it is', after === 'links', String(after));
+  }
+
   // ------------------------------------------------------------- bereich_key placement (SPEC §1)
   console.log('\n== bereich_key: subtasks follow, PATCH moves between Bereiche (SPEC §1)');
   {

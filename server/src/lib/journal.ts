@@ -1,10 +1,10 @@
 import { randomBytes } from 'node:crypto';
 import { seasonById, seasonDb } from '../db';
 import { flatBereiche, withoutBereich } from './bereiche';
-import { ensureVisible, freezeFollowers, getPage, hiddenBy, layoutOf, movePage, parseLayout, writeLayout, type PageRef } from './pages';
+import { ensureVisible, freezeFollowers, getPage, hiddenBy, layoutOf, movePage, parseLayout, pinKeys, writeLayout, type PageRef } from './pages';
 import { HttpError } from './query';
 import { transaction, type Database, type SqlValue } from './sqlite';
-import { BATCHED_TABLES, batchPages, blockingPage, untrash } from './trash';
+import { BATCHED_TABLES, batchItemPages, batchPages, blockingPage, untrash } from './trash';
 
 /**
  * `undo_journal`: the inverse of a multi-row change, stored under a token the client's undo sends
@@ -174,6 +174,7 @@ function applyInverse(db: Database, token: string, ops: readonly JournalOp[]): v
   const pages = new Set<number>();
   const tables = new Set<string>();
   const untrashed = new Set<number>();
+  const landing = new Set<number>();
   // Every page the undo puts something back onto must still be live: a row brought back onto a
   // trashed page would be live content nobody can see, outside that page's batch.
   const live = (id: unknown): boolean => getPage(db, id)?.deleted_at === null;
@@ -215,13 +216,15 @@ function applyInverse(db: Database, token: string, ops: readonly JournalOp[]): v
       movePage(db, op.id, op.parent_id, op.index, op.refs);
     } else if (op.op === 'untrash') {
       for (const id of batchPages(db, op.batch)) untrashed.add(id);
+      for (const id of batchItemPages(db, op.batch)) landing.add(id);
       untrash(db, op.batch);
     }
   }
   settleTasks(db, ops.flatMap((op) => (op.op === 'set' && op.table === 'tasks' ? [op.id] : [])));
   // After the layouts are back: what came out of the Papierkorb gets a Bereich where it has none,
-  // as a restore gives it.
+  // and a key naming none is pinned, as a restore does (`batchItemPages`).
   for (const id of untrashed) if (getPage(db, id)?.deleted_at === null) ensureVisible(db, id);
+  for (const id of landing) pinKeys(db, id, { stale: true });
   // Last, once the rows the change made are gone: only then is it known what still needs them.
   for (const op of ops) if (op.op === 'unappend') unappend(db, op.page, op.keys);
   for (const op of ops) {
