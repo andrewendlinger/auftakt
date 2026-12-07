@@ -89,6 +89,11 @@ function buildV1Season(file) {
     { key: 'artist.projekte', label: 'Produktionen' },
     { key: 'landing.notizen', label: 'Merkzettel' },
     { key: 'dash.festival', label: 'Allgemein' },
+    // Headings: two renamed, one „renamed" to its own default word, one renamed on a view that goes.
+    { key: 'project.kontakte', label: 'Ansprechpartner' },
+    { key: 'artist.termine', label: 'Auftritte' },
+    { key: 'artist.kontakte', label: 'Künstler-Kontakte' },
+    { key: 'artist.stats', label: 'Zahlen' },
   ]));
   // Übersicht: both Termine lists visible (events first), stats hidden, the root's own text.
   add.run('dashboard_layout', lay([
@@ -100,7 +105,8 @@ function buildV1Season(file) {
     { key: 'stats', width: 'full', hidden: true },
     { key: 'cs1', width: 'half' },
   ]));
-  // Künstler Standard: cs3 („Hospitality", also on artist 2) is promoted; `fakten` is dead.
+  // Künstler Standard: cs3 („Hospitality", also on artist 2 — but the Künstler template has no text
+  // slot); `fakten` is dead.
   add.run('artist_layout', lay([
     { key: 'projekte', width: 'half' },
     { key: 'kontakte', width: 'half' },
@@ -111,7 +117,7 @@ function buildV1Season(file) {
     { key: 'aufmerksamkeit', width: 'full', hidden: true },
     { key: 'fakten', width: 'full' },
   ]));
-  // Projekt Standard: cs6 („Technik", also on project 3) is promoted.
+  // Projekt Standard: cs6 („Technik", also on project 3) names the Projekt template's text slot.
   add.run('project_layout', lay([
     { key: 'cs6', width: 'full' },
     { key: 'kontakte', width: 'half' },
@@ -304,65 +310,82 @@ check('a subtask follows its parent\'s page (the artist-level one moves)', homeO
 check('task- and event-attached links land on their host\'s page', homeOf('links', 40)?.page_id === 1 && homeOf('links', 41)?.page_id === 1);
 check('custom_values untouched (column ids kept)', one(A, 'SELECT custom_values FROM tasks WHERE id = 10').custom_values === '{"50":12}');
 
-// Bereich keys: NULL except where the primary would move an item somewhere else than today.
-check('direct items are unkeyed where their Bereich is the primary', [['tasks', 10], ['contacts', 10], ['links', 10], ['tasks', 15]].every(([t, id]) => homeOf(t, id)?.bereich_key === null));
+// Bereich keys: only a link-list link keeps one; everything else shows in its kind's primary.
+check('direct items are unkeyed', [['tasks', 10], ['contacts', 10], ['links', 10], ['tasks', 15], ['events', 11], ['contacts', 11]].every(([t, id]) => homeOf(t, id)?.bereich_key === null));
 check('link-list links are keyed to their list', homeOf('links', 11)?.bereich_key === 'cs5' && homeOf('links', 12)?.bereich_key === 'cs5');
-check('root events keep showing in Saison-Termine (not the primary Nächste Termine)', homeOf('events', 30)?.bereich_key === 'termine');
+check('root events join the Festival template\'s Termine (Saison-Termine merges into it)', homeOf('events', 30)?.bereich_key === null);
 
-/* ---------- 2. layouts ---------- */
+/* ---------- 2. layouts: every page onto its type's new template (SPEC §7, Option C) ---------- */
 
 console.log('\n── 2. Layouts');
 const typeT = (key) => JSON.parse(one(A, 'SELECT template FROM page_types WHERE key = ?', key).template);
+const titlesOf = (layout) => layout.map((b) => b.title ?? '').join('|');
 const festival = typeT('festival');
-check('root follows the Festival template', root?.layout === null);
-check('Festival template = the translated Übersicht, hidden content appended',
-  shape(festival) ===
-    'aufmerksamkeit:aufmerksamkeit@0/12 events:termine@0/6 termine:termine@6/6 artists:unterseiten@0/12 tasks:aufgaben@0/12 cs1:notiz@0/6 kontakte:kontakte@0/12 links:links@0/12',
-  shape(festival));
-check('Übersicht kinds and config: Künstler grid rolls up, Nächste Termine rolls up, Saison-Termine is own',
-  json(festival[3].config) === json({ rollup: true, typeFilter: ['kuenstler'] }) && festival[1].config?.rollup === true && festival[2].config === undefined);
-check('titles = today\'s headings, label overrides applied',
-  festival.map((b) => b.title).join('|') === 'Braucht Aufmerksamkeit|Nächste Termine|Saison-Termine|Acts|Aufgaben|Festival-Notiz|Saison-Kontakte|Dokumente & Links',
-  festival.map((b) => b.title).join('|'));
+check('Festival template = the new default (Aufmerksamkeit 7 + Nächste Termine 5, Künstler, Aufgaben 8 + Dokumente 4)',
+  shape(festival) === 'aufmerksamkeit:aufmerksamkeit@0/7 termine:termine@7/5 kuenstler:unterseiten@0/12 aufgaben:aufgaben@0/8 links:links@8/4', shape(festival));
+check('…Nächste Termine at a fixed height, both roll up, the Künstler list all levels',
+  festival[1].h === 468 && festival[1].config?.rollup === true && festival[0].config?.rollup === true
+    && json(festival[2].config) === json({ rollup: true, typeFilter: ['kuenstler'] }));
+check('…titled by the template, not by the old default words', titlesOf(festival) === '|Nächste Termine||Festival-Aufgaben|Dokumente', titlesOf(festival));
 check('y is reading order', festival.every((b, i) => b.y === i));
 
 const kT = typeT('kuenstler');
-check('Künstler template = Standard, the shared text promoted, dead keys dropped',
-  shape(kT) === 'projekte:unterseiten@0/6 kontakte:kontakte@6/6 notiz1:notiz@0/12 aufgaben:aufgaben@0/12 termine:termine@0/12 links:links@0/12', shape(kT));
-check('promoted Notiz carries the section name; Unterseiten title from the override',
-  kT[2].title === 'Hospitality' && kT[0].title === 'Produktionen' && json(kT[0].config) === json({ typeFilter: ['projekt'] }));
+check('Künstler template = Projekte 8 + Kontakte 4, Aufgaben 8 + Dokumente 4, no text slot',
+  shape(kT) === 'projekte:unterseiten@0/8 kontakte:kontakte@8/4 aufgaben:aufgaben@0/8 links:links@8/4', shape(kT));
+check('…a renamed heading kept („Produktionen"), one set to its own default word dropped („Künstler-Kontakte")',
+  titlesOf(kT) === 'Produktionen|||Dokumente' && json(kT[0].config) === json({ typeFilter: ['projekt'] }), titlesOf(kT));
 const pT = typeT('projekt');
-check('Projekt template = Standard with „Technik" promoted',
-  shape(pT) === 'notiz1:notiz@0/12 kontakte:kontakte@0/6 links:links@6/6 termine:termine@0/12 aufgaben:aufgaben@0/12', shape(pT));
+check('Projekt template = the text slot 7 with Termine + Kontakte as a 5 rail, Aufgaben 8 + Dokumente 4',
+  shape(pT) === 'notiz1:notiz@0/7 termine:termine@7/5 kontakte:kontakte@7/5 aufgaben:aufgaben@0/8 links:links@8/4', shape(pT));
+check('…its text slot named after the season\'s recurring text, renamed Kontakte kept',
+  titlesOf(pT) === 'Technik||Ansprechpartner||Dokumente', titlesOf(pT));
+check('texts under the recurring name are keyed into the slot',
+  one(A, 'SELECT bereich_key FROM texts WHERE id = 6').bereich_key === 'notiz1' && one(A, 'SELECT bereich_key FROM texts WHERE id = 7').bereich_key === 'notiz1');
 
-check('a page equal to its template follows it (layout NULL): artist 1, project 1',
-  page('artist:1')?.layout === null && page('project:1')?.layout === null);
-check('an own layout canonically equal to the template collapses to NULL: project 3', page('project:3')?.layout === null);
-check('re-keyed texts point at the template key', one(A, 'SELECT bereich_key FROM texts WHERE id = 3').bereich_key === 'notiz1'
-  && one(A, 'SELECT bereich_key FROM texts WHERE id = 6').bereich_key === 'notiz1' && one(A, 'SELECT bereich_key FROM texts WHERE id = 7').bereich_key === 'notiz1');
+// Clara and Gamma were arranged by hand (hidden, reordered, half widths, a Statistik); Beta's own
+// layout equalled the Standard. All hold nothing the template lacks a Bereich for.
+check('pages arranged by hand now follow their template (layout NULL): Clara, Gamma, Beta, Alpha',
+  ['artist:3', 'project:5', 'project:3', 'project:1'].every((o) => page(o)?.layout === null),
+  json(['artist:3', 'project:5', 'project:3', 'project:1'].map((o) => page(o)?.layout ?? null)));
+const clara = layoutOf(A, 10);
+check('the contacts Clara hid today show in the template\'s Kontakte', shape(clara) === shape(kT) && homeOf('contacts', 11)?.page_id === 10);
+
+const anna = layoutOf(A, 11);
+check('a page with its own text and items of a kind the template lacks: the template, those below it in today\'s order',
+  page('artist:1')?.layout !== null && shape(anna) ===
+    'projekte:unterseiten@0/8 kontakte:kontakte@8/4 aufgaben:aufgaben@0/8 links:links@8/4 cs3:notiz@0/12 termine:termine@0/12',
+  shape(anna));
+check('…a recurring Künstler text stays the page\'s own (no slot in that template)', one(A, 'SELECT bereich_key FROM texts WHERE id = 3').bereich_key === 'cs3'
+  && one(A, 'SELECT bereich_key FROM texts WHERE id = 4').bereich_key === 'cs4');
+check('…the kept Termine keeps its roll-up and its renamed heading, the text its name',
+  anna[5].title === 'Auftritte' && anna[5].config?.rollup === true && anna[4].title === 'Hospitality');
 
 const bruno = layoutOf(A, 9);
-check('a page whose sections the Standard does not name gets its own layout, sections appended',
-  page('artist:2')?.layout !== null && shape(bruno) ===
-    'projekte:unterseiten@0/6 kontakte:kontakte@6/6 aufgaben:aufgaben@0/12 termine:termine@0/12 links:links@0/12 notiz1:notiz@0/12 cs5:links@0/12',
-  shape(bruno));
-check('the link list is its own Links Bereich titled after the section', bruno[6].title === 'Rider' && one(A, 'SELECT bereich_key FROM texts WHERE id = 4').bereich_key === 'notiz1');
+check('a link list with no unkeyed links beside it takes the template\'s Links slot',
+  shape(bruno) === 'projekte:unterseiten@0/8 kontakte:kontakte@8/4 aufgaben:aufgaben@0/8 cs5:links@8/4 cs4:notiz@0/12', shape(bruno));
+check('…titled after the list, its links still keyed to it', bruno[3].title === 'Rider' && homeOf('links', 11)?.bereich_key === 'cs5');
+const p2 = layoutOf(A, 2);
+check('a link list beside unkeyed links is appended instead (the trashed Projekt, ready for its restore)',
+  shape(p2) === `${shape(pT)} cs8:notiz@0/12 cs9:links@0/12`, shape(p2));
 
-const clara = layoutOf(A, 10);
-check('custom arrangement: hidden entries dropped, mandatory hidden ignored, foreign and dead cs dropped, hidden contacts appended',
-  shape(clara) === 'aufgaben:aufgaben@0/12 projekte:unterseiten@0/6 termine:termine@0/12 aufmerksamkeit:aufmerksamkeit@0/12 links:links@0/12 kontakte:kontakte@0/12',
-  shape(clara));
-check('the appended Bereich carries today\'s heading', clara[5].title === 'Künstler-Kontakte');
+const rootLayout = layoutOf(A, 8);
+check('the root: the template, its own text, and a Kontakte for its season contacts (half and full as today)',
+  shape(rootLayout) === `${shape(festival)} cs1:notiz@0/6 kontakte:kontakte@0/12`, shape(rootLayout));
+check('…the old default word dropped from the kept Kontakte, the text keeps its name',
+  rootLayout[6].title === undefined && rootLayout[5].title === 'Festival-Notiz');
 
-const gamma = layoutOf(A, 5);
-check('half widths follow the 2-column auto-placement; fullWidth keys forced full',
-  shape(gamma) === 'aufgaben:aufgaben@0/12 kontakte:kontakte@0/6 termine:termine@6/6 links:links@0/12 stats:statistik@0/6', shape(gamma));
-
+const C = RA.cutover;
+check('report: who follows (Festival · Künstler · Projekt)', json([C.follow.festival, C.follow.kuenstler, C.follow.projekt]) === json([[0, 1], [1, 3], [3, 3]]),
+  json([C.follow.festival, C.follow.kuenstler, C.follow.projekt]));
+check('report: Bereiche kept below the template per page', json(C.appended) === json({ festival: [2], kuenstler: [1, 0, 2], projekt: [0, 0, 0] }), json(C.appended));
+check('report: views that go (Termine roll-ups ×2, Aufmerksamkeit, Statistik)', json(C.removed) === json({ termine: 2, aufmerksamkeit: 1, statistik: 1 }), json(C.removed));
+check('report: one renamed heading lost with its view, one list in a Links slot, one unslotted recurring Künstler name',
+  C.renamesLost === 1 && C.listsInSlot === 1 && C.recurringWithoutSlot.kuenstler === 1 && C.slots.projekt === 1 && C.slotTexts === 2, json(C));
+check('report: hidden content — root contacts + links, Clara\'s contacts; two now in a template Bereich',
+  json(RA.hiddenContent) === json({ bereiche: 3, rows: 3, inTemplate: 2 }), json(RA.hiddenContent));
 check('report: dropped entries (hidden · foreign cs · dead cs · fakten)',
   [RA.dropped.hidden, RA.dropped.foreignCs, RA.dropped.deadCs, RA.dropped.fakten].join() === '14,2,1,2',
   [RA.dropped.hidden, RA.dropped.foreignCs, RA.dropped.deadCs, RA.dropped.fakten].join());
-check('report: three Bereiche appended for hidden content (root contacts + links, Clara\'s contacts)',
-  RA.hiddenContentAppended.bereiche === 3 && RA.hiddenContentAppended.rows === 3, json(RA.hiddenContentAppended));
 check('every live item has a Bereich of its kind', (() => {
   const kind = { tasks: 'aufgaben', events: 'termine', contacts: 'kontakte', links: 'links' };
   return Object.entries(kind).every(([t, k]) =>
@@ -374,13 +397,13 @@ check('every live item has a Bereich of its kind', (() => {
 console.log('\n── 3. Trash batches');
 const batchOf = (t, id) => one(A, `SELECT deleted_at, del_batch FROM ${t} WHERE id = ?`, id);
 const batch = (id) => one(A, 'SELECT * FROM trash_batches WHERE id = ?', id);
-const p2 = page('project:2');
-check('the trashed project is its own batch root', !!p2?.del_batch && batch(p2.del_batch)?.root_table === 'pages' && batch(p2.del_batch)?.root_id === 2);
+const p2Page = page('project:2');
+check('the trashed project is its own batch root', !!p2Page?.del_batch && batch(p2Page.del_batch)?.root_table === 'pages' && batch(p2Page.del_batch)?.root_id === 2);
 check('its live children were re-stamped into its batch (tasks, subtask, contact, link, text, list link)',
-  [['tasks', 20], ['tasks', 21], ['contacts', 20], ['links', 20], ['texts', 8], ['links', 21]].every(([t, id]) => batchOf(t, id)?.del_batch === p2?.del_batch && batchOf(t, id)?.deleted_at !== null));
+  [['tasks', 20], ['tasks', 21], ['contacts', 20], ['links', 20], ['texts', 8], ['links', 21]].every(([t, id]) => batchOf(t, id)?.del_batch === p2Page?.del_batch && batchOf(t, id)?.deleted_at !== null));
 check('a batch that took in live rows never expires and keeps its owner\'s date, which its rows take too',
-  batch(p2?.del_batch)?.expires === 0 && batch(p2?.del_batch)?.at === OLD_TRASH && p2?.deleted_at === OLD_TRASH && batchOf('tasks', 20)?.deleted_at === OLD_TRASH);
-check('an already-trashed child keeps its own batch and date, which expires', batchOf('tasks', 22)?.del_batch !== p2?.del_batch && batchOf('tasks', 22)?.deleted_at === OLD_TRASH
+  batch(p2Page?.del_batch)?.expires === 0 && batch(p2Page?.del_batch)?.at === OLD_TRASH && p2Page?.deleted_at === OLD_TRASH && batchOf('tasks', 20)?.deleted_at === OLD_TRASH);
+check('an already-trashed child keeps its own batch and date, which expires', batchOf('tasks', 22)?.del_batch !== p2Page?.del_batch && batchOf('tasks', 22)?.deleted_at === OLD_TRASH
   && batch(batchOf('tasks', 22)?.del_batch)?.at === OLD_TRASH && batch(batchOf('tasks', 22)?.del_batch)?.expires === 1);
 check('the orphan subtask joins its trashed parent\'s batch', batchOf('tasks', 14)?.del_batch === batchOf('tasks', 13)?.del_batch && batchOf('tasks', 14)?.deleted_at !== null);
 const listBatch = batch(batchOf('links', 13)?.del_batch);
@@ -454,14 +477,23 @@ Z.close();
 /* ---------- 7. a failing conversion changes nothing ---------- */
 
 console.log('\n── 7. Failure and crash');
-/** @type {Array<{ label: string, gen: number, step: string, act: (step: string, db: any) => void }>} */
+/** @type {Array<{ label: string, gen: number, step: string, msg?: RegExp, act: (step: string, db: any) => void }>} */
 const FAILURES = [
   { label: 'a throw after the rebuild', gen: 1, step: 'converted', act: () => { throw new Error('injected'); } },
   { label: 'a throw inside the v1 chain of a generation-0 file', gen: 0, step: 'v1-chain', act: () => { throw new Error('injected'); } },
   { label: 'a dangling row caught by the verification', gen: 1, step: 'verify', act: (_step, db) => db.exec("INSERT INTO tasks (page_id, title) VALUES (99999, 'x')") },
+  // Content never disappears: Anna back on the bare template would lose her text and her event.
+  { label: 'a page\'s own text and event left without a Bereich', gen: 1, step: 'verify', msg: /Notizen ohne Bereich/,
+    act: (_step, db) => db.exec("UPDATE pages SET layout = NULL WHERE origin = 'artist:1'") },
+  // Bruno's list replaced by a plain Links: his list links would still show, but out of their list.
+  { label: 'a link list\'s links left without their list', gen: 1, step: 'verify', msg: /ohne ihren eigenen Bereich/,
+    act: (_step, db) => {
+      const r = db.prepare("SELECT id, layout FROM pages WHERE origin = 'artist:2'").get();
+      db.prepare('UPDATE pages SET layout = ? WHERE id = ?').run(String(r.layout).replace('"cs5"', '"links"'), r.id);
+    } },
 ];
-for (const { label, gen, step, act } of FAILURES) {
-  const file = freshFile(`fail-${gen}-${step}.db`, gen);
+for (const [i, { label, gen, step, msg, act }] of FAILURES.entries()) {
+  const file = freshFile(`fail-${i}.db`, gen);
   const before = bytes(file);
   conv.setConversionHookForTests((s, db) => { if (s === step) act(s, db); });
   /** @type {any} */
@@ -473,7 +505,7 @@ for (const { label, gen, step, act } of FAILURES) {
   }
   conv.setConversionHookForTests(null);
   check(`${label}: the open fails with a German message`, err && /unverändert/.test(err.message), err?.message ?? 'no error');
-  if (step === 'verify') check(`${label}: the message names the check`, /Fremdschlüssel|Zeilen/.test(err?.message ?? ''), err?.message);
+  if (step === 'verify') check(`${label}: the message names the check`, (msg ?? /Fremdschlüssel|Zeilen/).test(err?.message ?? ''), err?.message);
   check(`${label}: the file is byte-identical`, sameBytes(before, bytes(file)));
   const retry = openV2(file);
   check(`${label}: the next open converts it`, retry.report !== null && n(retry.db, 'SELECT user_version AS n FROM pragma_user_version') === 2);
@@ -551,7 +583,8 @@ console.log('\n── 8. Versions');
   db2.initDb(db, true);
   check('a fresh season is born generation 2 with one root and the default templates',
     n(db, 'SELECT user_version AS n FROM pragma_user_version') === 2 && n(db, 'SELECT COUNT(*) AS n FROM pages') === 1
-      && JSON.parse(one(db, "SELECT template FROM page_types WHERE key = 'projekt'").template)[0]?.kind === 'notiz');
+      && JSON.parse(one(db, "SELECT template FROM page_types WHERE key = 'projekt'").template)[0]?.kind === 'notiz'
+      && JSON.parse(one(db, "SELECT template FROM page_types WHERE key = 'projekt'").template)[0]?.title === 'Notizen');
   check('a fresh season writes no snapshot', !existsSync(db2.preV2SnapshotPath(file)));
   db.close();
 }
@@ -681,20 +714,16 @@ if (RO) {
   check('a link from before link lists, on a task, lands on that task\'s page with its fields',
     onTask?.page_id === 1 && onTask?.label === 'Altdokument' && onTask?.category === 'technik' && onTask?.sort_order === 3 && onTask?.notes === null, json(onTask));
   check('…and one on an artist on the artist\'s page', one(O, 'SELECT page_id FROM links WHERE id = 2')?.page_id === anna);
-  // Without the column every page reads as never arranged: Clara and Gamma, arranged in
-  // generation 1, get the Standard less the promoted text neither of them has…
+  // Without the column every page reads as never arranged (the Standard); the cut-over puts
+  // them on their template all the same…
   const followsOf = (db, origin) => one(db, 'SELECT layout FROM pages WHERE origin = ?', origin)?.layout ?? null;
-  const keysOf = (layout) => layout.map((b) => b.key).join(',');
-  const standardKeys = (type) =>
-    keysOf(JSON.parse(one(O, 'SELECT template FROM page_types WHERE key = ?', type).template).filter((b) => b.kind !== 'notiz'));
-  const claraOld = keysOf(layoutOf(O, one(O, "SELECT id FROM pages WHERE origin = 'artist:3'").id));
-  const gammaOld = keysOf(layoutOf(O, 5));
-  check('pages from before per-entity layouts read as never arranged',
-    claraOld === standardKeys('kuenstler') && gammaOld === standardKeys('projekt'), json([claraOld, gammaOld]));
-  // …and the pages that never were arranged come out exactly as from a generation-1 file.
+  check('pages from before per-entity layouts follow their template', followsOf(O, 'artist:3') === null && followsOf(O, 'project:5') === null,
+    json([followsOf(O, 'artist:3'), followsOf(O, 'project:5')]));
+  // …and the pages that never were arranged come out exactly as from a generation-1 file (Anna
+  // not: her Künstler-level event is not in the old events table, so no Termine stays with her).
   {
     const a = lib.openDb(fileA, { readonly: true });
-    const same = ['artist:1', 'artist:2', 'project:1'].filter((o) => followsOf(O, o) !== followsOf(a, o));
+    const same = ['artist:2', 'project:1'].filter((o) => followsOf(O, o) !== followsOf(a, o));
     check('…the same as an unarranged generation-1 page', same.length === 0, json(same));
     a.close();
   }
@@ -916,6 +945,52 @@ console.log('\n── 14. A Projekt without its Künstler');
       && lists.some((b) => b.config?.typeFilter?.includes('kuenstler')), json(lists.map((b) => b.config?.typeFilter)));
     db.close();
   }
+}
+
+/* ---------- 15. the Projekt text slot ---------- */
+
+// Three recurring names on the live Projekte: „Technik" on all three (once spelled „technik"),
+// „Ablauf" and „Catering" on two each — Catering before Ablauf where both are, although Ablauf
+// is met first. Gamma carries Catering twice.
+console.log('\n── 15. The Projekt text slot');
+{
+  const file = freshFile('slots.db');
+  {
+    const raw = lib.openDb(file);
+    const lay = (keys) => sq(json([
+      ...keys.map((key) => ({ key, width: 'full' })),
+      { key: 'kontakte', width: 'half' }, { key: 'links', width: 'half' }, { key: 'termine', width: 'full' }, { key: 'aufgaben', width: 'full' },
+    ]));
+    raw.exec(`
+      INSERT INTO custom_sections (id, artist_id, project_id, name, type, value, sort_order) VALUES
+        (20, NULL, 1, 'Ablauf', 'text', 'a', 1),
+        (21, NULL, 3, 'Catering', 'text', 'b', 1),
+        (22, NULL, 3, 'Ablauf', 'text', 'c', 2),
+        (23, NULL, 5, 'Catering', 'text', 'd', 0),
+        (24, NULL, 5, 'technik', 'text', 'e', 1),
+        (25, NULL, 5, 'Catering', 'text', 'f', 2);
+      UPDATE projects SET layout = ${lay(['cs20', 'cs6'])} WHERE id = 1;
+      UPDATE projects SET layout = ${lay(['cs21', 'cs22', 'cs7'])} WHERE id = 3;
+      UPDATE projects SET layout = ${lay(['cs23', 'cs24', 'cs25'])} WHERE id = 5;
+    `);
+    raw.close();
+  }
+  const { db, report } = openV2(file);
+  const tpl = JSON.parse(one(db, "SELECT template FROM page_types WHERE key = 'projekt'").template);
+  const notes = tpl.filter((b) => b.kind === 'notiz').map((b) => `${b.key}:${b.title}`).join();
+  check('the name on the most pages takes the slot, in its most common spelling; the others follow in their most common order',
+    notes === 'notiz1:Technik,notiz2:Catering,notiz3:Ablauf', notes);
+  check('…stacked in the slot\'s column, the rail and the task table after them',
+    shape(tpl) === 'notiz1:notiz@0/7 notiz2:notiz@0/7 notiz3:notiz@0/7 termine:termine@7/5 kontakte:kontakte@7/5 aufgaben:aufgaben@0/8 links:links@8/4'
+      && tpl.every((b, i) => b.y === i), shape(tpl));
+  const key = (id) => one(db, 'SELECT bereich_key FROM texts WHERE id = ?', id)?.bereich_key;
+  const keys = [6, 20, 7, 21, 22, 23, 24].map(key);
+  check('every text under a recurring name is keyed into its Notiz', json(keys) === json(['notiz1', 'notiz3', 'notiz1', 'notiz2', 'notiz3', 'notiz2', 'notiz1']), json(keys));
+  check('pages whose texts all sit in the template follow it', ['project:1', 'project:3'].every((o) => one(db, 'SELECT layout FROM pages WHERE origin = ?', o)?.layout === null));
+  check('a second text under a slot\'s name is the page\'s own: appended, so the page has its own layout',
+    key(25) === 'cs25' && shape(layoutOf(db, 5)) === `${shape(tpl)} cs25:notiz@0/12`, shape(layoutOf(db, 5)));
+  check('report: three names made Notizen, seven live texts in them', report?.cutover.slots.projekt === 3 && report?.cutover.slotTexts === 7, json(report?.cutover.slots));
+  db.close();
 }
 
 rmSync(tmp, { recursive: true, force: true });

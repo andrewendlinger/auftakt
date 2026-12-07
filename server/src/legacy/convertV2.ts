@@ -2,21 +2,17 @@ import { closeSync, existsSync, fsyncSync, openSync, renameSync, rmSync } from '
 import { dirname } from 'node:path';
 import { fileStamp } from '../../../shared/time';
 import { openDb, pragma, type Database, type SqlValue } from '../lib/sqlite';
-import {
-  canonLayout,
-  flatBereiche,
-  primaryKey,
-  validateLayout,
-  type Bereich,
-  type ContentKind,
-} from '../lib/bereiche';
+import { flatBereiche, primaryKey, validateLayout, type Bereich, type ContentKind } from '../lib/bereiche';
 import { BUILTIN_TYPES, SCHEMA_V2, SETTINGS_REMOVED_IN_V2 } from '../schema';
+import { cutover, type CutoverPage, type CutoverReport } from './cutover';
 import { appendBereich, parseV1Layout, resolveV1Labels, translateLayout, V1_SPECS, type Dropped, type OwnSection, type V1Entry, type V1PageKind } from './translateLayout';
 import { runV1Chain } from './v1';
 
 /**
  * Generation 1 → 2 (SPEC §3): artists and projects become pages of a tree, every item gets a
  * page and an optional Bereich key, layouts become Bereich JSON, soft deletes become batches.
+ * Layouts are translated faithfully, then every page moves onto its type's new template
+ * (SPEC §7, Option C — `cutover.ts`), keeping below it whatever content the template cannot show.
  *
  * One transaction around the frozen v1 chain *and* the conversion, stamp included: whatever throws
  * — a bug, a failed verification, a crash — leaves the file exactly as it was, and the next open
@@ -73,13 +69,16 @@ const HOME_KEYS: Record<V1PageKind, Record<ContentKind, readonly string[]>> = {
 export interface ConversionReport {
   generationFound: number;
   pages: { root: number; kuenstler: { live: number; trashed: number }; projekt: { live: number; trashed: number } };
-  /** Bereiche per live page as replayed — before the hidden-content append. */
+  /** Bereiche per live page as v1 showed them. */
   bereiche: { festival: number[]; kuenstler: number[]; projekt: number[] };
-  /** Bereiche appended for live content today's layout hides, and the rows they bring back. */
-  hiddenContentAppended: { bereiche: number; rows: number };
+  /**
+   * Live content today's layout hides: kinds and rows, and the rows the new templates now show
+   * (the rest get a Bereich of their own below the template).
+   */
+  hiddenContent: { bereiche: number; rows: number; inTemplate: number };
   items: Record<ItemTable, { total: number; trashed: number; liveOn: Record<PageType, number> }>;
   liveKeyed: { total: number; listLinks: number; other: number };
-  texts: { total: number; liveOn: Record<PageType, number>; rekeyedToTemplate: number };
+  texts: { total: number; liveOn: Record<PageType, number> };
   dropped: Dropped;
   appendedBuiltins: number;
   restamped: Record<string, number>;
@@ -88,8 +87,8 @@ export interface ConversionReport {
   subtasks: { total: number; movedToParentPage: number; detached: number };
   homedToRoot: number;
   attachedLinks: number;
-  follow: { kuenstler: [number, number]; projekt: [number, number] };
-  promotedNames: { kuenstler: number; projekt: number };
+  /** The move onto the new templates. */
+  cutover: CutoverReport;
   labels: { total: number; typeNames: number; titles: number; landingKept: number; dropped: number };
   columns: { customs: number; madeSeasonWide: number; keysAssigned: number; overridesDropped: number };
   settingsRemoved: number;
@@ -273,7 +272,6 @@ interface BatchRoot {
 
 const str = (v: SqlValue | null | undefined): string | null => (v === null || v === undefined ? null : String(v));
 const num = (v: SqlValue | null | undefined): number | null => (v === null || v === undefined ? null : Number(v));
-const norm = (name: string): string => name.trim().toLowerCase();
 
 function convert(db: Database, generationFound: number): { report: ConversionReport; expect: Expect } {
   const all = (sql: string, ...p: SqlValue[]): Row[] => db.prepare(sql).all(...p) as Row[];
@@ -399,55 +397,15 @@ function convert(db: Database, generationFound: number): { report: ConversionRep
   const kuenstlerName = labels.get('dash.artists') ?? 'Künstler';
   const projektName = labels.get('project.kicker') ?? 'Projekt';
 
-  // ---- named text Bereiche: a name on ≥ 2 live pages of a type joins that type's template
+  // Today's Standard arrangements, which a page never arranged by hand shows.
   const standards: Record<'artist' | 'project', V1Entry[]> = {
     artist: parseV1Layout(settings.get('artist_layout') ?? null),
     project: parseV1Layout(settings.get('project_layout') ?? null),
   };
-  const livePagesOf = (kind: 'artist' | 'project'): PageModel[] =>
-    [...pages.values()].filter((p) => p.kind === kind && visiblePage(p.id));
-  const liveTextsOn = (pageId: number): Row[] =>
-    sections.filter((s) => !s.deleted_at && s.type === 'text' && sectionPage.get(Number(s.id)) === pageId);
-  const promotion: Record<'artist' | 'project', { spread: OwnSection[]; keyByName: Map<string, string> }> = {
-    artist: { spread: [], keyByName: new Map() },
-    project: { spread: [], keyByName: new Map() },
-  };
-  for (const kind of ['artist', 'project'] as const) {
-    const pagesWith = new Map<string, number>();
-    for (const p of livePagesOf(kind)) {
-      for (const n of new Set(liveTextsOn(p.id).map((s) => norm(String(s.name))))) pagesWith.set(n, (pagesWith.get(n) ?? 0) + 1);
-    }
-    let k = 0;
-    for (const e of standards[kind]) {
-      const m = /^cs(\d+)$/.exec(e.key);
-      if (!m) continue;
-      const s = sectionById.get(Number(m[1]));
-      if (!s || s.deleted_at || s.type !== 'text') continue;
-      const n = norm(String(s.name));
-      if ((pagesWith.get(n) ?? 0) < 2 || promotion[kind].keyByName.has(n)) continue;
-      const key = `notiz${++k}`;
-      promotion[kind].keyByName.set(n, key);
-      promotion[kind].spread.push({ id: Number(s.id), type: 'text', name: String(s.name), key });
-    }
-  }
-
-  // Each page's live sections, in list order, with the key their Bereich gets.
-  const textKey = new Map<number, string>();
-  let rekeyedToTemplate = 0;
   for (const p of pages.values()) {
-    const promo = p.kind === 'dash' ? null : promotion[p.kind];
-    const used = new Set<string>();
     for (const s of sections) {
       if (s.deleted_at || sectionPage.get(Number(s.id)) !== p.id) continue;
-      let key = `cs${s.id}`;
-      const promoted = s.type === 'text' ? promo?.keyByName.get(norm(String(s.name))) : undefined;
-      if (promoted && !used.has(promoted)) {
-        used.add(promoted);
-        key = promoted;
-        rekeyedToTemplate++;
-      }
-      if (s.type === 'text') textKey.set(Number(s.id), key);
-      p.own.push({ id: Number(s.id), type: s.type === 'links' ? 'links' : 'text', name: String(s.name ?? ''), key });
+      p.own.push({ id: Number(s.id), type: s.type === 'links' ? 'links' : 'text', name: String(s.name ?? ''), key: `cs${s.id}` });
     }
   }
 
@@ -497,15 +455,15 @@ function convert(db: Database, generationFound: number): { report: ConversionRep
     pageOf.links.set(Number(r.id), page);
   }
 
-  // ---- layouts
-  const report: ConversionReport = {
+  // ---- layouts: today's, translated faithfully — what every page shows and holds
+  const report: Omit<ConversionReport, 'cutover'> = {
     generationFound,
     pages: { root: 1, kuenstler: { live: 0, trashed: 0 }, projekt: { live: 0, trashed: 0 } },
     bereiche: { festival: [], kuenstler: [], projekt: [] },
-    hiddenContentAppended: { bereiche: 0, rows: 0 },
+    hiddenContent: { bereiche: 0, rows: 0, inTemplate: 0 },
     items: Object.fromEntries(ITEM_TABLES.map((t) => [t, { total: items[t].length, trashed: 0, liveOn: { festival: 0, kuenstler: 0, projekt: 0 } }])) as ConversionReport['items'],
     liveKeyed: { total: 0, listLinks: 0, other: 0 },
-    texts: { total: expect.totals.texts!, liveOn: { festival: 0, kuenstler: 0, projekt: 0 }, rekeyedToTemplate },
+    texts: { total: expect.totals.texts!, liveOn: { festival: 0, kuenstler: 0, projekt: 0 } },
     dropped: { hidden: 0, foreignCs: 0, deadCs: 0, fakten: 0, other: 0 },
     appendedBuiltins: 0,
     restamped: {},
@@ -513,8 +471,6 @@ function convert(db: Database, generationFound: number): { report: ConversionRep
     subtasks: { total: items.tasks.filter((r) => r.parent_id !== null).length, movedToParentPage, detached },
     homedToRoot,
     attachedLinks,
-    follow: { kuenstler: [0, 0], projekt: [0, 0] },
-    promotedNames: { kuenstler: promotion.artist.spread.length, projekt: promotion.project.spread.length },
     labels: { total: labelRows.length, typeNames: 0, titles: 0, landingKept: 0, dropped: 0 },
     columns: { customs: 0, madeSeasonWide: 0, keysAssigned: 0, overridesDropped: 0 },
     settingsRemoved: 0,
@@ -522,7 +478,8 @@ function convert(db: Database, generationFound: number): { report: ConversionRep
 
   const directLive = (pageId: number, t: ItemTable): number =>
     items[t].filter((r) => !r.deleted_at && pageOf[t].get(Number(r.id)) === pageId && !(t === 'links' && listSectionOf.has(Number(r.id)))).length;
-  const homeKey = new Map<string, string | null>();
+  const homes = new Map<number, Partial<Record<ContentKind, string>>>();
+  const hidden: Array<{ type: PageType; kind: ContentKind; rows: number }> = [];
   for (const p of pages.values()) {
     const own = parseV1Layout(p.storedLayout);
     const stored = p.kind === 'dash' || own.length ? own : standards[p.kind];
@@ -536,12 +493,13 @@ function convert(db: Database, generationFound: number): { report: ConversionRep
     let layout = t.bereiche;
     // A content kind whose direct items have no visible Bereich today gets one, at the end:
     // generation 2 cannot hold hidden content.
+    const home: Partial<Record<ContentKind, string>> = {};
     for (const table of ITEM_TABLES) {
       const kind = KIND_OF[table];
       const rows = directLive(p.id, table);
       const candidates = HOME_KEYS[p.kind][kind];
-      let home = candidates.find((k) => layout.some((b) => b.key === k)) ?? null;
-      if (rows > 0 && home === null) {
+      let key = candidates.find((k) => layout.some((b) => b.key === k));
+      if (rows > 0 && key === undefined) {
         const spec = V1_SPECS[p.kind].find((s) => s.key === candidates[0])!;
         const appended = translateLayout({
           kind: p.kind,
@@ -551,62 +509,49 @@ function convert(db: Database, generationFound: number): { report: ConversionRep
           labels,
         }).bereiche.find((b) => b.key === spec.key)!;
         layout = appendBereich(layout, { key: appended.key, kind: appended.kind, title: appended.title!, ...(appended.config ? { config: appended.config } : {}) });
-        home = spec.key;
+        key = spec.key;
         if (live) {
-          report.hiddenContentAppended.bereiche++;
-          report.hiddenContentAppended.rows += rows;
+          report.hiddenContent.bereiche++;
+          report.hiddenContent.rows += rows;
+          hidden.push({ type: p.type, kind, rows });
         }
       }
-      // Keyed only where the primary rule would put the items somewhere else than today.
-      homeKey.set(`${p.id}:${kind}`, home !== null && home !== primaryKey(layout, kind) ? home : null);
+      if (key !== undefined) home[kind] = key;
     }
+    homes.set(p.id, home);
     p.layout = layout;
   }
 
-  // ---- a Projekt whose Künstler is gone hangs off the root, whose own lists show Künstler only:
-  // without a list of its own type it would be on no page but the sidebar
-  const root = pages.get(rootId)!;
-  for (const type of ['kuenstler', 'projekt'] as const) {
-    const homed = [...pages.values()].filter((p) => p.parentId === rootId && p.type === type && visiblePage(p.id));
-    if (!homed.length || listsType(root.layout, type)) continue;
-    let key = type === 'projekt' ? 'projekte' : 'kuenstler';
-    while (flatBereiche(root.layout).some((b) => b.key === key)) key += '_';
-    const plural = BUILTIN_TYPES.find((t) => t.key === type)!.plural;
-    root.layout = appendBereich(root.layout, { key, kind: 'unterseiten', title: plural, config: { typeFilter: [type] } });
-    report.hiddenContentAppended.bereiche++;
-    report.hiddenContentAppended.rows += homed.length;
-  }
-
-  // ---- templates; a page equal to its type's template follows it (layout NULL)
-  const templates: Record<PageType, Bereich[]> = {
-    festival: root.layout,
-    kuenstler: translateLayout({ kind: 'artist', stored: standards.artist.filter(keepInTemplate(promotion.artist.spread)), own: promotion.artist.spread, liveSectionIds, labels }).bereiche,
-    projekt: translateLayout({ kind: 'project', stored: standards.project.filter(keepInTemplate(promotion.project.spread)), own: promotion.project.spread, liveSectionIds, labels }).bereiche,
-  };
-  const canonTemplate = { festival: canonLayout(templates.festival), kuenstler: canonLayout(templates.kuenstler), projekt: canonLayout(templates.projekt) };
-  const layoutJson = new Map<number, string | null>();
+  // ---- the cut-over: every page onto its type's new template, its extra content below it
+  const childTypes = new Map<number, string[]>();
   for (const p of pages.values()) {
-    const follows = canonLayout(p.layout) === canonTemplate[p.type];
-    layoutJson.set(p.id, follows ? null : JSON.stringify(p.layout));
-    if (p.type !== 'festival' && visiblePage(p.id)) {
-      report.follow[p.type][1]++;
-      if (follows) report.follow[p.type][0]++;
-    }
+    if (p.parentId !== null && visiblePage(p.id)) childTypes.set(p.parentId, [...(childTypes.get(p.parentId) ?? []), p.type]);
   }
+  const cut = cutover({
+    pages: [...pages.values()].map(
+      (p): CutoverPage => ({
+        id: p.id,
+        type: p.type,
+        kind: p.kind,
+        live: visiblePage(p.id),
+        faithful: p.layout,
+        textNames: new Map(p.own.filter((s) => s.type === 'text').map((s) => [s.id, s.name])),
+        direct: Object.fromEntries(ITEM_TABLES.map((t) => [KIND_OF[t], directLive(p.id, t)])) as Record<ContentKind, number>,
+        homes: homes.get(p.id)!,
+        childTypes: childTypes.get(p.id) ?? [],
+      }),
+    ),
+    labels,
+    plurals: { kuenstler: kuenstlerName, projekt: BUILTIN_TYPES.find((t) => t.key === 'projekt')!.plural },
+  });
+  const templates = cut.templates;
+  report.hiddenContent.inTemplate = hidden.filter((h) => templates[h.type].some((b) => b.kind === h.kind)).reduce((sum, h) => sum + h.rows, 0);
 
-  // ---- item keys
-  const keyOf: Record<ItemTable, Map<number, string | null>> = { tasks: new Map(), events: new Map(), contacts: new Map(), links: new Map() };
-  for (const t of ITEM_TABLES) {
-    for (const r of items[t]) {
-      const id = Number(r.id);
-      const sid = t === 'links' ? listSectionOf.get(id) : undefined;
-      keyOf[t].set(id, sid !== undefined ? `cs${sid}` : (homeKey.get(`${pageOf[t].get(id)}:${KIND_OF[t]}`) ?? null));
-    }
-  }
-  for (const r of items.tasks) {
-    const parent = num(r.parent_id);
-    if (parent !== null && taskById.has(parent)) keyOf.tasks.set(Number(r.id), keyOf.tasks.get(parent) ?? null);
-  }
+  // ---- item keys: a link-list link keeps its list; everything else shows in its kind's primary
+  const keyOf = (t: ItemTable, id: number): string | null => {
+    const sid = t === 'links' ? listSectionOf.get(id) : undefined;
+    return sid === undefined ? null : `cs${sid}`;
+  };
 
   // ---- soft deletes → batches; live rows under a trashed owner join the owner's batch
   const roots = new Map<string, BatchRoot>();
@@ -727,7 +672,7 @@ function convert(db: Database, generationFound: number): { report: ConversionRep
       const id = Number(r.id);
       report.items[t].liveOn[pages.get(pageOf[t].get(id)!)!.type]++;
       if (restampOf(t, id)) continue;
-      const key = keyOf[t].get(id) ?? null;
+      const key = keyOf(t, id);
       if (key === null) continue;
       report.liveKeyed.total++;
       if (t === 'links' && listSectionOf.has(id)) report.liveKeyed.listLinks++;
@@ -798,7 +743,7 @@ function convert(db: Database, generationFound: number): { report: ConversionRep
       icon: null,
       image: p.type === 'kuenstler' ? str(s?.image) : null,
       notes: p.type === 'kuenstler' ? str(s?.notes) : p.type === 'projekt' ? str(s?.description) : null,
-      layout: layoutJson.get(p.id) ?? null,
+      layout: cut.layouts.get(p.id) ? JSON.stringify(cut.layouts.get(p.id)) : null,
       origin: p.origin,
       created_at: s ? String(s.created_at) : now,
       updated_at: s ? String(s.updated_at) : now,
@@ -815,7 +760,7 @@ function convert(db: Database, generationFound: number): { report: ConversionRep
     insText.run({
       id,
       page_id: sectionPage.get(id)!,
-      bereich_key: textKey.get(id) ?? `cs${id}`,
+      bereich_key: cut.textKeys.get(id) ?? `cs${id}`,
       body: str(s.value),
       created_at: String(s.created_at),
       updated_at: String(s.updated_at),
@@ -833,7 +778,7 @@ function convert(db: Database, generationFound: number): { report: ConversionRep
       const row: Record<string, SqlValue | null> = {};
       for (const c of cols) row[c] = (r[c] ?? null) as SqlValue | null;
       row.page_id = pageOf[t].get(id)!;
-      row.bereich_key = keyOf[t].get(id) ?? null;
+      row.bereich_key = keyOf(t, id);
       if (t === 'tasks' && parentOf.has(id)) row.parent_id = parentOf.get(id) ?? null;
       row.deleted_at = re ? re.deletedAt : str(r.deleted_at);
       row.del_batch = re ? re.batch : r.deleted_at ? batchOfRoot(`${t}:${id}`) : null;
@@ -908,16 +853,12 @@ function convert(db: Database, generationFound: number): { report: ConversionRep
     else if (Number(cur.seq) < value) setSeq.run(value, name);
   }
 
-  return { report, expect };
+  return { report: { ...report, cutover: cut.report }, expect };
 }
 
 /** Whether a layout has an Unterseiten Bereich that shows pages of `type`. */
 function listsType(layout: readonly Bereich[], type: string): boolean {
   return flatBereiche(layout).some((b) => b.kind === 'unterseiten' && (!b.config?.typeFilter || b.config.typeFilter.includes(type)));
-}
-
-function keepInTemplate(spread: readonly OwnSection[]): (e: V1Entry) => boolean {
-  return (e) => !/^cs\d+$/.test(e.key) || spread.some((s) => `cs${s.id}` === e.key);
 }
 
 /** The effective layout of a page: its own, else its type's template. */
@@ -973,14 +914,20 @@ function verify(db: Database, expect: Expect): void {
   };
   let hiddenItems = 0;
   let firstHidden = '';
+  let strayKeyed = 0;
   for (const t of ITEM_TABLES) {
-    for (const r of db.prepare(`SELECT page_id FROM ${t} WHERE deleted_at IS NULL`).all() as Array<{ page_id: number }>) {
-      if (primaryKey(layoutOf(r.page_id), KIND_OF[t]) !== null) continue;
+    const live = db.prepare(`SELECT page_id, bereich_key FROM ${t} WHERE deleted_at IS NULL`).all() as Array<{ page_id: number; bereich_key: string | null }>;
+    for (const r of live) {
+      const layout = layoutOf(r.page_id);
+      // A keyed item whose Bereich is missing would still show, in the primary — but out of its list.
+      if (r.bereich_key !== null && !flatBereiche(layout).some((b) => b.key === r.bereich_key && b.kind === KIND_OF[t])) strayKeyed++;
+      if (primaryKey(layout, KIND_OF[t]) !== null) continue;
       hiddenItems++;
       firstHidden ||= `${t} auf Seite ${r.page_id}`;
     }
   }
   if (hiddenItems) fail.push(`${hiddenItems} Einträge ohne Bereich, zuerst ${firstHidden}`);
+  if (strayKeyed) fail.push(`${strayKeyed} Einträge ohne ihren eigenen Bereich`);
   let hiddenTexts = 0;
   for (const r of db.prepare('SELECT page_id, bereich_key FROM texts WHERE deleted_at IS NULL').all() as Array<{ page_id: number; bereich_key: string }>) {
     if (!flatBereiche(layoutOf(r.page_id)).some((b) => b.kind === 'notiz' && b.key === r.bereich_key)) hiddenTexts++;

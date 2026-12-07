@@ -248,8 +248,9 @@ export const BUILTIN_TYPES: readonly BuiltinType[] = [
 ];
 
 /**
- * The templates a *fresh* season starts with — the round-2 mockup's. A converted season keeps
- * its own (translated from its Standard settings, C7), so nothing a customer arranged changes.
+ * The built-in types' templates — the round-2 mockup's (SPEC §7, Option C). A fresh season starts
+ * with them, and a converted season moves onto them too (`legacy/cutover.ts`), its Projekt text
+ * slot named after the season's recurring text instead of „Notizen".
  */
 export function defaultTemplate(type: BuiltinType['key']): Bereich[] {
   switch (type) {
@@ -270,7 +271,7 @@ export function defaultTemplate(type: BuiltinType['key']): Bereich[] {
       ];
     case 'projekt':
       return [
-        { key: 'notiz1', kind: 'notiz', x: 0, w: 7, y: 0, title: 'Technik & Ablauf' },
+        { key: 'notiz1', kind: 'notiz', x: 0, w: 7, y: 0, title: 'Notizen' },
         { key: 'termine', kind: 'termine', x: 7, w: 5, y: 1 },
         { key: 'kontakte', kind: 'kontakte', x: 7, w: 5, y: 2 },
         { key: 'aufgaben', kind: 'aufgaben', x: 0, w: 8, y: 3 },
