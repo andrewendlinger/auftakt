@@ -594,6 +594,9 @@ export async function openRowMove(page, row) {
 /**
  * A page's menu (`[data-panel="page-menu"]`): the page bar's ⋯ for the open page, or a right-click
  * on its sidebar row for any other — the same menu either way.
+ *
+ * @param {import('playwright-core').Page} page
+ * @param {number | null} [id]
  */
 export async function openPageMenu(page, id = null) {
   const opened =
