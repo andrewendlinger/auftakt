@@ -112,31 +112,46 @@ export function rollupScope(db: Database, id: number): number[] {
   return out;
 }
 
-/** Why `pageId` cannot also be shown under `underId`, or null — the mockup's `canReference`. */
-export function refRefusal(db: Database, page: PageRow, underId: number): string | null {
+/** What the home tree forbids of showing `page` also under `underId`, or null. */
+function treeRefusal(db: Database, page: PageRow, underId: number): string | null {
   if (page.parent_id === null) return 'Die Festivalseite steht schon über allem.';
   if (underId === page.id || isWithin(db, underId, page.id)) return 'Eine Seite kann nicht unter sich selbst erscheinen.';
   if (page.parent_id === underId) return 'Die Seite liegt schon hier.';
+  return null;
+}
+
+/** Why `pageId` cannot also be shown under `underId`, or null — the mockup's `canReference`. */
+export function refRefusal(db: Database, page: PageRow, underId: number): string | null {
+  const refused = treeRefusal(db, page, underId);
+  if (refused) return refused;
   if (db.prepare('SELECT 1 FROM page_refs WHERE page_id = ? AND under_id = ?').get(page.id, underId)) {
     return 'Die Seite wird hier schon gezeigt.';
   }
   return null;
 }
 
+export interface PageRef {
+  page_id: number;
+  under_id: number;
+}
+
 /** Where a move puts a page — its old place comes back as `before`, so the same call undoes it. */
 export interface PagePlace {
   parent_id: number;
   index: number;
-  /** References the move dropped (one under the new parent would show the page twice); re-added on the way back. */
-  refs: number[];
+  /** References the move dropped, re-added on the way back where they are allowed again. */
+  refs: PageRef[];
 }
 
 /**
  * Re-parent and reorder one page among its new siblings. The root is fixed, and a page never goes
  * below itself. Siblings are renumbered 0..n-1 without touching `updated_at` (a position is not an
- * edit, TTU-06); the page itself is stamped only when its parent changes.
+ * edit, TTU-06); the page itself is stamped only when its parent changes. References the new place
+ * makes refusable go — one under the new parent would show the page twice, one under a page now
+ * below its own page would show that page below itself — including those of trashed pages, which
+ * a restore would otherwise bring back as a loop.
  */
-export function movePage(db: Database, pageId: number, parentId: number, index: number, refs: readonly number[] = []): PagePlace {
+export function movePage(db: Database, pageId: number, parentId: number, index: number, refs: readonly PageRef[] = []): PagePlace {
   const page = livePage(db, pageId);
   if (page.parent_id === null) throw new HttpError(409, 'Die Festivalseite steht über allem und lässt sich nicht verschieben.');
   livePage(db, parentId, 400, 'Das Ziel gibt es nicht (mehr).');
@@ -157,13 +172,18 @@ export function movePage(db: Database, pageId: number, parentId: number, index: 
   if (oldParent !== parentId) {
     db.prepare("UPDATE pages SET parent_id = ?, updated_at = datetime('now', 'localtime') WHERE id = ?").run(parentId, pageId);
   }
-  if (db.prepare('DELETE FROM page_refs WHERE page_id = ? AND under_id = ?').run(pageId, parentId).changes > 0) {
-    before.refs.push(parentId);
+  const drop = db.prepare('DELETE FROM page_refs WHERE page_id = ? AND under_id = ?');
+  for (const r of db.prepare('SELECT page_id, under_id FROM page_refs ORDER BY page_id, under_id').all() as unknown as PageRef[]) {
+    const page = getPage(db, r.page_id);
+    if (page && treeRefusal(db, page, r.under_id)) {
+      drop.run(r.page_id, r.under_id);
+      before.refs.push(r);
+    }
   }
-  const moved = getPage(db, pageId)!;
-  for (const under of refs) {
-    if (getPage(db, under)?.deleted_at === null && !refRefusal(db, moved, under)) {
-      db.prepare('INSERT OR IGNORE INTO page_refs (page_id, under_id) VALUES (?, ?)').run(pageId, under);
+  for (const r of refs) {
+    const page = getPage(db, r.page_id);
+    if (page?.deleted_at === null && getPage(db, r.under_id)?.deleted_at === null && !refRefusal(db, page, r.under_id)) {
+      db.prepare('INSERT INTO page_refs (page_id, under_id) VALUES (?, ?)').run(r.page_id, r.under_id);
     }
   }
   ensureVisible(db, parentId);

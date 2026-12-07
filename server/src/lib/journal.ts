@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { getPage, hiddenBy, layoutOf, movePage } from './pages';
+import { getPage, hiddenBy, layoutOf, movePage, type PageRef } from './pages';
 import { HttpError } from './query';
 import { transaction, type Database, type SqlValue } from './sqlite';
 import { blockingPage, untrash } from './trash';
@@ -20,7 +20,7 @@ export type JournalOp =
   /** Delete a row the change created, if it is still exactly `expect`. */
   | { op: 'remove'; table: string; id: number; expect: Values }
   /** Move a page back to where it was (the move renumbered its siblings, which this redoes). */
-  | { op: 'place'; id: number; expect_parent: number; parent_id: number; index: number; refs: number[] }
+  | { op: 'place'; id: number; expect_parent: number; parent_id: number; index: number; refs: PageRef[] }
   /** Bring a batch the change trashed back to live. */
   | { op: 'untrash'; batch: number };
 
@@ -51,7 +51,7 @@ export class Journal {
     this.made.push({ table, id });
   }
 
-  place(id: number, expectParent: number, parentId: number, index: number, refs: number[]): void {
+  place(id: number, expectParent: number, parentId: number, index: number, refs: PageRef[]): void {
     this.extra.push({ op: 'place', id, expect_parent: expectParent, parent_id: parentId, index, refs });
   }
 

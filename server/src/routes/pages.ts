@@ -22,6 +22,7 @@ import {
   templateOf,
   writeLayout,
   type Holding,
+  type PageRef,
 } from '../lib/pages';
 import { HttpError } from '../lib/query';
 import { transaction } from '../lib/sqlite';
@@ -118,7 +119,7 @@ pagesRouter.get('/:id/dependents', (req, res) => {
 
 /**
  * Re-parent and reorder. Answers the page's old place as `before` — posting it back is the undo
- * (it carries the references the move dropped, which come back with it).
+ * (it carries the references the move dropped as `{page_id, under_id}`, which come back with it).
  */
 pagesRouter.post('/:id/move', (req, res) => {
   const db = getDb();
@@ -127,7 +128,9 @@ pagesRouter.post('/:id/move', (req, res) => {
   if (!Number.isSafeInteger(parentId)) throw new HttpError(400, 'Ungültiges Ziel.');
   const index = body.index == null ? Number.POSITIVE_INFINITY : Number(body.index);
   if (Number.isNaN(index)) throw new HttpError(400, 'Ungültige Position.');
-  const refs = Array.isArray(body.refs) ? body.refs.map(Number).filter(Number.isSafeInteger) : [];
+  const refs = (Array.isArray(body.refs) ? body.refs : []).filter(
+    (r): r is PageRef => !!r && Number.isSafeInteger(r.page_id) && Number.isSafeInteger(r.under_id),
+  );
   const before = transaction(db, () => movePage(db, Number(req.params.id), parentId, index, refs))();
   res.json({ before, page: getPage(db, req.params.id) });
 });

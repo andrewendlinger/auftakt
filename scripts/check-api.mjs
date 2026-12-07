@@ -989,9 +989,30 @@ try {
 
     const move = await ok('POST', `/pages/${xp.id}/move`, { parent_id: y.id });
     check('moving a page under a page it is referenced by drops that reference', !(await refsOf(xp.id)).includes(y.id), JSON.stringify(await refsOf(xp.id)));
-    check('…and `before` carries it', JSON.stringify(move.before.refs) === JSON.stringify([y.id]), JSON.stringify(move.before));
+    check('…and the one that now shows its new parent below itself', !(await refsOf(y.id)).includes(xp.id), JSON.stringify(await refsOf(y.id)));
+    const carried = [{ page_id: y.id, under_id: xp.id }, { page_id: xp.id, under_id: y.id }];
+    check('…and `before` carries both', JSON.stringify(move.before.refs) === JSON.stringify(carried), JSON.stringify(move.before));
     await ok('POST', `/pages/${xp.id}/move`, move.before);
-    check('…so the undo brings it back', (await refsOf(xp.id)).includes(y.id), JSON.stringify(await refsOf(xp.id)));
+    check('…so the undo brings them back', (await refsOf(xp.id)).includes(y.id) && (await refsOf(y.id)).includes(xp.id), JSON.stringify([await refsOf(xp.id), await refsOf(y.id)]));
+    await ok('DELETE', `/pages/${y.id}/refs/${xp.id}`);
+
+    // A page shown also under a sibling, which then moves below it, would sit below itself.
+    const sib = await artistPage('Ref Geschwister');
+    const sibKid = await projectPage(sib.id, 'Ref Geschwister-Kind');
+    await ok('POST', `/pages/${sib.id}/refs`, { under_id: x.id });
+    const pm = await ok('POST', '/transfer', { what: { kind: 'page', id: x.id }, to: { page_id: sibKid.id }, mode: 'move' });
+    check('a move that would show a page below itself drops that reference', !(await refsOf(sib.id)).includes(x.id), JSON.stringify(await refsOf(sib.id)));
+    await ok('POST', `/transfer/${pm.token}/undo`);
+    check('…and the undo of the move brings it back', (await refsOf(sib.id)).includes(x.id) && (await ok('GET', `/pages/${x.id}`)).parent_id === ROOT, JSON.stringify(await refsOf(sib.id)));
+    await ok('DELETE', `/pages/${sib.id}/refs/${x.id}`);
+    const over = await artistPage('Ref Oben');
+    const holder = await artistPage('Ref Halter');
+    const held = await projectPage(holder.id, 'Ref Halter-Kind');
+    await ok('POST', `/pages/${over.id}/refs`, { under_id: held.id });
+    const heldGone = await ok('DELETE', `/pages/${held.id}`);
+    await ok('POST', `/pages/${holder.id}/move`, { parent_id: over.id });
+    await ok('POST', `/trash/${heldGone.batch}/restore`);
+    check('…also one to a trashed page, which its restore would bring back as a loop', !(await refsOf(over.id)).includes(held.id), JSON.stringify(await refsOf(over.id)));
 
     await ok('DELETE', `/pages/${y.id}`);
     check('a reference is hidden while one end is trashed', !(await refsOf(xp.id)).includes(y.id), JSON.stringify(await refsOf(xp.id)));
