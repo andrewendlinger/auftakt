@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { ARCHIVE_AFTER_DAYS, doneStatusValue, getDb, seasonById } from '../db';
+import { doneStatusValue, getDb, seasonById } from '../db';
 import { KIND_META, findBereich, flatBereiche, primaryKey, withoutBereich, type BereichKind } from '../lib/bereiche';
 import { copyRow, firstOpenStatus, leadingSortOrder, subtaskIds } from '../lib/items';
 import { Journal, undoJournal } from '../lib/journal';
@@ -111,15 +111,9 @@ function ensureOn(db: Database, journal: Journal, pageId: number, kind: BereichK
   return ensureBereich(db, pageId, kind)?.key ?? null;
 }
 
-/** Is a task done and aged into the archive — not „open" for a copy. */
+/** Not done — „open" for a copy. Archived is done too; a stamp on an open task means nothing. */
 function isOpen(db: Database, id: number): boolean {
-  const done = doneStatusValue(db);
-  return !db
-    .prepare(
-      `SELECT 1 FROM tasks WHERE id = ? AND (status = ? OR (erledigt_am IS NOT NULL
-         AND erledigt_am <= datetime('now', 'localtime', '-${ARCHIVE_AFTER_DAYS} days')))`,
-    )
-    .get(id, done);
+  return !db.prepare('SELECT 1 FROM tasks WHERE id = ? AND status = ?').get(id, doneStatusValue(db));
 }
 
 /** A copied open task starts over: first open status, no due date, no completion, at the head of its page. */

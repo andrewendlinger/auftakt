@@ -1,5 +1,5 @@
 import { localStamp } from '../../../shared/time';
-import { ARCHIVE_AFTER_DAYS, doneStatusValue, seasonById, seasonDb, type Season } from '../db';
+import { doneStatusValue, seasonById, seasonDb, type Season } from '../db';
 import { KIND_META, findBereich, flatBereiche, primaryKey, withoutBereich, type Bereich } from './bereiche';
 import { firstOpenStatus, leadingSortOrder } from './items';
 import { Journal, newToken } from './journal';
@@ -74,9 +74,11 @@ function mapped(m: SeasonMatcher, table: string, row: Row, set: Row): Row {
   if (table === 'tasks') {
     if (free('status') && typeof row.status === 'string') {
       out.status = m.taskStatus(row.status);
-      // The mapping can land a task on done or off it: done ⇔ erledigt_am holds in the target too.
+      // The mapping can land a task on done or off it: done ⇒ erledigt_am holds in the target too.
+      // A source stamp is a completion date only if the task was done there.
       const done = out.status === doneStatusValue(m.dst);
-      if (free('erledigt_am') && done && !row.erledigt_am) out.erledigt_am = localStamp();
+      const completed = row.status === doneStatusValue(m.src) && !!row.erledigt_am;
+      if (free('erledigt_am') && done && !completed) out.erledigt_am = localStamp();
       if (free('erledigt_am') && !done && row.erledigt_am) out.erledigt_am = null;
     }
     if (free('priority') && typeof row.priority === 'string' && row.priority) out.priority = m.priority(row.priority);
@@ -120,12 +122,12 @@ function add(carried: Carried, table: BatchedTable, ids: Iterable<number>): void
   carried.set(table, [...(carried.get(table) ?? []), ...ids]);
 }
 
-/** Neither done nor archived — what a copy takes (SPEC §4: „only open ones"). */
+/**
+ * Not done — what a copy takes (SPEC §4: „only open ones"). Archived is done too; a stamp on an
+ * open task means nothing.
+ */
 function isOpen(db: Database, row: Row): boolean {
-  if (row.status === doneStatusValue(db)) return false;
-  if (typeof row.erledigt_am !== 'string') return true;
-  const { cutoff } = db.prepare(`SELECT datetime('now', 'localtime', '-${ARCHIVE_AFTER_DAYS} days') AS cutoff`).get() as { cutoff: string };
-  return row.erledigt_am > cutoff;
+  return row.status !== doneStatusValue(db);
 }
 
 /**

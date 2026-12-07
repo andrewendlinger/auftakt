@@ -315,7 +315,9 @@ export const tasksRouter = crudRouter({
         if (body.status === done) {
           // Naive local, space format: the archive compares it as a string against
           // datetime('now', 'localtime', …) and reports its calendar day (SRV-08, SDL-07).
-          if (mode === 'create' || !existing?.erledigt_am) body.erledigt_am = localStamp();
+          // A stamp counts only while the task is done: one left on an open task by a moved done
+          // flag is not this completion.
+          if (mode === 'create' || existing?.status !== done || !existing.erledigt_am) body.erledigt_am = localStamp();
         } else {
           body.erledigt_am = null;
         }

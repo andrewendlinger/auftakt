@@ -2663,6 +2663,8 @@ try {
     const aged = await doneAt('längst erledigt', AGED);
     const young = await ok('GET', `/tasks/${(await ok('POST', '/tasks', { page_id: page.id, title: 'eben erledigt', status: 'done' }, SH)).id}`, undefined, SH);
     const nowDone = await ok('POST', '/tasks', { page_id: page.id, title: 'wird erledigt', status: 'active' }, SH);
+    const reDone = await doneAt('wieder erledigt', AGED);
+    const traveller = await doneAt('erledigt, reist', AGED);
     const stampOf = async (id) => (await ok('GET', `/tasks/${id}`, undefined, SH)).erledigt_am;
     const archived = async () => (await ok('GET', `/tasks?page_id=${page.id}&scope=archive`, undefined, SH)).map((t) => t.id);
     check(
@@ -2682,6 +2684,39 @@ try {
     const leftYoung = await stampOf(young.id);
     check('…and those whose status stopped being it keep their dates', leftAged === AGED && leftYoung === young.erledigt_am, `${leftAged} / ${leftYoung}`);
     check('…while the archive lets go of its row all the same', (await archived()).length === 0, JSON.stringify(await archived()));
+
+    // Every reader takes the stamp of an open task for what it is: no completion date.
+    const [head, ...rows] = await sheetOf(`?season=${S.id}&page_id=${page.id}`);
+    const doneCell = (title) => rows.find((r) => r[0] === title)?.[head.indexOf('Erledigt am')];
+    check(
+      'an open task carrying a stamp exports an empty „Erledigt am“',
+      doneCell('längst erledigt') === '' && doneCell('eben erledigt') === '' && doneCell('wird erledigt') === today.split('-').reverse().join('.'),
+      JSON.stringify([head, ...rows].map((r) => [r[0], r[head.indexOf('Erledigt am')]])),
+    );
+    const seasonCopy = await ok('POST', '/seasons', { label: 'Status-Kopie', pages_from: { season: S.id, page_ids: [page.id], include: { openTasks: true } } });
+    const CH = { 'x-auftakt-season': String(seasonCopy.id) };
+    const copiedPage = (await ok('GET', '/pages', undefined, CH)).find((p) => p.name === 'Status-Seite');
+    const copiedTitles = (await ok('GET', `/tasks?page_id=${copiedPage?.id}`, undefined, CH)).map((t) => t.title);
+    check('…a new season’s copy takes it as the open task it is', copiedTitles.includes('längst erledigt'), JSON.stringify(copiedTitles));
+    const pageCopy = await ok('POST', '/transfer', { what: { kind: 'page', id: page.id }, to: { page_id: sRoot.id }, mode: 'copy', include: { openTasks: true } }, SH);
+    const pageCopyTitles = (await ok('GET', `/tasks?page_id=${pageCopy.id}`, undefined, SH)).map((t) => t.title);
+    check('…and so does a page copy in its own season', pageCopyTitles.includes('längst erledigt'), JSON.stringify(pageCopyTitles));
+    await ok('PATCH', `/tasks/${reDone.id}`, { status: 'active' }, SH);
+    const reStamp = await stampOf(reDone.id);
+    check(
+      '…completing it by hand stamps today, not the stale date',
+      reStamp?.slice(0, 10) === today && !(await archived()).includes(reDone.id),
+      `${reStamp}, Archiv ${JSON.stringify(await archived())}`,
+    );
+    const X = await ok('POST', '/seasons', { label: 'Status-Ankunft' });
+    const XH = { 'x-auftakt-season': String(X.id) };
+    const moved = await ok('POST', '/transfer', { what: { kind: 'task', id: traveller.id }, to: { season: X.id }, mode: 'move' }, SH);
+    const arrived = await ok('GET', `/tasks/${moved.id}`, undefined, XH);
+    check(
+      '…and a move that makes it done there stamps today as well',
+      arrived.status === 'done' && arrived.erledigt_am?.slice(0, 10) === today,
+      JSON.stringify([arrived.status, arrived.erledigt_am]),
+    );
 
     await flagOn('done');
     const backAged = await stampOf(aged.id);

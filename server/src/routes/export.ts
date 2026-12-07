@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import ExcelJS from 'exceljs';
-import { getDb } from '../db';
+import { doneStatusValue, getDb } from '../db';
 import { livePage, requestScope } from '../lib/pages';
 import { listTasks } from '../lib/queries';
 import { belowParam, numParam as num, scopeParam } from '../lib/query';
@@ -97,6 +97,7 @@ exportRouter.get('/tasks.xlsx', async (req, res) => {
   const pageIds = requestScope(db, pageId, belowParam(req.query.below));
   const tasks = listTasks(db, { pageIds, scope: scopeParam(req.query.scope), order: 'due' }) as TaskRow[];
   const path = pathColumns(db);
+  const done = doneStatusValue(db);
   // Columns are season-wide, and `enabled` is their one visibility (SPEC §6). The fixed block is
   // not filtered: Aufgabe … Kommentar keep two sheets comparable column for column.
   const customCols = db
@@ -132,7 +133,8 @@ exportRouter.get('/tasks.xlsx', async (req, res) => {
       priority: t.priority,
       status: t.status,
       due: isoDay(t.due_date),
-      done: isoDay(t.erledigt_am),
+      // A stamp on an open task is no completion date: the done flag moved and left it behind.
+      done: t.status === done ? isoDay(t.erledigt_am) : '',
       comment: t.comment ?? '',
     };
     for (const pt of path.types) row[`p${pt.id}`] = path.cell(t.page_id, pt.id);
