@@ -1027,13 +1027,16 @@ export function initDb(db: Database, isFresh: boolean, opts: InitOptions = { sna
  * templates; a converted one already has its own (translated), which this never overwrites.
  */
 function ensureBuiltinTypes(db: Database): void {
+  // Look first: an ignored INSERT still advances an AUTOINCREMENT sequence, so a conflict clause
+  // would burn an id and dirty the file on every open.
+  const have = db.prepare('SELECT 1 FROM page_types WHERE key = ?');
   const ins = db.prepare(
     `INSERT INTO page_types (key, name, plural, icon, color, template, builtin, sort_order)
-     VALUES (@key, @name, @plural, @icon, @color, @template, 1, @sort_order)
-     ON CONFLICT(key) DO NOTHING`,
+     VALUES (@key, @name, @plural, @icon, @color, @template, 1, @sort_order)`,
   );
   transaction(db, () => {
     for (const t of BUILTIN_TYPES) {
+      if (have.get(t.key)) continue;
       ins.run({
         key: t.key,
         name: t.name,

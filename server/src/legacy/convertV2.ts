@@ -61,7 +61,8 @@ export interface ConversionReport {
   pages: { root: number; kuenstler: { live: number; trashed: number }; projekt: { live: number; trashed: number } };
   /** Bereiche per live page as replayed — before the hidden-content append. */
   bereiche: { festival: number[]; kuenstler: number[]; projekt: number[] };
-  hiddenContentAppended: { pages: number; rows: number };
+  /** Bereiche appended for live content today's layout hides, and the rows they bring back. */
+  hiddenContentAppended: { bereiche: number; rows: number };
   items: Record<ItemTable, { total: number; trashed: number; liveOn: Record<PageType, number> }>;
   liveKeyed: { total: number; listLinks: number; other: number };
   texts: { total: number; liveOn: Record<PageType, number>; rekeyedToTemplate: number };
@@ -379,7 +380,7 @@ function convert(db: Database, generationFound: number): { report: ConversionRep
     generationFound,
     pages: { root: 1, kuenstler: { live: 0, trashed: 0 }, projekt: { live: 0, trashed: 0 } },
     bereiche: { festival: [], kuenstler: [], projekt: [] },
-    hiddenContentAppended: { pages: 0, rows: 0 },
+    hiddenContentAppended: { bereiche: 0, rows: 0 },
     items: Object.fromEntries(ITEM_TABLES.map((t) => [t, { total: items[t].length, trashed: 0, liveOn: { festival: 0, kuenstler: 0, projekt: 0 } }])) as ConversionReport['items'],
     liveKeyed: { total: 0, listLinks: 0, other: 0 },
     texts: { total: expect.totals.texts!, liveOn: { festival: 0, kuenstler: 0, projekt: 0 }, rekeyedToTemplate },
@@ -398,7 +399,7 @@ function convert(db: Database, generationFound: number): { report: ConversionRep
   };
 
   const directLive = (pageId: number, t: ItemTable): number =>
-    items[t].filter((r) => !r.deleted_at && pageOf[t].get(Number(r.id)) === pageId && !listSectionOf.has(Number(r.id))).length;
+    items[t].filter((r) => !r.deleted_at && pageOf[t].get(Number(r.id)) === pageId && !(t === 'links' && listSectionOf.has(Number(r.id)))).length;
   const homeKey = new Map<string, string | null>();
   for (const p of pages.values()) {
     const own = parseV1Layout(p.storedLayout);
@@ -430,7 +431,7 @@ function convert(db: Database, generationFound: number): { report: ConversionRep
         layout = appendBereich(layout, { key: appended.key, kind: appended.kind, title: appended.title!, ...(appended.config ? { config: appended.config } : {}) });
         home = spec.key;
         if (live) {
-          report.hiddenContentAppended.pages++;
+          report.hiddenContentAppended.bereiche++;
           report.hiddenContentAppended.rows += rows;
         }
       }
@@ -544,6 +545,9 @@ function convert(db: Database, generationFound: number): { report: ConversionRep
   });
   report.batches.total = ordered.length;
   const batchOfRoot = (ref: string): number | null => roots.get(ref)?.id ?? null;
+  /** A batch root's own date moves with its batch's fresh window, so one batch has one date. */
+  const rootDeletedAt = (ref: string, original: string | null): string | null =>
+    original !== null && (roots.get(ref)?.absorbed ?? 0) > 0 ? now : original;
   const restampOf = (table: string, id: number): { deletedAt: string; batch: number } | null => {
     const ref = restamp[table]?.get(id);
     return ref ? { deletedAt: now, batch: roots.get(ref)!.id } : null;
@@ -568,7 +572,7 @@ function convert(db: Database, generationFound: number): { report: ConversionRep
       const key = keyOf[t].get(id) ?? null;
       if (key === null) continue;
       report.liveKeyed.total++;
-      if (listSectionOf.has(id)) report.liveKeyed.listLinks++;
+      if (t === 'links' && listSectionOf.has(id)) report.liveKeyed.listLinks++;
       else report.liveKeyed.other++;
     }
   }
@@ -638,7 +642,7 @@ function convert(db: Database, generationFound: number): { report: ConversionRep
       origin: p.origin,
       created_at: s ? String(s.created_at) : now,
       updated_at: s ? String(s.updated_at) : now,
-      deleted_at: re ? re.deletedAt : p.deletedAt,
+      deleted_at: re ? re.deletedAt : rootDeletedAt(`pages:${p.id}`, p.deletedAt),
       del_batch: re ? re.batch : p.deletedAt ? batchOfRoot(`pages:${p.id}`) : null,
     });
   }
@@ -655,7 +659,7 @@ function convert(db: Database, generationFound: number): { report: ConversionRep
       body: str(s.value),
       created_at: String(s.created_at),
       updated_at: String(s.updated_at),
-      deleted_at: re ? re.deletedAt : str(s.deleted_at),
+      deleted_at: re ? re.deletedAt : rootDeletedAt(`texts:${id}`, str(s.deleted_at)),
       del_batch: re ? re.batch : s.deleted_at ? batchOfRoot(`texts:${id}`) : null,
     });
   }
@@ -671,7 +675,7 @@ function convert(db: Database, generationFound: number): { report: ConversionRep
       row.page_id = pageOf[t].get(id)!;
       row.bereich_key = keyOf[t].get(id) ?? null;
       if (t === 'tasks' && parentOf.has(id)) row.parent_id = parentOf.get(id) ?? null;
-      row.deleted_at = re ? re.deletedAt : str(r.deleted_at);
+      row.deleted_at = re ? re.deletedAt : rootDeletedAt(`${t}:${id}`, str(r.deleted_at));
       row.del_batch = re ? re.batch : r.deleted_at ? batchOfRoot(`${t}:${id}`) : null;
       ins.run(row);
     }
@@ -803,12 +807,15 @@ function verify(db: Database, expect: Expect): void {
     return l;
   };
   let hiddenItems = 0;
+  let firstHidden = '';
   for (const t of ITEM_TABLES) {
     for (const r of db.prepare(`SELECT page_id FROM ${t} WHERE deleted_at IS NULL`).all() as Array<{ page_id: number }>) {
-      if (primaryKey(layoutOf(r.page_id), KIND_OF[t]) === null) hiddenItems++;
+      if (primaryKey(layoutOf(r.page_id), KIND_OF[t]) !== null) continue;
+      hiddenItems++;
+      firstHidden ||= `${t} auf Seite ${r.page_id}`;
     }
   }
-  if (hiddenItems) fail.push(`${hiddenItems} Einträge ohne Bereich`);
+  if (hiddenItems) fail.push(`${hiddenItems} Einträge ohne Bereich, zuerst ${firstHidden}`);
   let hiddenTexts = 0;
   for (const r of db.prepare('SELECT page_id, bereich_key FROM texts WHERE deleted_at IS NULL').all() as Array<{ page_id: number; bereich_key: string }>) {
     if (!flatBereiche(layoutOf(r.page_id)).some((b) => b.kind === 'notiz' && b.key === r.bereich_key)) hiddenTexts++;
