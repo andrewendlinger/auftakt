@@ -2439,6 +2439,51 @@ try {
     check('Neue Saison without the setup keeps a picked page’s list on a type it did not pick', JSON.stringify(filterIn(copiedPage?.layout, 'orte')) === JSON.stringify([ort.key]) && (await ok('GET', '/types', undefined, FH)).some((t) => t.key === ort.key), String(copiedPage?.layout));
   }
 
+  // ------------------------------------------- Bereich batches outlived by their page (full review)
+  // A Bereich batch restores onto its page. Purging the page takes the batch's rows with it — and
+  // then the batch, which could only come back as an empty entry pointing nowhere. The shapes the
+  // conversion writes (a links list rooted at its page, a Notiz rooted at its text, kept forever)
+  // are planted on disk.
+  console.log('\n== purging a page takes the Bereich batches only it could restore (full review)');
+  {
+    const G = await ok('POST', '/seasons', { label: 'Geister-Ziel' });
+    const host = await projectPage((await artistPage('Geist-Künstler')).id, 'Geist-Projekt');
+    const template = JSON.parse((await ok('GET', `/types/${TYPE.projekt}`)).template);
+    await ok('PATCH', `/pages/${host.id}`, { layout: [...template, { key: 'k2', kind: 'kontakte', x: 0, w: 4, y: 50 }, { key: 'k3', kind: 'kontakte', x: 4, w: 4, y: 50 }] });
+    await ok('POST', '/contacts', { page_id: host.id, name: 'Geist-C2', bereich_key: 'k2' });
+    const removed = await ok('DELETE', `/pages/${host.id}/bereiche/k2`, { entries: 'delete' });
+    await ok('POST', '/transfer', { what: { kind: 'bereich', page_id: host.id, key: 'k3' }, to: { season: G.id }, mode: 'move' });
+    const emptyOut = (await ok('GET', '/deleted')).find((b) => b.reason === 'moved-out' && b.note?.bereich?.key === 'k3');
+
+    const plant = openDb(seasonFile('auftakt.db'));
+    const at = '2026-01-10 09:00:00';
+    const listBatch = Number(
+      plant
+        .prepare("INSERT INTO trash_batches (at, root_table, root_id, reason, note, expires, created_at, updated_at) VALUES (?, 'bereich', ?, 'delete', ?, 0, ?, ?)")
+        .run(at, host.id, JSON.stringify({ bereich: { key: 'cs901', kind: 'links', title: 'Alte Links' } }), at, at).lastInsertRowid,
+    );
+    plant.prepare("INSERT INTO links (page_id, bereich_key, label, url, deleted_at, del_batch) VALUES (?, 'cs901', 'Alt-Link', 'https://e.org/alt', ?, ?)").run(host.id, at, listBatch);
+    const text = Number(plant.prepare("INSERT INTO texts (page_id, bereich_key, body, deleted_at) VALUES (?, 'cs902', '<p>alt</p>', ?)").run(host.id, at).lastInsertRowid);
+    const textBatch = Number(
+      plant
+        .prepare("INSERT INTO trash_batches (at, root_table, root_id, reason, note, expires, created_at, updated_at) VALUES (?, 'texts', ?, 'delete', ?, 0, ?, ?)")
+        .run(at, text, JSON.stringify({ bereich: { key: 'cs902', kind: 'notiz', title: 'Alte Notiz' } }), at, at).lastInsertRowid,
+    );
+    plant.prepare('UPDATE texts SET del_batch = ? WHERE id = ?').run(textBatch, text);
+    plant.close();
+    const ghosts = [removed.batch, emptyOut?.id, listBatch, textBatch];
+    check('the Papierkorb lists the four Bereich batches of the page', ghosts.every((id) => (id ? true : false)) && (await ok('GET', '/deleted')).filter((b) => ghosts.includes(b.id)).length === 4, JSON.stringify(ghosts));
+
+    const pageBatch = (await ok('DELETE', `/pages/${host.id}`)).batch;
+    await ok('DELETE', `/trash/${pageBatch}`);
+    const left = (await ok('GET', '/deleted')).filter((b) => ghosts.includes(b.id));
+    check('purging the page leaves none of them behind as an empty entry', left.length === 0, JSON.stringify(left));
+    const disk = openDb(seasonFile('auftakt.db'), { readonly: true });
+    const rows = disk.prepare(`SELECT id FROM trash_batches WHERE id IN (${ghosts.map(Number).join(',')})`).all();
+    disk.close();
+    check('…nor on disk', rows.length === 0, JSON.stringify(rows));
+  }
+
   // ----------------------------------------------------------- per-window season routing
   // A window pins its season and sends it with every request (X-Auftakt-Season, or ?season=);
   // no header means the registry default. Each assertion is one leg of that contract.

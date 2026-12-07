@@ -179,11 +179,21 @@ export function batchPages(db: Database, batchId: number): Set<number> {
   return touched;
 }
 
-/** Drop batches that no row carries any more and that hold no Bereich to put back. */
-function dropEmptyBatches(db: Database, ids: Iterable<number>): void {
+/**
+ * Drop batches that can restore nothing: no row carries them any more, and they hold no Bereich
+ * to put back — or one for a page that is gone. Every such batch, not only those whose rows the
+ * purge took: a Bereich batch without rows of its own goes with its page.
+ */
+function dropEmptyBatches(db: Database): void {
   const carried = BATCHED_TABLES.map((t) => `EXISTS (SELECT 1 FROM ${t} WHERE del_batch = trash_batches.id)`).join(' OR ');
-  const stmt = db.prepare(`DELETE FROM trash_batches WHERE id = ? AND note IS NULL AND NOT (${carried})`);
-  for (const id of ids) stmt.run(id);
+  const rowless = db.prepare(`SELECT * FROM trash_batches WHERE NOT (${carried})`).all() as unknown as BatchRow[];
+  const pageExists = db.prepare('SELECT 1 FROM pages WHERE id = ?');
+  const drop = db.prepare('DELETE FROM trash_batches WHERE id = ?');
+  for (const b of rowless) {
+    const note = bereichNote(b);
+    const page = note ? notePage(db, b, note) : null;
+    if (page === null || !pageExists.get(page)) drop.run(b.id);
+  }
 }
 
 /**
@@ -278,20 +288,14 @@ export function purgeBatch(db: Database, batchId: unknown): Record<string, numbe
   transaction(db, () => {
     // Pages and tasks reference their own table; checked at commit, rows can go in any order.
     db.exec('PRAGMA defer_foreign_keys = ON');
-    const batches = new Set<number>([batch.id]);
     for (const t of DELETE_ORDER) {
       const ids = closure.get(t);
       if (!ids?.size) continue;
-      const of = db.prepare(`SELECT del_batch FROM ${t} WHERE id = ?`);
       const del = db.prepare(`DELETE FROM ${t} WHERE id = ?`);
-      for (const id of ids) {
-        const b = (of.get(id) as { del_batch: number | null } | undefined)?.del_batch;
-        if (b) batches.add(b);
-        del.run(id);
-      }
+      for (const id of ids) del.run(id);
     }
     db.prepare('DELETE FROM trash_batches WHERE id = ?').run(batch.id);
-    dropEmptyBatches(db, batches);
+    dropEmptyBatches(db);
   })();
   return removed;
 }
