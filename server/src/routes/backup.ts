@@ -25,11 +25,8 @@ import {
 import { appVersion, manifestText, readmeText, writeDoc } from '../lib/backupDocs';
 
 /**
- * Dated folders this app writes into the backup folder, newest first.
- *
- * The millisecond group is optional so folders written before backupStamp() gained sub-second
- * resolution (DBW-09) keep matching — an unmatched folder is never pruned, so tightening this
- * pattern would quietly let the backup folder grow forever.
+ * Dated folders this app writes into the backup folder, newest first. The millisecond group is
+ * optional so pre-DBW-09 folders keep matching: an unmatched folder is never pruned.
  */
 function datedFolders(dir: string, prefix: string): string[] {
   if (!existsSync(dir)) return [];
@@ -54,23 +51,15 @@ function pruneDatedFolders(dir: string, prefix: string): void {
 
 /**
  * Move dated folders an older version wrote at the top level down into their sub-folder (WP-41).
- *
- * Self-detecting rather than marker-gated (the house rule in docs/ARCHITECTURE.md): a folder
- * still sitting at the old level *is* the signal, so there is no state to keep and nothing to
- * re-run manually. It is a rename inside the backup folder — same filesystem, no copy, no
- * second set of bytes — and best-effort per folder: a Google Drive or OneDrive client can hold
- * a handle on a folder it is syncing, and a refused move must neither abort the backup nor lose
- * the folder. Whatever fails stays where it is and the next launch tries again.
- *
- * Without this the up-to-60 folders an existing installation already has would sit at the top
- * level for good — nothing writes there any more, so pruning could never bring them below its
- * cap — and the untidiness this package is about would be fixed only for fresh installs.
+ * Self-detecting rather than marker-gated (docs/ARCHITECTURE.md): a folder at the old level *is*
+ * the signal. A rename, best-effort per folder — a sync client may hold a handle, so whatever
+ * fails stays put and the next launch tries again. Without it, existing folders would sit at the
+ * top level for good, out of pruning's reach.
  */
 function migrateDatedFolders(backupDir: string, prefix: string, into: string): void {
-  // The whole body, not just the rename: this runs *after* the restore point has been written,
-  // so anything escaping here would report a complete, valid backup as "no backup was written"
-  // (electron/main.ts raises a dialog on a throw). mkdirSync can hit EPERM/EBUSY on a synced
-  // folder, and datedFolders' statSync can lose a race with the sync client removing an entry.
+  // The whole body: this runs after the restore point is written, so a throw (mkdirSync's
+  // EPERM/EBUSY, datedFolders' statSync racing the sync client) would report a valid backup as
+  // "no backup was written".
   try {
     const stale = datedFolders(backupDir, prefix);
     if (!stale.length) return;
@@ -95,26 +84,16 @@ function migrateDatedFolders(backupDir: string, prefix: string, into: string): v
  *   <backupDir>/backups/auftakt-<stamp>/{MANIFEST.txt, seasons.json, auftakt.db, season-2.db, …}
  *   <backupDir>/pre-import/pre-import-<stamp>/<file>.db   (written by the import, pruned here)
  *
- * All seasons are covered, not just the active one, and each is snapshotted via
- * VACUUM INTO so the copy actually contains the rows sitting in the WAL.
- *
- * **Inside a restore point everything stays flat and keeps the file names from seasons.json.**
- * Restoring is a hand copy of that folder's contents over the data directory (README.txt,
- * docs/BACKUP-TESTING.md case 7), which is exactly why the season label goes into MANIFEST.txt
- * and not into the file names.
- *
- * Legacy flat `auftakt-<stamp>.db` files from earlier versions are deliberately
- * left alone: they are real backups, nothing writes that shape any more, so the
- * set is already capped — deleting a user's backups would be the wrong call. The README
- * explains them instead.
+ * Every season, each via VACUUM INTO so the copy holds the rows in the WAL. **Inside a restore
+ * point everything stays flat with seasons.json's file names** — a restore is a hand copy
+ * (docs/BACKUP-TESTING.md case 7). Legacy flat `auftakt-<stamp>.db` files are real backups and
+ * already capped, so they are left alone; the README explains them.
  */
 export function runBackup(backupDir: string): { dir: string; files: string[] } {
-  // Before anything is created, and inside the run rather than in the route below: the guard
-  // belongs against the `mkdirSync` two lines down, so a second caller of the backup run cannot
-  // be added without it. The route turns the throw into the same 500-with-message that a
-  // read-only folder already produces, which is the path `reportBackupProblem` is known to
-  // surface (docs/BACKUP-TESTING.md case 3) — one failure shape for the Electron side, not two.
-  // The rule itself lives in db.ts, because the import's pre-import copy has to apply it too.
+  // In the run, before the `mkdirSync` below, so no second caller can skip it. The route turns
+  // the throw into the 500-with-message a read-only folder produces, the shape
+  // `reportBackupProblem` surfaces (docs/BACKUP-TESTING.md case 3). The rule lives in db.ts
+  // because the import's pre-import copy applies it too.
   const unavailable = backupDirUnavailable(backupDir);
   if (unavailable) throw new Error(unavailable);
 
@@ -139,9 +118,8 @@ export function runBackup(backupDir: string): { dir: string; files: string[] } {
     copyFileSync(registry, join(target, registryFile));
     files.push(registryFile);
   }
-  // Named from what was actually written, not from what was meant to be: the manifest is read
-  // years later, next to the folder it describes, and a line for a file that is not in there
-  // sends the reader looking for it.
+  // Named from what was actually written: a manifest line for a missing file sends the reader
+  // looking for it.
   writeDoc(
     join(target, 'MANIFEST.txt'),
     manifestText({ at, version: appVersion(), seasons: labels, registryFile, terms: seasonTerms() }),
@@ -153,15 +131,12 @@ export function runBackup(backupDir: string): { dir: string; files: string[] } {
   migrateDatedFolders(backupDir, 'pre-import', preImportDir);
 
   pruneDatedFolders(pointsDir, 'auftakt');
-  // Pre-import snapshots have their own folder and their own prefix, so nothing
-  // ever cleaned them up and the backup folder grew with every import (DBW-12). Pruned
-  // on their own count, so heavy importing cannot evict the dated restore points.
+  // Pre-import snapshots, pruned on their own count (DBW-12) so heavy importing cannot evict
+  // the dated restore points.
   pruneDatedFolders(preImportDir, 'pre-import');
 
-  // Written for the machine it runs on (WP-68). The restore happens at one keyboard, and the
-  // steps genuinely differ there — closing the last window quits on Windows and does not on
-  // macOS — so a text carrying both would make the reader pick a branch before step 1. The
-  // other platform's two differences follow at the end of the file.
+  // Written for the machine it runs on (WP-68): step 1 differs per platform, and the reader
+  // should not have to pick a branch first. The other platform follows at the end.
   writeDoc(
     join(backupDir, 'README.txt'),
     readmeText({
@@ -171,14 +146,9 @@ export function runBackup(backupDir: string): { dir: string; files: string[] } {
       keep: BACKUP_KEEP,
       pointsDir: BACKUP_POINTS_DIR,
       preImportDir: PRE_IMPORT_DIR,
-      // Asked here rather than assumed, and after the migrate/prune above so a folder that has
-      // just been moved down from the top level counts. Nothing but an import creates it, so on
-      // an installation that has never imported the README used to name a folder that was not
-      // there (WP-70, F8). Plain existence is the same question the reader asks by looking.
-      //
-      // An import does not rewrite this file, so a folder created since the last backup run is
-      // named from the next start on; until then it explains itself with the MANIFEST.txt inside
-      // it, and the import dialog has just told the user where the copy went.
+      // Asked, after the migrate/prune above: only an import creates it, and a README naming a
+      // missing folder was WP-70 F8. An import does not rewrite the README, so a new folder is
+      // named from the next start; its own MANIFEST.txt explains it until then.
       hasPreImportFolder: existsSync(preImportDir),
       hasLegacyFlatFiles: hasLegacyFlatBackups(backupDir),
     }),
@@ -187,14 +157,10 @@ export function runBackup(backupDir: string): { dir: string; files: string[] } {
 }
 
 /**
- * Flat `auftakt-<stamp>.db` files from versions before the dated folders — the README explains
- * them, so this decides whether that paragraph is written at all.
- *
- * Matched on the dated shape rather than on `auftakt-*.db`: „Datenbank exportieren…" proposes
- * `auftakt-<label>-<stamp>.db` (electron/exportName.ts), and saving an export into the backup
- * folder is a natural thing to do. A looser pattern would announce those files as leftovers of
- * an older version. The label-less fallback of that same helper is indistinguishable from a
- * legacy backup, which is why the paragraph names both origins.
+ * Flat `auftakt-<stamp>.db` files from versions before the dated folders — decides whether the
+ * README's paragraph on them is written. Matched on the dated shape, not `auftakt-*.db`, so an
+ * export saved here (`auftakt-<label>-<stamp>.db`, electron/exportName.ts) is not called a
+ * leftover; its label-less fallback is indistinguishable, so the paragraph names both origins.
  */
 function hasLegacyFlatBackups(backupDir: string): boolean {
   try {
@@ -205,20 +171,11 @@ function hasLegacyFlatBackups(backupDir: string): boolean {
 }
 
 /**
- * True once the request's season holds anything worth backing up.
- *
- * **A season this build cannot open answers `true`, not `false`** (WP-R5). `getDb()` throws for
- * a file a newer build has already migrated — and a throw here would 500 the whole status
- * response, which the main process reads as „no backup folder configured" and answers by
- * skipping the startup backup for *every* season, silently: `ensureBackupDir` finds no
- * `backupDir` on the error body, returns '', and nothing reaches `reportBackupProblem`. One
- * refused season would stop backups for the healthy ones — the WP-39 failure mode, and the
- * opposite of the per-season refusal this package is built on.
- *
- * `true` is also the honest answer on its own terms: an existing file this cannot read is not
- * evidence that there is nothing to protect. It is the state in which a backup matters most, and
- * `runBackup` snapshots every season file raw (`VACUUM INTO`, no migration chain), so the backup
- * itself works for exactly the seasons this cannot open.
+ * True once the request's season holds anything worth backing up. **A season this build cannot
+ * open answers `true`** (WP-R5): `getDb()` throws for a newer build's file, and a 500 here reads
+ * to the main process as „no backup folder", silently skipping the startup backup for *every*
+ * season (`ensureBackupDir` returns '', nothing reaches `reportBackupProblem`) — the WP-39 failure
+ * mode. An unreadable file is no evidence of nothing to protect, and `runBackup` snapshots it raw.
  */
 function hasData(): boolean {
   let db;
@@ -237,15 +194,9 @@ function hasData(): boolean {
 export const backupRouter = Router();
 
 /**
- * What Electron needs to decide whether to prompt for a backup folder on startup.
- * `prompted` keeps the first-launch dialog from reappearing once a folder has been
- * chosen; Electron sets it only after the choice was saved, so a cancelled prompt
- * comes back on the next launch instead of disabling backups for good (ELP-05).
- *
- * Both come from the registry, not the active season (WP-39) — a backup folder that only
- * applied to whichever season happened to be open is how backups stopped without a word.
- * `hasData` stays per-season on purpose: it asks whether there is anything worth protecting
- * *now*, and the folder it leads to is global once chosen.
+ * What Electron needs to decide whether to prompt for a backup folder on startup. `prompted` is
+ * set only after a choice was saved, so a cancelled prompt comes back next launch (ELP-05). Both
+ * come from the registry, not the active season (WP-39); `hasData` stays per-season on purpose.
  */
 backupRouter.get('/status', (_req, res) => {
   const cfg = getBackupConfig();
@@ -258,10 +209,9 @@ backupRouter.post('/prompted', (_req, res) => {
 });
 
 /**
- * Save the backup folder. Privileged: it is a host-side path the Electron main process
- * later hands to mkdir/copy/rm, so only a trusted no-Origin local caller may set it — a
- * browser renderer, including an XSS, always carries an Origin it cannot forge away. Same
- * model as PRIVILEGED_SETTINGS in routes/settings.ts, which this replaced.
+ * Save the backup folder. Privileged: the main process hands this host path to mkdir/copy/rm, so
+ * only a trusted no-Origin local caller may set it — a browser renderer, XSS included, always
+ * carries an Origin it cannot forge away.
  */
 backupRouter.post('/dir', (req, res) => {
   if (req.headers.origin !== undefined) return res.status(403).json({ error: 'Forbidden' });
@@ -294,12 +244,9 @@ backupRouter.post('/export', (req, res) => {
 });
 
 /**
- * Validate a candidate without touching anything — lets the UI warn before confirming.
- *
- * `schema` rides along so the Electron dialog can name both generations (WP-R5): the file's and
- * this build's. On a refusal the message already spells them out, but the accepted case matters
- * too — importing an older file *migrates* it, and some of that chain is deliberately lossy, so
- * the confirmation is the last moment at which saying so is any use.
+ * Validate a candidate without touching anything — lets the UI warn before confirming. `schema`
+ * lets the dialog name the file's and this build's generation (WP-R5): importing an older file
+ * migrates it, partly lossily, and the confirmation is the last moment to say so.
  */
 backupRouter.post('/import/check', (req, res) => {
   const path = String((req.body as { path?: unknown })?.path ?? '').trim();

@@ -18,8 +18,8 @@ seasonsRouter.get('/', (_req, res) => {
   res.json(listSeasons());
 });
 
-// Separate from GET / on purpose: the header switcher polls the season list on every
-// page, and Kennzahlen mean opening every season's DB file — landing-page-only cost.
+// Separate from GET /: the switcher polls the list on every page, and Kennzahlen open every
+// season's DB file — a landing-page-only cost.
 seasonsRouter.get('/stats', (_req, res) => {
   res.json(seasonStats());
 });
@@ -29,10 +29,9 @@ seasonsRouter.post('/', (req, res) => {
   const label = String(body.label ?? '').trim();
   if (!label) return res.status(400).json({ error: 'label required' });
 
-  // Validated before createSeason, so a rejection doesn't leave an orphan season registered in
-  // seasons.json. `Number(body.copyFrom)` alone turned true into 1 and [5] into 5 — both truthy
-  // and non-NaN — so a caller that never meant to copy got the new season populated with another
-  // one's artists, tasks and settings (DBW-08). Absent or empty means "start empty".
+  // Validated before createSeason, so a rejection leaves no orphan season. Strictly: a bare
+  // `Number()` turned `true` and `[5]` into a copy nobody asked for (DBW-08). Absent or empty
+  // means "start empty".
   const raw = body.copyFrom;
   const wantsCopy = raw != null && raw !== '';
   const copyFrom =
@@ -54,8 +53,7 @@ seasonsRouter.post('/', (req, res) => {
         settings: !!body.includeSettings,
       });
     } catch (err) {
-      // The season exists and may be half-populated; deleting it now would be the
-      // worse outcome, so hand the failure back and let the user see it.
+      // The season exists, maybe half-populated; deleting it would be worse, so report it.
       console.error('Saison-Kopie fehlgeschlagen:', err);
       return res.status(201).json({ ...season, copyError: (err as Error).message });
     }

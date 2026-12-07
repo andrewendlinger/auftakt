@@ -1,65 +1,41 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 
 /**
- * The two files the backup folder explains itself with (WP-41, rewritten in WP-68): a README at
- * its root and a MANIFEST inside every restore point. They are the only things in there a
- * customer ever reads, and he reads them on the day his data is gone — so the text is German,
- * the file names stay English, and every sentence assumes no app, no prior knowledge and no
- * patience.
+ * The two files the backup folder explains itself with (WP-41, WP-68): a README at its root and a
+ * MANIFEST in every restore point. A customer reads them on the day his data is gone, so the text
+ * is German, file names stay English, and every sentence assumes no app and no patience. Written
+ * for ONE machine, the one the app runs on, with the other platform's differences at the end —
+ * what lets step 1 be true (closing the last window quits on Windows, not on macOS).
  *
- * WP-68 rewrote both after the macOS pass read them cold (case 7, „zu kompliziert"). The
- * instruction is now written for ONE machine — the one the app runs on — with the other
- * platform's two differences in a closing section. That split is what lets step 1 be true:
- * closing the last window quits on Windows and deliberately does not on macOS (the
- * `window-all-closed` handler in electron/main.ts returns early on darwin).
- *
- * This module imports nothing but node:fs, on purpose. `client/src/lib/backupDocs.test.ts`
- * renders both platforms, which is the only automated look at the Windows text from a Mac or
- * from CI — and an import of ../db would drag SQLite and the data dir into that run. Hence the folder
- * names, the retention count and the season word all arrive as options.
- *
- * File names are deliberately NOT where the season name goes. Restoring is a hand copy (see the
- * README below and docs/BACKUP-TESTING.md case 7), which only works while the .db files carry
- * exactly the `file` values from seasons.json — so the label lives in the manifest.
+ * Imports nothing but node:fs, so `client/src/lib/backupDocs.test.ts` can render both platforms
+ * without SQLite; folder names, retention count and season word arrive as options. The season
+ * name goes in the manifest, never in file names: a restore is a hand copy that needs exactly the
+ * `file` values from seasons.json.
  */
 
 /**
- * A BOM so Notepad reads the file as UTF-8. Written as an escape, never as the character:
- * U+FEFF is invisible in every editor and diff, so a formatter or a copy-paste through
- * anything that strips zero-width characters would drop it without a trace — and turn every
- * umlaut in these two files into the mojibake they exist to avoid.
+ * A BOM so Notepad reads the file as UTF-8 — an escape, never the invisible character, which
+ * anything stripping zero-width characters would silently drop.
  */
 const BOM = '\uFEFF';
 
 /**
- * The wrap both files are hand-written to. It was an unstated habit until WP-68's review found
- * the one block that computes its width at runtime and could therefore exceed it (see
- * `readmeText`); named here so the next generated block has something to check itself against.
- *
- * 76 rather than 80: Notepad on Windows has word wrap off by default, and the reader is opening
- * this file on the day his data is gone. A line he has to scroll sideways for is a line he does
- * not read.
+ * The wrap both files are hand-written to, named for blocks that compute their width (see
+ * `readmeText`). 76, not 80: Notepad's word wrap is off by default, and a line the reader must
+ * scroll sideways for is a line he does not read.
  */
 const MAX_COLUMNS = 76;
 
-/**
- * The backup folder typically sits on a Windows machine inside Google Drive, and both halves
- * of this are load-bearing there: without CRLF, Notepad renders the whole file as one line;
- * without the BOM it guesses ANSI and every umlaut turns to mojibake.
- */
+/** CRLF and the BOM are both load-bearing in Notepad: one line otherwise, and mojibake. */
 export function windowsText(lines: string[]): string {
   return BOM + lines.join('\r\n') + '\r\n';
 }
 
 /**
- * Write one of these two documents: skip an identical file, and never let a failure escape.
- *
- * The README is regenerated on every backup run, i.e. on every app start; rewriting identical
- * bytes would add a Google Drive revision each time. And a Drive/OneDrive client can hold a
- * lock on a file it is syncing, so a refused write is a plausible, harmless outcome — it must
- * not turn a perfectly good backup into the "no backup was written" error dialog that
- * electron/main.ts raises when runBackup throws. The databases are the backup's contract; the
- * prose is not, and `npm run check:backup` is what keeps it from going missing unnoticed.
+ * Write one of these two documents: skip an identical file (each rewrite is a Drive revision, on
+ * every app start), and never let a failure escape — a sync client's lock must not turn a good
+ * backup into the "no backup was written" dialog. The databases are the contract, not the prose;
+ * `npm run check:backup` keeps the prose from going missing unnoticed.
  */
 export function writeDoc(path: string, text: string): void {
   try {
@@ -81,19 +57,16 @@ export function germanStamp(d: Date): string {
 }
 
 /**
- * The app version for the manifest. Electron pins it into the environment before importing the
- * bundled server (electron/main.ts), which is the only place that knows it: server/package.json
- * deliberately carries no version and the root one is not readable from the packed bundle.
+ * The app version for the manifest, pinned into the environment by electron/main.ts — the only
+ * place that knows it from inside the packed bundle.
  */
 export function appVersion(): string {
   return process.env.AUFTAKT_APP_VERSION?.trim() || 'unbekannt';
 }
 
 /**
- * The word the customer chose for a season. He renamed it in Einstellungen because „Saison" is
- * not what he calls the thing, so these two files — the ones he reads when nothing else is left
- * — must not be the last place that keeps calling it that. Read from seasons.json by
- * `seasonTerms()` in db.ts; the defaults there mirror `useSeasonTerm` on the client.
+ * The word the customer chose for a season in Einstellungen, which these files must use too.
+ * Read by `seasonTerms()` in db.ts; its defaults mirror the client's `useSeasonTerm`.
  */
 /**
  * NOTE for anyone editing the prose: the customer's word has an unknowable grammatical gender,
@@ -110,11 +83,8 @@ export interface DocTerms {
 export type DocPlatform = 'windows' | 'mac';
 
 /**
- * Everything the two instructions do not share, in one table. The steps below are written once
- * and read from here, so the two renderings cannot drift apart in structure — only in the
- * handful of places that are meant to differ. The closing „if you are sitting at the other
- * machine" section is built from the *other* entry, which is why each field has to read
- * correctly in both positions.
+ * Everything the two instructions do not share, so they cannot drift apart in structure. The
+ * closing „other machine" section reads the *other* entry, so each field must read in both places.
  */
 interface PlatformCopy {
   /** after „Diese Anleitung ist …" */
@@ -190,22 +160,12 @@ export interface ReadmeOptions {
   /** PRE_IMPORT_DIR */
   preImportDir: string;
   /**
-   * Names the `pre-import/` folder — both places it comes up, the „Was hier liegt" entry and the
-   * closing sentence of the flat-files paragraph — only where that folder is actually there.
-   *
-   * It is created by the first „Datenbank importieren…", so an installation that has never
-   * imported has none, and a real one was found in exactly that state (WP-70, F8): the README
-   * described a folder the reader could not find, in the one document written for the day his
-   * data is gone. Same reasoning as `hasLegacyFlatFiles` below — a paragraph about something
-   * that is not in the folder is the noise this file exists to remove — with the sharper edge
-   * that this one sends the reader looking.
+   * Names the `pre-import/` folder (in „Was hier liegt" and the flat-files paragraph) only where it
+   * exists — the first import creates it, and a README naming a missing folder sends the reader
+   * looking (WP-70, F8).
    */
   hasPreImportFolder: boolean;
-  /**
-   * Adds the paragraph about the flat `auftakt-<stamp>.db` files older versions wrote.
-   * Conditional because most folders have none, and a paragraph about files that are not there
-   * is exactly the kind of noise this file exists to remove.
-   */
+  /** Adds the paragraph on older versions' flat `auftakt-<stamp>.db` files, where there are any. */
   hasLegacyFlatFiles: boolean;
 }
 
@@ -215,31 +175,18 @@ function heading(text: string, rule: string): string[] {
 }
 
 /**
- * README.txt at the root of the backup folder — the restore instruction, for one platform.
- *
- * Written top to bottom for someone in a hurry: what is here, then the steps, then the other
- * machine, then the small print. Nothing above the steps is needed to follow them.
+ * README.txt at the root of the backup folder — the restore instruction for one platform, top to
+ * bottom for someone in a hurry: what is here, the steps, the other machine, the small print.
  */
 export function readmeText(o: ReadmeOptions): string {
   const self = PLATFORMS[o.platform];
   const other = PLATFORMS[o.platform === 'mac' ? 'windows' : 'mac'];
   const t = o.terms;
 
-  // Padded so the three arrows line up whatever the customer calls a season — but never past
-  // the 76 columns the rest of this file is hand-wrapped to. Notepad has word wrap off by
-  // default, so a line beyond that is one the reader has to scroll sideways for, and the
-  // customer who renamed the season is exactly the reader this text was rewritten for. With
-  // „Veranstaltungsreihe" the padded seasons.json line reached 86 columns.
-  //
-  // The cap is computed from the widest *right*-hand side rather than fixed, because both
-  // halves grow with the term. When it bites, the longest left-hand side simply goes unpadded
-  // and its arrow sits one stop further out: alignment degrades, the line fits.
-  //
-  // What this fixes is the padding *adding* overflow. It cannot bound the block absolutely —
-  // nothing caps the term's length (neither `PATCH /api/seasons/terms` nor the Einstellungen
-  // field), and „die Liste aller <plural>" alone passes 76 columns somewhere around a 60-letter
-  // word. At that point the text is as short as it can be said and the wrap is the term's
-  // problem, not the padding's.
+  // Padded so the arrows line up whatever the season term, but never past MAX_COLUMNS: the cap
+  // comes from the widest right-hand side, since both halves grow with the term
+  // („Veranstaltungsreihe" reached 86 columns). When it bites, alignment degrades and the line
+  // fits. It stops the padding *adding* overflow; nothing caps the term itself.
   const inside: Array<[string, string]> = [
     [`eine .db-Datei je ${t.singular}`, 'deine Daten'],
     ['seasons.json', `die Liste aller ${t.plural}`],
@@ -330,9 +277,7 @@ export function readmeText(o: ReadmeOptions): string {
       'Jede Datei ist ein Backup für sich. So lädst du eine: Auftakt öffnen,',
       `Einstellungen → „${t.singular} & Daten“ → „Datenbank importieren…“. Das`,
       'ersetzt, was gerade offen ist — Auftakt legt vorher selbst ein Backup',
-      // The reassurance stays either way; only the folder name goes. Without the block above
-      // this would be the file's single mention of a name nothing else explains — and the
-      // folder does not exist yet at the moment this is read.
+      // The reassurance stays either way; only the folder name goes, since it does not exist yet.
       o.hasPreImportFolder ? `davon im Ordner „${o.preImportDir}“ ab.` : 'davon an.',
       '',
     );
@@ -376,11 +321,9 @@ export interface ManifestOptions {
 }
 
 /**
- * MANIFEST.txt inside one restore point — the place where the season NAME the customer asked
- * for actually arrives, since the file names cannot carry it (see the module comment).
- *
- * The `<file>  =  <label>` shape is asserted by `npm run check:backup`, and the label must stay
- * the last thing on its line: nothing may be wrapped around it.
+ * MANIFEST.txt inside one restore point — where the season NAME arrives, since file names cannot
+ * carry it. `npm run check:backup` asserts the `<file>  =  <label>` shape: the label stays last
+ * on its line, nothing wrapped around it.
  */
 export function manifestText(o: ManifestOptions): string {
   const width = Math.max(o.registryFile?.length ?? 0, ...o.seasons.map((s) => s.file.length));

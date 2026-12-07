@@ -2733,9 +2733,10 @@ destination or the payload. Neither is available:
   `nextSeasonId` counter — never a label, so there is no traversal through the data either.
 - **The payload is a serialisation, not a stream.** `JSON.stringify` of a typed `Registry`. The
   four flows CodeQL traced carry a string into a named field of that object: the announcement
-  version (`routes/announcements.ts:72`), the backup folder (`routes/backup.ts:259`), the landing
-  notes (`routes/landing.ts:33`) and a season term (`routes/seasons.ts:91`). Writing exactly those
-  values into the registry is what the endpoints are *for*.
+  version (`POST /announcements/seen`, `routes/announcements.ts`), the backup folder
+  (`POST /backup/dir`, `routes/backup.ts`), the landing notes (`PATCH /landing`,
+  `routes/landing.ts`) and a season term (`PATCH /seasons/terms`, `routes/seasons.ts`). Writing
+  exactly those values into the registry is what the endpoints are *for*.
 - **Two guards sit in front of it anyway.** `server/src/index.ts` binds `127.0.0.1` and the X-01
   middleware 403s any off-loopback `Host` or off-allowlist `Origin`; `express.json({limit:'4mb'})`
   bounds the body. The one flow that carries something genuinely privileged — a host path, in
