@@ -77,6 +77,8 @@ export async function runTransfer(fixtures) {
     return seen;
   };
   const hash = (page) => page.evaluate(() => location.hash).catch(() => '');
+  /** What a drag that never started hands on: nothing, which a drop target refuses. */
+  const carried = (p) => p ?? { types: [], data: {} };
 
   // ======================================================================== BO · Neue Saison
   //
@@ -116,7 +118,7 @@ export async function runTransfer(fixtures) {
     '…and once it is in, the pages are listed and „Anlegen“ is free',
     (await shown(n.locator('[data-season-pages]'))) &&
       (await gone(n.locator('[data-season-pages-loading]'))) &&
-      (await until(() => create.isEnabled().catch(() => false), Boolean, 5000)),
+      (await until(() => create.isEnabled().catch(() => false), (v) => !!v, 5000)),
   );
   await n.unroute(isTree, holdTree);
 
@@ -155,7 +157,7 @@ export async function runTransfer(fixtures) {
   await clickIfThere(create);
   const made = await until(
     async () => (await api('/seasons')).seasons?.find((s) => s.label === newLabel),
-    Boolean,
+    (v) => !!v,
   );
   const repinned = await until(() => seasonPin(n).catch(() => null), (v) => v === String(made?.id), 15_000);
   await ready(n).catch(() => {});
@@ -219,7 +221,7 @@ export async function runTransfer(fixtures) {
   if (await openNewSeason(f)) {
     await f.locator('[data-season-name]').fill(failedLabel);
     await clickIfThere(topDialog(f).getByRole('button', { name: 'Keine', exact: true }));
-    await until(() => f.locator('[data-create-season]').isEnabled().catch(() => false), Boolean, 10_000);
+    await until(() => f.locator('[data-create-season]').isEnabled().catch(() => false), (v) => !!v, 10_000);
     await clickIfThere(f.locator('[data-create-season]'));
   }
   const copyError = await f.locator('[data-copy-error]').innerText({ timeout: 10_000 }).catch(() => '');
@@ -373,7 +375,7 @@ export async function runTransfer(fixtures) {
   check('…announced', await shown(toast(a, /Aufgabe „Programmtext eingereicht“ nach .* kopiert/)));
   const copy29 = await until(
     async () => (await list(Z, 'tasks')).find((t) => t.title === 'Programmtext eingereicht' && !zDone.includes(t.id)),
-    Boolean,
+    (v) => !!v,
   );
   const q29 = await api(Q('/tasks/29'));
   check(
@@ -476,13 +478,13 @@ export async function runTransfer(fixtures) {
     !!task?.types.includes('application/x-auftakt-move-k-task') && task.types.includes(`application/x-auftakt-move-s-${quelle.id}`),
     JSON.stringify(task?.types),
   );
-  const drop = await dropPayload(b, treeRow(b, 8), task, { during: hint });
+  const drop = await dropPayload(b, treeRow(b, 8), carried(task), { during: hint });
   check(
     'BR: on the other season’s tree the hint says it moves and Alt copies',
     drop.accepted && drop.taken && drop.during === `aus ${quelle.label} verschieben · mit Alt kopieren`,
     JSON.stringify(drop),
   );
-  const sent = await until(async () => bTransfers[0], Boolean, 5000);
+  const sent = await until(async () => bTransfers[0], (v) => !!v, 5000);
   check(
     '…and the drop runs a transfer from Quelle onto that page in Ziel',
     sent?.season === String(quelle.id) &&
@@ -513,7 +515,7 @@ export async function runTransfer(fixtures) {
   // Alt: a copy — the row stays where it is.
   const row32 = a.locator('tr[data-task-id="32"]');
   const z32Before = (await zTasks('Räume für Meisterkurs buchen')).map((t) => t.id);
-  const copyDrop = await dropPayload(b, treeRow(b, 8), await captureDragPayload(a, row32), { alt: true, during: hint });
+  const copyDrop = await dropPayload(b, treeRow(b, 8), carried(await captureDragPayload(a, row32)), { alt: true, during: hint });
   check('BR: with Alt the hint says copy', copyDrop.taken && copyDrop.during === `aus ${quelle.label} kopieren`, JSON.stringify(copyDrop));
   const z32 = await until(
     async () => (await zTasks('Räume für Meisterkurs buchen')).filter((t) => !z32Before.includes(t.id)),
@@ -539,7 +541,7 @@ export async function runTransfer(fixtures) {
     await route.continue().catch(() => {});
   };
   await b.route(isTransfer, holdDrop);
-  const pageDrop = await dropPayload(b, treeRow(b, 23), page6);
+  const pageDrop = await dropPayload(b, treeRow(b, 23), carried(page6));
   await a
     .locator('[data-page-drag]')
     .evaluate((el) => {
