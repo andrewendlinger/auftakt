@@ -98,6 +98,28 @@ async function ok(method, path, body, headers) {
 const seasonFile = (name) => join(dataDir, name);
 
 /**
+ * The export's sheet „Aufgaben" as rows of cell texts, header first.
+ * @returns {Promise<string[][]>}
+ */
+async function sheetOf(query) {
+  const res = await fetch(`${API}/export/tasks.xlsx${query}`);
+  const wb = new ExcelJS.Workbook();
+  // ExcelJS's types predate the generic `Buffer`.
+  await wb.xlsx.load(/** @type {any} */ (Buffer.from(await res.arrayBuffer())));
+  // No such sheet is the export broken outright: stop with the reason.
+  const sheet = wb.getWorksheet('Aufgaben');
+  if (!sheet) throw new Error(`Die .xlsx zu „${query}“ hat kein Blatt „Aufgaben“ (HTTP ${res.status})`);
+  /** @type {string[][]} */
+  const rows = [];
+  sheet.eachRow((row) => {
+    const cells = [];
+    for (let c = 1; c <= sheet.columnCount; c++) cells.push(String(row.getCell(c).value ?? ''));
+    rows.push(cells);
+  });
+  return rows;
+}
+
+/**
  * Carried across the stop/start boundary, where the purge and the on-disk checks run.
  * @type {string | null}
  */
@@ -1167,24 +1189,6 @@ try {
   // „Projekt" for today's shapes — and `below=1` takes the same roll-up as every list.
   console.log('\n== the .xlsx export names each task’s path and rolls up with below=1 (SPEC §5)');
   {
-    /** @returns {Promise<string[][]>} the sheet „Aufgaben" as rows of cell texts, header first */
-    const sheetOf = async (query) => {
-      const res = await fetch(`${API}/export/tasks.xlsx${query}`);
-      const wb = new ExcelJS.Workbook();
-      // ExcelJS's types predate the generic `Buffer`.
-      await wb.xlsx.load(/** @type {any} */ (Buffer.from(await res.arrayBuffer())));
-      // No such sheet is the export broken outright: stop with the reason.
-      const sheet = wb.getWorksheet('Aufgaben');
-      if (!sheet) throw new Error(`Die .xlsx zu „${query}“ hat kein Blatt „Aufgaben“ (HTTP ${res.status})`);
-      /** @type {string[][]} */
-      const rows = [];
-      sheet.eachRow((row) => {
-        const cells = [];
-        for (let c = 1; c <= sheet.columnCount; c++) cells.push(String(row.getCell(c).value ?? ''));
-        rows.push(cells);
-      });
-      return rows;
-    };
     const types = await ok('GET', '/types');
     const nameOf = (key) => types.find((t) => t.key === key).name;
     const artist = await artistPage('Export-Kuenstler');
@@ -1203,10 +1207,22 @@ try {
     await ok('POST', '/custom-columns', { name: 'Export-Spalte', type: 'text' });
     await ok('POST', '/custom-columns', { name: 'Export-versteckt', type: 'text', enabled: 0 });
 
+    // A user type gets a column once the season has a live page of it — on every sheet.
+    const userType = await ok('POST', '/types', { name: 'Export-Typ', plural: 'Export-Typen', color: '#336699', sort_order: 9 });
+    const userPage = await ok('POST', '/pages', { type_id: userType.id, parent_id: far.id, name: 'Export-Buehne' });
+    /** The page columns a sheet of this season must carry: Künstler, Projekt, every type with live pages. */
+    const seasonColumns = async () => {
+      const live = await ok('GET', '/pages');
+      return (await ok('GET', '/types'))
+        .filter((t) => t.key === 'kuenstler' || t.key === 'projekt' || live.some((p) => p.type_id === t.id && p.parent_id !== null))
+        .sort((x, y) => x.sort_order - y.sort_order || x.id - y.id)
+        .map((t) => t.name);
+    };
+    const columns = await seasonColumns();
     const [head, ...rows] = await sheetOf(`?page_id=${artist.id}&below=1`);
     check(
-      'a column per page type on the path, after Aufgabe and named after the type',
-      JSON.stringify(head.slice(0, 4)) === JSON.stringify(['Aufgabe', nameOf('kuenstler'), nameOf('projekt'), 'Priorität']),
+      'a column per page type of the season, in type order, after Aufgabe',
+      JSON.stringify(head.slice(0, columns.length + 2)) === JSON.stringify(['Aufgabe', ...columns, 'Priorität']) && columns.includes('Export-Typ'),
       head.join(', '),
     );
     check('an enabled column is in the sheet, a hidden one is not', head.includes('Export-Spalte') && !head.includes('Export-versteckt'), head.join(', '));
@@ -1216,15 +1232,21 @@ try {
       JSON.stringify(titles) === JSON.stringify(['X Projektaufgabe', 'X ohne Code', 'X Kuenstleraufgabe', 'X Fern']),
       titles.join(', '),
     );
-    const byTitle = Object.fromEntries(rows.map((r) => [r[0], r.slice(1, 3)]));
+    const at = (name) => head.indexOf(name);
+    const byTitle = Object.fromEntries(rows.map((r) => [r[0], [r[at(nameOf('kuenstler'))], r[at(nameOf('projekt'))]]]));
     check(
       'each cell is the page on the path, code else name',
       JSON.stringify([byTitle['X Projektaufgabe'], byTitle['X ohne Code'], byTitle['X Kuenstleraufgabe'], byTitle['X Fern']]) ===
         JSON.stringify([['Export-Kuenstler', 'EXP1'], ['Export-Kuenstler', 'Ohne Code'], ['Export-Kuenstler', ''], ['Export-Fern', 'EXF']]),
       JSON.stringify(byTitle),
     );
-    const own = (await sheetOf(`?page_id=${artist.id}`)).slice(1).map((r) => r[0]);
+    const [ownHead, ...ownRows] = await sheetOf(`?page_id=${artist.id}`);
+    const own = ownRows.map((r) => r[0]);
     check('without below=1 the sheet is the page’s own tasks', JSON.stringify(own) === JSON.stringify(['X Kuenstleraufgabe']), own.join(', '));
+    check('…with the same columns as every other sheet of the season', JSON.stringify(ownHead) === JSON.stringify(head), ownHead.join(', '));
+    await ok('DELETE', `/pages/${userPage.id}`);
+    const noUser = (await sheetOf(`?page_id=${artist.id}`))[0];
+    check('a user type without live pages has no column', !noUser.includes('Export-Typ'), noUser.join(', '));
     const season = (await sheetOf('')).slice(1).map((r) => r[0]);
     check('no page_id is the whole season', ['X fremd', 'X Fern', 'X Projektaufgabe'].every((t) => season.includes(t)), `${season.length} rows`);
     await ok('DELETE', `/pages/${stranger.id}`);
@@ -1877,6 +1899,16 @@ try {
 
     const gone = await req('GET', '/settings', undefined, { 'x-auftakt-season': '9999' });
     check('an unknown season answers 410, not 404', gone.status === 410, String(gone.status));
+
+    // An empty season still exports today's page columns (SPEC §5): they hang on the season.
+    const emptyTypes = await ok('GET', '/types', undefined, { 'x-auftakt-season': String(routing.id) });
+    const emptyHead = (await sheetOf(`?season=${routing.id}`))[0];
+    const want = ['kuenstler', 'projekt'].map((k) => emptyTypes.find((t) => t.key === k).name);
+    check(
+      'a season without pages still has the Künstler and Projekt columns',
+      JSON.stringify(emptyHead.slice(1, 3)) === JSON.stringify(want),
+      emptyHead.join(', '),
+    );
 
     // A rename from a pinned window relabels *that* season, not the default.
     await ok('PATCH', '/settings', { saison: 'Routing II' }, { 'x-auftakt-season': String(routing.id) });

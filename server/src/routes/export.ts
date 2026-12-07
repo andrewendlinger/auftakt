@@ -34,13 +34,12 @@ interface PathPage {
 }
 
 /**
- * The page columns of the sheet (SPEC §5 Export): one per page type on the paths of the exported
- * pages below the root, headed by the type's name and ordered by the depth it first appears at —
- * for today's shapes exactly „Künstler", „Projekt", and the same columns whether or not a task
- * happens to sit on every type. A cell is the page's code if set, else its name; two pages of one
- * type on a path (a Projekt under a Projekt) share the cell, outermost first.
+ * The page columns of the sheet (SPEC §5 Export), the same for every sheet of a season whatever
+ * its scope: Künstler and Projekt always — today's columns — and any other type with live pages
+ * below the root, in type order, headed by the type's name. A cell is the page's code if set, else
+ * its name; two pages of one type on a path (a Projekt under a Projekt) share it, outermost first.
  */
-function pathColumns(db: Database, pageIds: readonly number[] | undefined) {
+function pathColumns(db: Database) {
   const pages = new Map(
     (db.prepare('SELECT id, parent_id, type_id, name, code FROM pages WHERE deleted_at IS NULL').all() as unknown as PathPage[]).map(
       (p) => [p.id, p],
@@ -59,13 +58,15 @@ function pathColumns(db: Database, pageIds: readonly number[] | undefined) {
     paths.set(id, path);
     return path;
   };
-  const depthOf = new Map<number, number>();
-  for (const id of pageIds ?? pages.keys()) {
-    pathOf(id).forEach((p, depth) => depthOf.set(p.type_id, Math.min(depthOf.get(p.type_id) ?? depth, depth)));
-  }
-  const types = (db.prepare('SELECT id, name, sort_order FROM page_types').all() as Array<{ id: number; name: string; sort_order: number }>)
-    .filter((t) => depthOf.has(t.id))
-    .sort((a, b) => depthOf.get(a.id)! - depthOf.get(b.id)! || a.sort_order - b.sort_order || a.id - b.id);
+  const types = db
+    .prepare(
+      `SELECT t.id, t.name FROM page_types t
+        WHERE t.deleted_at IS NULL
+          AND (t.key IN ('kuenstler', 'projekt')
+               OR EXISTS (SELECT 1 FROM pages p WHERE p.type_id = t.id AND p.parent_id IS NOT NULL AND p.deleted_at IS NULL))
+        ORDER BY t.sort_order, t.id`,
+    )
+    .all() as Array<{ id: number; name: string }>;
   const cell = (pageId: number, typeId: number): string =>
     pathOf(pageId)
       .filter((p) => p.type_id === typeId)
@@ -95,7 +96,7 @@ exportRouter.get('/tasks.xlsx', async (req, res) => {
   if (pageId !== undefined) livePage(db, pageId);
   const pageIds = requestScope(db, pageId, belowParam(req.query.below));
   const tasks = listTasks(db, { pageIds, scope: scopeParam(req.query.scope), order: 'due' }) as TaskRow[];
-  const path = pathColumns(db, pageIds);
+  const path = pathColumns(db);
   // Columns are season-wide, and `enabled` is their one visibility (SPEC §6). The fixed block is
   // not filtered: Aufgabe … Kommentar keep two sheets comparable column for column.
   const customCols = db
