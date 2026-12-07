@@ -5,7 +5,8 @@
  *   Demofest 2026 › Projekt X › Künstler A › Projekt Z
  *   Demofest 2026 › Projekt X › Künstler B › Projekt Y
  * next to today's usual shape (Festival › Künstler › Projekte), an artist with no project yet and
- * one with six. Demofest 2027 has no Termine and no „Spielstätte" type (so copying the
+ * one with six. The JSO's „Abschlusskonzert" splits its work over two task lists („Vorbereitung",
+ * „Vor Ort") and its documents over two link lists („Presse", „Verträge"). Demofest 2027 has no Termine and no „Spielstätte" type (so copying the
  * Tuchfabrik there creates the type); Demofest 2028 is empty — the obvious target to copy into.
  */
 import type { Bereich, Contact, DocLink, Ev, Page, PageType, Season, SeasonSetup, Task } from './model';
@@ -267,7 +268,24 @@ function season2026(): Season {
       color: '#0f8b8d',
       notes: '80 Jugendliche, sechs Formate über das ganze Festival verteilt',
     }),
-    page('jso1', 'projekt', 'jso', 0, 'Abschlusskonzert', { code: 'JSO1' }),
+    page('jso1', 'projekt', 'jso', 0, 'Abschlusskonzert', {
+      code: 'JSO1',
+      notes: 'Großer Kursaal · 80 Mitwirkende · Abschluss des Festivals',
+      texts: {
+        'p-technik':
+          'Bühne auf volle Tiefe erweitern, Podeste für Bläser und Schlagwerk.\nStuhlplan nach Orchesteraufstellung, 2 Reserve-Stühle je Gruppe.\nGeneralprobe am Vortag 15–18 Uhr.',
+      },
+      // Two task lists and two link lists on one page — several Bereiche of one kind.
+      layout: [
+        B('p-technik', 'notiz', 0, 0, 7, { title: 'Technik & Ablauf' }),
+        B('p-termine', 'termine', 7, 0, 5),
+        B('p-kontakte', 'kontakte', 7, 3, 5),
+        B('p-aufgaben', 'aufgaben', 0, 6, 8, { title: 'Vorbereitung' }),
+        B('p-docs', 'links', 8, 6, 4, { title: 'Presse' }),
+        B('jso1-vorort', 'aufgaben', 0, 9, 8, { title: 'Vor Ort' }),
+        B('jso1-vertraege', 'links', 8, 9, 4, { title: 'Verträge' }),
+      ],
+    }),
     page('jso2', 'projekt', 'jso', 1, 'Kinderkonzert', { code: 'JSO2' }),
     page('jso3', 'projekt', 'jso', 2, 'Offene Probe', { code: 'JSO3' }),
     page('jso4', 'projekt', 'jso', 3, 'Kammermusik im Park', { code: 'JSO4' }),
@@ -330,7 +348,21 @@ function season2026(): Season {
   t('py', 'Catering Künstlergarderobe', 'erledigt', -1, 'Jonas');
 
   t('jso', 'Probenräume für 80 Personen', 'arbeit', 6, 'Jonas');
+  // „Vorbereitung" is the page's primary task list: these carry no key.
   t('jso1', 'Programmfolge mit der Dirigentin', 'offen', 10, 'Mira');
+  t('jso1', 'Notenmaterial beim Verlag ausleihen', 'erledigt', -8, 'Lena');
+  const eltern = t('jso1', 'Elternbrief zur Generalprobe', 'arbeit', 14, 'Lena');
+  t('jso1', 'Rücklauf der Einverständnisse', 'offen', 21, 'Lena', eltern);
+  // „Vor Ort" — keyed.
+  const vorOrt = (title: string, status: Task['status'], due?: number, owner?: string, parent?: string) => {
+    const tid = t('jso1', title, status, due, owner, parent);
+    tasks.find((x) => x.id === tid)!.bereichKey = 'jso1-vorort';
+    return tid;
+  };
+  vorOrt('Stuhlplan Bühne (80 Plätze)', 'offen', 30, 'Tobias');
+  const aufsicht = vorOrt('Aufsicht für Minderjährige einteilen', 'offen', 32, 'Jonas');
+  vorOrt('Liste der Lehrkräfte mit Telefonnummer', 'offen', 32, 'Jonas', aufsicht);
+  vorOrt('Blumen für die Dirigentin', 'offen', 44, 'Mira');
   t('jso2', 'Moderation Kinderkonzert anfragen', 'offen', 12, 'Lena');
   t('jso5', 'Teilnehmerliste schließen', 'offen', -1, 'Lena');
 
@@ -349,6 +381,8 @@ function season2026(): Season {
     ev('pz', 'Probe Projekt Z', d(30, '11:00'), 'Probe', 'Alte Tuchfabrik'),
     ev('py', 'Aufführung Projekt Y', d(44, '20:00'), 'Konzert', 'Alte Tuchfabrik'),
     ev('tuch', 'Technische Begehung', d(9, '10:00'), 'Treffen', 'Halle 2'),
+    ev('jso1', 'Generalprobe Abschlusskonzert', d(45, '15:00'), 'Probe', 'Großer Kursaal'),
+    ev('jso1', 'Abschlusskonzert', d(46, '18:00'), 'Konzert', 'Großer Kursaal'),
   ];
 
   const contacts: Contact[] = [
@@ -366,6 +400,7 @@ function season2026(): Season {
     contact('pz', 'Kai Lenz', 'Licht', undefined, '+49 170 555 0110'),
     contact('tuch', 'Gerd Pohl', 'Hallenmeister', undefined, '+49 5555 7781'),
     contact('tuch', 'Haustechnik', 'Strom & Rigging', 'technik@tuchfabrik.example'),
+    contact('jso1', 'Dr. Ilka Brandt', 'Dirigentin', 'brandt@jso.example'),
   ];
 
   const links: DocLink[] = [
@@ -382,6 +417,11 @@ function season2026(): Season {
     link('pz', 'Bühnenskizze Z', 'https://example.org/pz-buehne.pdf'),
     link('tuch', 'Grundriss Halle 2', 'https://example.org/tuchfabrik-grundriss.pdf'),
     link('tuch', 'Hängepunkte', 'https://example.org/tuchfabrik-rigging.pdf'),
+    // „Presse" is the primary link list; „Verträge" is keyed.
+    link('jso1', 'Pressetext Abschlusskonzert', 'https://example.org/jso1-pressetext.docx', 'Freigabe durch die Dirigentin'),
+    link('jso1', 'Fotos Generalprobe 2025', 'https://example.org/jso-fotos-2025.zip'),
+    { ...link('jso1', 'Saalmiete Großer Kursaal', 'https://example.org/kursaal-miete.pdf', 'Vertrag, unterschrieben'), bereichKey: 'jso1-vertraege' },
+    { ...link('jso1', 'Honorar Dirigentin', 'https://example.org/jso1-honorar.pdf'), bereichKey: 'jso1-vertraege' },
   ];
 
   return {

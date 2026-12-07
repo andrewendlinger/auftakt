@@ -8,6 +8,7 @@
  */
 import {
   bereichOfKind,
+  bereicheOfKind,
   childrenOf,
   cloneLayout,
   findBereich,
@@ -15,6 +16,7 @@ import {
   KINDS,
   layoutOf,
   ordered,
+  ownItemsIn,
   pageById,
   rootPage,
   sameLayout,
@@ -53,6 +55,7 @@ export type Target =
 interface Row {
   id: ID;
   pageId: ID;
+  bereichKey?: ID;
   parentTaskId?: ID;
   status?: Task['status'];
   due?: string;
@@ -60,6 +63,14 @@ interface Row {
 
 const rowsOf = (s: Season, coll: Coll) => s[coll] as unknown as Row[];
 const setRows = (s: Season, coll: Coll, rows: Row[]) => Object.assign(s, { [coll]: rows });
+
+/** Where a carried row sits on its new page: by default where it sat (page copies keep layouts and keys). */
+type KeyOf = (r: Row) => ID | undefined;
+const keepKey: KeyOf = (r) => r.bereichKey;
+const setKey = (r: Row, key: ID | undefined) => {
+  if (key) r.bereichKey = key;
+  else delete r.bereichKey;
+};
 
 // ---------------------------------------------------------------- layouts
 
@@ -137,11 +148,12 @@ function applyTypes(src: Season, dst: Season, typeIds: ID[]): Map<ID, ID> {
 
 // ---------------------------------------------------------------- rows
 
-function copyTasks(src: Season, dst: Season, pick: (t: Row) => boolean, toPage: (r: Row) => ID, resetOpen: boolean): number {
+function copyTasks(src: Season, dst: Season, pick: (t: Row) => boolean, toPage: (r: Row) => ID, resetOpen: boolean, key: KeyOf = keepKey): number {
   const rows = rowsOf(src, 'tasks').filter(pick);
   const ids = new Map(rows.map((r) => [r.id, uid('t')]));
   for (const r of rows) {
     const c: Row = { ...structuredClone(r), id: ids.get(r.id)!, pageId: toPage(r) };
+    setKey(c, key(r));
     c.parentTaskId = r.parentTaskId ? ids.get(r.parentTaskId) : undefined;
     if (resetOpen) {
       c.status = 'offen';
@@ -152,16 +164,24 @@ function copyTasks(src: Season, dst: Season, pick: (t: Row) => boolean, toPage: 
   return rows.length;
 }
 
-function copyRows(src: Season, dst: Season, coll: Coll, pick: (r: Row) => boolean, toPage: (r: Row) => ID): number {
+function copyRows(src: Season, dst: Season, coll: Coll, pick: (r: Row) => boolean, toPage: (r: Row) => ID, key: KeyOf = keepKey): number {
   const rows = rowsOf(src, coll).filter(pick);
-  for (const r of rows) rowsOf(dst, coll).push({ ...structuredClone(r), id: uid(coll[0]!), pageId: toPage(r) });
+  for (const r of rows) {
+    const c: Row = { ...structuredClone(r), id: uid(coll[0]!), pageId: toPage(r) };
+    setKey(c, key(r));
+    rowsOf(dst, coll).push(c);
+  }
   return rows.length;
 }
 
 /** Move rows to another page — in place within a season, out of one array into the other across. */
-function moveRows(src: Season, dst: Season, coll: Coll, pick: (r: Row) => boolean, toPage: (r: Row) => ID): number {
+function moveRows(src: Season, dst: Season, coll: Coll, pick: (r: Row) => boolean, toPage: (r: Row) => ID, key: KeyOf = keepKey): number {
   const rows = rowsOf(src, coll).filter(pick);
-  for (const r of rows) r.pageId = toPage(r);
+  for (const r of rows) {
+    const k = key(r);
+    r.pageId = toPage(r);
+    setKey(r, k);
+  }
   if (src !== dst) {
     setRows(src, coll, rowsOf(src, coll).filter((r) => !rows.includes(r)));
     rowsOf(dst, coll).push(...rows);
@@ -176,40 +196,57 @@ export interface ItemResult {
   added: Bereich | null;
 }
 
-/** One content row (a task with its subtasks) onto another page; adds the matching Bereich there if missing. */
-export function transferItem(src: Season, dst: Season, kind: ItemKind, id: ID, toPageId: ID, mode: 'move' | 'copy'): ItemResult {
+/**
+ * One content row (a task with its subtasks) onto another page — into the Bereich `toKey`, or
+ * without one into the page's primary Bereich of its kind, which is added if the page has none.
+ */
+export function transferItem(src: Season, dst: Season, kind: ItemKind, id: ID, toPageId: ID, mode: 'move' | 'copy', toKey?: ID): ItemResult {
   const { coll, bereich } = ITEM_META[kind];
   const pick = (r: Row) => r.id === id || (kind === 'task' && r.parentTaskId === id);
+  const key: KeyOf = () => toKey;
   let count: number;
   if (mode === 'copy') {
-    count = kind === 'task' ? copyTasks(src, dst, pick, () => toPageId, false) : copyRows(src, dst, coll, pick, () => toPageId);
+    count = kind === 'task' ? copyTasks(src, dst, pick, () => toPageId, false, key) : copyRows(src, dst, coll, pick, () => toPageId, key);
   } else {
-    count = moveRows(src, dst, coll, pick, () => toPageId);
+    count = moveRows(src, dst, coll, pick, () => toPageId, key);
     // A subtask moved on its own becomes a task of its own on the new page.
     const moved = rowsOf(dst, coll).find((r) => r.id === id);
     if (moved?.parentTaskId && !rowsOf(dst, coll).some((r) => r.id === moved.parentTaskId && r.pageId === toPageId)) {
       moved.parentTaskId = undefined;
     }
   }
-  return { count, added: ensureBereich(dst, toPageId, bereich) };
+  return { count, added: toKey ? null : ensureBereich(dst, toPageId, bereich) };
+}
+
+/**
+ * Move a row into another Bereich of the page it is on. A task takes its subtasks along; a
+ * subtask alone cannot go (it sits wherever its task sits) — returns false for it.
+ */
+export function rekeyItem(s: Season, kind: ItemKind, id: ID, toKey: ID): boolean {
+  const rows = rowsOf(s, ITEM_META[kind].coll);
+  const row = rows.find((r) => r.id === id);
+  if (!row || row.parentTaskId) return false;
+  for (const r of rows) if (r.id === id || (kind === 'task' && r.parentTaskId === id)) setKey(r, toKey);
+  return true;
 }
 
 // ---------------------------------------------------------------- Bereiche
 
 export interface BereichResult {
-  /** The Bereich as it now sits on the target page — or the existing one the content went into. */
+  /** The Bereich as it now sits on the target page — its key renamed if the page already used it. */
   into: Bereich;
-  merged: boolean;
+  /** Another Bereich of the same kind the target page already had — the moved one sits beside it. */
+  besides: Bereich | undefined;
   rows: number;
 }
 
-const CONTENT: Partial<Record<BereichKind, Coll>> = { aufgaben: 'tasks', termine: 'events', kontakte: 'contacts', links: 'links' };
+export const CONTENT: Partial<Record<BereichKind, Coll>> = { aufgaben: 'tasks', termine: 'events', kontakte: 'contacts', links: 'links' };
 
 /**
- * A Bereich onto another page, with its content. A content Bereich (Aufgaben, Kontakte …) whose
- * kind the target page already shows hands its rows to that Bereich instead of appearing twice; a
- * Notiz brings its text; a view (Unterseiten, Statistik …) only brings itself — what it shows is
- * the target page's.
+ * A Bereich onto another page, as itself: its key travels along (renamed on a collision) and the
+ * rows placed in it follow under that key; a Notiz brings its text; a view (Unterseiten,
+ * Statistik …) only brings itself — what it shows is the target page's. A target page that already
+ * has a Bereich of that kind keeps it: the two sit side by side, nothing is merged.
  */
 export function transferBereich(
   src: Season,
@@ -229,43 +266,40 @@ export function transferBereich(
     b.w = KINDS[b.kind].w;
     b.x = 0;
   }
+  const parts = [found.b, ...(found.b.children ?? [])];
+  // Which rows sit in it — decided before the layout changes, since placement depends on it.
+  const carried = parts.map((x) => {
+    const coll = CONTENT[x.kind];
+    return coll ? new Set(ownItemsIn(src, from, x, rowsOf(src, coll)).map((r) => r.id)) : new Set<ID>();
+  });
+  const texts = parts.map((x) => from.texts[x.id]);
+  const besides = CONTENT[b.kind] ? bereicheOfKind(layoutOf(dst, to), b.kind)[0] : undefined;
   if (mode === 'move') takeBereich(src, fromPageId, bereichId);
 
-  let rows = 0;
-  const carry = (kind: BereichKind) => {
-    const coll = CONTENT[kind];
-    if (!coll) return;
-    const pick = (r: Row) => r.pageId === fromPageId;
-    if (mode === 'move') rows += moveRows(src, dst, coll, pick, () => toPageId);
-    else if (coll === 'tasks') rows += copyTasks(src, dst, (r) => pick(r) && r.status !== 'erledigt', () => toPageId, true);
-    else rows += copyRows(src, dst, coll, pick, () => toPageId);
-  };
-
-  const existing = CONTENT[b.kind] ? bereichOfKind(layoutOf(dst, to), b.kind) : undefined;
-  if (existing) {
-    carry(b.kind);
-    return { into: existing, merged: true, rows };
-  }
-  if (mode === 'copy') {
-    b.id = uid('b');
-    for (const c of b.children ?? []) c.id = uid('b');
-  }
-  const kinds = [b.kind, ...(b.children ?? []).map((c) => c.kind)];
-  const texts = [found.b, ...(found.b.children ?? [])].map((x) => from.texts[x.id]);
   const placed = appendBereich(dst, toPageId, b);
-  const target = pageById(dst, toPageId)!;
   const placedAll = [placed, ...(placed.children ?? [])];
+  const target = pageById(dst, toPageId)!;
   placedAll.forEach((x, i) => {
     if (texts[i]) target.texts = { ...target.texts, [x.id]: texts[i]! };
   });
   if (mode === 'move') {
     const source = pageById(src, fromPageId)!;
     const rest = { ...source.texts };
-    for (const x of [found.b, ...(found.b.children ?? [])]) delete rest[x.id];
+    for (const x of parts) delete rest[x.id];
     source.texts = rest;
   }
-  for (const k of kinds) carry(k);
-  return { into: placed, merged: false, rows };
+  let rows = 0;
+  parts.forEach((x, i) => {
+    const coll = CONTENT[x.kind];
+    if (!coll) return;
+    const ids = carried[i]!;
+    const pick = (r: Row) => ids.has(r.id);
+    const key: KeyOf = () => placedAll[i]!.id;
+    if (mode === 'move') rows += moveRows(src, dst, coll, pick, () => toPageId, key);
+    else if (coll === 'tasks') rows += copyTasks(src, dst, (r) => pick(r) && r.status !== 'erledigt', () => toPageId, true, key);
+    else rows += copyRows(src, dst, coll, pick, () => toPageId, key);
+  });
+  return { into: placed, besides, rows };
 }
 
 // ---------------------------------------------------------------- pages

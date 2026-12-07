@@ -2,11 +2,11 @@
  * Renders whatever `overlay.ts` says is open in this window: a „⋯" / right-click menu, the page
  * picker behind „Verschieben nach…" and the reference actions, or one of the season dialogs.
  */
-import { PagePicker } from './dialogs';
-import { findItem, isWithin, pageById, type Page } from './model';
+import { PagePicker, RemoveBereichDialog, type SubTarget } from './dialogs';
+import { findItem, isWithin, ITEM_META, pageById, placementOf, layoutOf, type Page } from './model';
 import { overlay, useOverlay } from './overlay';
 import { NewSeasonDialog, targetLabel, TransferDialog } from './seasonDialogs';
-import { addReference, canReference, moveBereichToPage, moveItem, movePage, useProto } from './store';
+import { addReference, bereichName, bereichTargets, canReference, moveBereichToPage, moveItem, movePage, useProto } from './store';
 import { MenuItem, Popover } from './ui';
 
 export function OverlayHost({ windowSeasonId }: { windowSeasonId: string }) {
@@ -41,6 +41,13 @@ export function OverlayHost({ windowSeasonId }: { windowSeasonId: string }) {
   }
 
   if (o.type === 'new-season') return <NewSeasonDialog from={windowSeasonId} onClose={close} />;
+
+  if (o.type === 'remove-bereich') {
+    const season = st.seasons[o.seasonId];
+    const page = season && pageById(season, o.pageId);
+    if (!season || !page) return null;
+    return <RemoveBereichDialog key={o.bereichId} season={season} page={page} bereichId={o.bereichId} onClose={close} />;
+  }
 
   if (o.type === 'transfer') {
     return (
@@ -86,7 +93,8 @@ export function OverlayHost({ windowSeasonId }: { windowSeasonId: string }) {
   const season = st.seasons[t.seasonId];
   if (!season) return null;
   let disabledReason: (p: Page) => string | null;
-  let pick: (id: string) => void;
+  let subTargets: ((p: Page) => SubTarget[]) | undefined;
+  let pick: (id: string, key?: string) => void;
   if (t.kind === 'page') {
     const page = pageById(season, t.id);
     disabledReason = (p) => (isWithin(season, p.id, t.id) ? 'liegt darin' : p.id === page?.parentId ? 'liegt schon hier' : null);
@@ -95,18 +103,32 @@ export function OverlayHost({ windowSeasonId }: { windowSeasonId: string }) {
     disabledReason = (p) => (p.id === t.pageId ? 'ist hier' : null);
     pick = (id) => moveBereichToPage(season.id, t.pageId, t.id, id);
   } else {
-    const item = findItem(season, t.kind, t.id);
+    const kind = t.kind;
+    const item = findItem(season, kind, t.id);
+    const sub = kind === 'task' && !!(item as { parentTaskId?: string } | undefined)?.parentTaskId;
     disabledReason = (p) => (p.id === item?.pageId ? 'liegt hier' : null);
-    pick = (id) => moveItem(season.id, t.kind, t.id, id);
+    // A page with several lists of this kind offers each of them — its own page included.
+    subTargets = (p) => {
+      const lists = bereichTargets(season, p, kind);
+      if (lists.length < 2) return [];
+      const here = p.id === item?.pageId ? placementOf(layoutOf(season, p), ITEM_META[kind].bereich, item?.bereichKey) : undefined;
+      return lists.map((b) => ({
+        key: b.id,
+        label: bereichName(b),
+        reason: b.id === here ? 'liegt hier' : here && sub ? 'bleibt bei ihrer Aufgabe' : null,
+      }));
+    };
+    pick = (id, key) => moveItem(season.id, kind, t.id, id, key);
   }
   return (
     <PagePicker
       season={season}
       title={`„${targetLabel(season, t)}" verschieben nach…`}
       disabledReason={disabledReason}
-      onPick={(id) => {
+      subTargets={subTargets}
+      onPick={(id, key) => {
         close();
-        pick(id);
+        pick(id, key);
       }}
       onClose={close}
     />

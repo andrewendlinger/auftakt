@@ -83,7 +83,7 @@ export function Sidebar({ currentId }: { currentId: ID }) {
 
   // Content dragged over a closed row opens it after a beat, so it can go deeper in one gesture.
   useEffect(() => {
-    if (!hover || hover.tone === 'invalid' || !collapsed[hover.pageId]) return;
+    if (!hover || hover.bereichId || hover.tone === 'invalid' || !collapsed[hover.pageId]) return;
     const id = hover.pageId;
     const t = window.setTimeout(() => setExpanded(id, true), 650);
     return () => window.clearTimeout(t);
@@ -287,7 +287,7 @@ export function Sidebar({ currentId }: { currentId: ID }) {
           const color = pageColor(season, p);
           const inDrag = drag && (row.kind === 'page' ? isWithin(season, p.id, drag.id) : isWithin(season, row.under, drag.id));
           const into = drop && ((drop.mode === 'move' && drop.inside && drop.rowKey === row.key) || (drop.mode === 'ref' && drop.rowKey === row.key));
-          const dh = hover && hover.pageId === p.id && (!isRef || hover.tone !== 'invalid') ? hover : null;
+          const dh = hover && !hover.bereichId && hover.pageId === p.id && (!isRef || hover.tone !== 'invalid') ? hover : null;
           const ring =
             into && drop
               ? drop.mode === 'ref'

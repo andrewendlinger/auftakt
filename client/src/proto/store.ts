@@ -13,16 +13,23 @@
 import { useSyncExternalStore } from 'react';
 import { pickArtistColor } from '../lib/colors';
 import {
+  bereicheOfKind,
   childrenOf,
   cloneLayout,
   findBereich,
   findItem,
+  ITEM_META,
+  ITEM_OF_KIND,
   isWithin,
   itemLabel,
   KINDS,
   layoutOf,
+  ordered,
+  ownItemsIn,
   pageById,
+  placementOf,
   rootPage,
+  rowsOfKind,
   sameLayout,
   subtree,
   typeById,
@@ -37,10 +44,10 @@ import {
   type TaskStatus,
 } from './model';
 import { builtinTypes, defaultSetup, seedSeasons } from './seed';
-import { copyPages, movePagesAcross, transferBereich, transferItem, writeLayout, type Include, type Target } from './transfer';
+import { copyPages, movePagesAcross, rekeyItem, transferBereich, transferItem, writeLayout, type Include, type Target } from './transfer';
 
 const KEY = 'auftakt-core-v2-mockup';
-const VERSION = 4;
+const VERSION = 5;
 
 export interface ProtoState {
   v: number;
@@ -511,17 +518,39 @@ export function removeReference(seasonId: ID, pageId: ID, underId: ID): void {
 
 export const bereichName = (b: Bereich) => b.title ?? KINDS[b.kind].label;
 
-export function moveItem(seasonId: ID, kind: ItemKind, id: ID, toPageId: ID): boolean {
+/**
+ * Move one row: onto another page (into `toKey`, or else that page's primary Bereich of its kind,
+ * added if missing), or into another Bereich of the page it is on.
+ */
+export function moveItem(seasonId: ID, kind: ItemKind, id: ID, toPageId: ID, toKey?: ID): boolean {
   const s = state.seasons[seasonId];
   const item = s && findItem(s, kind, id);
   const to = s && pageById(s, toPageId);
-  if (!s || !item || !to || item.pageId === toPageId) return false;
+  if (!s || !item || !to) return false;
+  const label = itemLabel(kind, item);
+  const bereichKind = ITEM_META[kind].bereich;
+  const target = toKey ? findBereich(layoutOf(s, to), toKey)?.b : undefined;
+  if (toKey && !target) return false;
+  if (item.pageId === toPageId) {
+    if (!target || placementOf(layoutOf(s, to), bereichKind, item.bereichKey) === toKey) return false;
+    if (kind === 'task' && (item as { parentTaskId?: ID }).parentTaskId) {
+      toastStore.show(`„${label}" ist eine Unteraufgabe — sie steht immer bei ihrer Aufgabe`);
+      return false;
+    }
+    return transact((d) => (rekeyItem(d.seasons[seasonId]!, kind, id, toKey!) ? `„${label}" liegt jetzt in „${bereichName(target)}"` : false));
+  }
   return transact((d) => {
     const ds = d.seasons[seasonId]!;
-    const r = transferItem(ds, ds, kind, id, toPageId, 'move');
+    const r = transferItem(ds, ds, kind, id, toPageId, 'move', toKey);
+    if (target) return `„${label}" liegt jetzt in „${bereichName(target)}" auf „${to.name}"`;
     const extra = r.added ? ` — dort Bereich „${bereichName(r.added)}" angelegt` : '';
-    return `„${itemLabel(kind, item)}" liegt jetzt auf „${to.name}"${extra}`;
+    return `„${label}" liegt jetzt auf „${to.name}"${extra}`;
   });
+}
+
+/** The page's Bereiche a row of this kind could be moved into — only worth offering when there are several. */
+export function bereichTargets(s: Season, page: Page, kind: ItemKind): Bereich[] {
+  return bereicheOfKind(layoutOf(s, page), ITEM_META[kind].bereich);
 }
 
 export function moveBereichToPage(seasonId: ID, fromPageId: ID, bereichId: ID, toPageId: ID): boolean {
@@ -535,9 +564,78 @@ export function moveBereichToPage(seasonId: ID, fromPageId: ID, bereichId: ID, t
     const r = transferBereich(ds, ds, fromPageId, bereichId, toPageId, 'move');
     if (!r) return false;
     const what = r.rows ? ` mit ${r.rows} ${r.rows === 1 ? 'Eintrag' : 'Einträgen'}` : '';
-    return r.merged
-      ? `Inhalt von „${bereichName(b)}"${what} liegt jetzt in „${bereichName(r.into)}" auf „${to.name}"`
-      : `Bereich „${bereichName(b)}"${what} liegt jetzt auf „${to.name}"`;
+    const besides = r.besides ? ` — neben „${bereichName(r.besides)}"` : '';
+    return `Bereich „${bereichName(b)}"${what} liegt jetzt auf „${to.name}"${besides}`;
+  });
+}
+
+// ---------------------------------------------------------------- removing a Bereich that holds entries
+
+/** A content Bereich (or a Gruppe's content children) and the page's own rows placed in it. */
+export interface Holding {
+  bereich: Bereich;
+  count: number;
+  /** Other Bereiche of the same kind on the page that would stay — where the rows could go instead. */
+  alternatives: Bereich[];
+}
+
+/** What removing `bereichId` from the page would leave without a Bereich. Empty = remove without asking. */
+export function holdings(s: Season, page: Page, bereichId: ID): Holding[] {
+  const layout = layoutOf(s, page);
+  const found = findBereich(layout, bereichId);
+  if (!found) return [];
+  const parts = [found.b, ...(found.b.children ?? [])];
+  const gone = new Set(parts.map((x) => x.id));
+  const out: Holding[] = [];
+  for (const x of parts) {
+    if (!ITEM_OF_KIND[x.kind]) continue;
+    const count = ownItemsIn(s, page, x, rowsOfKind(s, x.kind)).length;
+    if (!count) continue;
+    out.push({ bereich: x, count, alternatives: bereicheOfKind(layout, x.kind).filter((o) => !gone.has(o.id)) });
+  }
+  return out;
+}
+
+/**
+ * Remove a Bereich — top level or out of its Gruppe. Its rows go to another Bereich of their kind
+ * on the page (`to`: per removed Bereich, default the first that stays) or into the bin with it.
+ */
+export function removeBereich(seasonId: ID, pageId: ID, bereichId: ID, entries: 'move' | 'delete', to: Record<ID, ID> = {}): boolean {
+  const s = state.seasons[seasonId];
+  const page = s && pageById(s, pageId);
+  if (!s || !page) return false;
+  const layout = layoutOf(s, page);
+  const found = findBereich(layout, bereichId);
+  if (!found) return false;
+  const held = holdings(s, page, bereichId);
+  if (entries === 'move' && held.some((h) => !h.alternatives.length)) return false;
+  return transact((d) => {
+    const ds = d.seasons[seasonId]!;
+    const p = pageById(ds, pageId)!;
+    const notes: string[] = [];
+    for (const h of held) {
+      const ik = ITEM_OF_KIND[h.bereich.kind]!;
+      const coll = ITEM_META[ik].coll;
+      const ids = new Set(ownItemsIn(ds, p, h.bereich, rowsOfKind(ds, h.bereich.kind)).map((r) => r.id));
+      const what = `${h.count} ${h.count === 1 ? ITEM_META[ik].label : ITEM_META[ik].plural}`;
+      if (entries === 'move') {
+        const dest = h.alternatives.find((a) => a.id === to[h.bereich.id]) ?? h.alternatives[0]!;
+        for (const r of rowsOfKind(ds, h.bereich.kind)) if (ids.has(r.id)) r.bereichKey = dest.id;
+        notes.push(`${what} jetzt in „${bereichName(dest)}"`);
+      } else {
+        // A deleted task takes its subtasks along, wherever they were drawn.
+        const rows = (ds[coll] as { id: ID; parentTaskId?: ID }[]).filter((r) => !ids.has(r.id) && !(r.parentTaskId && ids.has(r.parentTaskId)));
+        Object.assign(ds, { [coll]: rows });
+        notes.push(`${what} gelöscht`);
+      }
+    }
+    const next = cloneLayout(layoutOf(ds, p));
+    const without = found.groupId
+      ? next.map((b) => (b.id === found.groupId ? { ...b, children: (b.children ?? []).filter((c) => c.id !== bereichId) } : b))
+      : next.filter((b) => b.id !== bereichId);
+    writeLayout(ds, pageId, ordered(without).map((b, i) => ({ ...b, y: i })));
+    const name = found.b.title ?? KINDS[found.b.kind].label;
+    return `„${name}" entfernt${notes.length ? ` — ${notes.join(', ')}` : ''}`;
   });
 }
 
@@ -571,7 +669,7 @@ export function transferToSeason(target: Target, mode: 'copy' | 'move', dstSeaso
         if (!b) return false;
         const r = transferBereich(src, dst, target.pageId, target.id, dstPageId, mode);
         if (!r) return false;
-        return `Bereich „${bereichName(b)}" nach ${where} ${verb}${r.merged ? ` (in „${bereichName(r.into)}")` : ''}`;
+        return `Bereich „${bereichName(b)}" nach ${where} ${verb}${r.besides ? ` — neben „${bereichName(r.besides)}"` : ''}`;
       }
       const item = findItem(src, target.kind, target.id);
       if (!item) return false;
@@ -732,8 +830,11 @@ export function setTaskStatus(seasonId: ID, taskId: ID, status: TaskStatus): voi
   });
 }
 
-export function addTask(seasonId: ID, pageId: ID, title: string): void {
+/** A new task in the list it was typed into — that list's key, unless it is the page's primary one. */
+export function addTask(seasonId: ID, pageId: ID, title: string, bereichKey?: ID): void {
   updateSeason(seasonId, (s) => {
-    s.tasks.push({ id: uid('t'), pageId, title, status: 'offen' });
+    const p = pageById(s, pageId);
+    const primary = p ? bereicheOfKind(layoutOf(s, p), 'aufgaben')[0]?.id : undefined;
+    s.tasks.push({ id: uid('t'), pageId, title, status: 'offen', ...(bereichKey && bereichKey !== primary ? { bereichKey } : {}) });
   });
 }

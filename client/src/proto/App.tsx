@@ -132,7 +132,7 @@ function TopBar({ sidebarOpen }: { sidebarOpen: boolean }) {
       <span className="text-lg font-bold tracking-tight">Auftakt</span>
       <SeasonSwitcher />
       <span className="ml-auto hidden rounded-full border border-white/15 px-2.5 py-0.5 text-[11px] font-medium text-white/55 md:inline">
-        Klick-Mockup · Kern v2 · Inkrement B
+        Klick-Mockup · Kern v2 · Inkrement 2b
       </span>
       <ResetButton />
     </header>

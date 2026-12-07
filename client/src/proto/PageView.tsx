@@ -39,6 +39,7 @@ import {
 import { overlay } from './overlay';
 import {
   adoptAsTemplate,
+  holdings,
   moveBereichToPage,
   patchPage,
   removeReference,
@@ -91,7 +92,15 @@ export function PageView({ page, scroller }: { page: Page; scroller: HTMLElement
 
   const commit = (next: Bereich[]) => setLayout(season.id, page.id, next);
 
+  // A Bereich that still holds entries asks first where they go; an empty one just goes (with undo).
+  const asksFirst = (id: ID) => {
+    if (!holdings(season, page, id).length) return false;
+    overlay.open({ type: 'remove-bereich', seasonId: season.id, pageId: page.id, bereichId: id });
+    return true;
+  };
+
   const remove = (id: ID) => {
+    if (asksFirst(id)) return;
     const b = layout.find((x) => x.id === id);
     const next = renumbered(layout.filter((x) => x.id !== id));
     setLayoutUndoable(season.id, page.id, next, `„${b ? bereichTitle(season, b) : 'Bereich'}" entfernt`);
@@ -160,6 +169,7 @@ export function PageView({ page, scroller }: { page: Page; scroller: HTMLElement
   };
 
   const removeFromGroup = (groupId: ID, childId: ID) => {
+    if (asksFirst(childId)) return;
     const next = cloneLayout(layout);
     const g = next.find((x) => x.id === groupId);
     const child = g?.children?.find((c) => c.id === childId);
@@ -439,7 +449,7 @@ function Breadcrumbs({ trail, onGo }: { trail: Page[]; onGo: (id: ID) => void })
             <span
               key={p.id}
               className={`flex items-center gap-1 rounded-md ${
-                hover?.pageId === p.id ? (hover.tone === 'invalid' ? 'ring-2 ring-red-300' : 'bg-sky-50 ring-2 ring-sky-500') : ''
+                hover?.pageId === p.id && !hover.bereichId ? (hover.tone === 'invalid' ? 'ring-2 ring-red-300' : 'bg-sky-50 ring-2 ring-sky-500') : ''
               }`}
               data-crumb={p.id}
               {...pageDropProps(season, p)}
