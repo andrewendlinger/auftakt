@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { NavLink, Outlet } from 'react-router-dom';
+import { NavLink, Outlet, useMatch } from 'react-router-dom';
 import { api } from '../api/client';
 import type { CustomColumnOption, ReassignField, Season, WritableSettings } from '../api/types';
 import {
@@ -57,14 +57,17 @@ import {
  */
 export function SettingsPage() {
   const term = useSeasonTerm();
+  // A template is arranged on the page grid, which needs a page's width.
+  const wide = useMatch('/einstellungen/typen') !== null;
   const tabs = [
     { to: 'aufgaben', label: 'Aufgaben & Übersicht' },
+    { to: 'typen', label: 'Seitentypen' },
     { to: 'kategorien', label: 'Kategorien' },
     { to: 'daten', label: `${term.singular} & Daten` },
     { to: 'hilfe', label: 'Programm & Hilfe' },
   ];
   return (
-    <div className="max-w-3xl space-y-8">
+    <div className={`${wide ? 'max-w-[1180px]' : 'max-w-3xl'} space-y-8`}>
       <Breadcrumbs trail={[{ label: 'Startseite', to: '/' }, { label: 'Einstellungen' }]} />
       <div className="space-y-4">
         <h1 className="text-2xl font-bold text-neutral-800">Einstellungen</h1>

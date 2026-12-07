@@ -25,6 +25,7 @@ import {
   SettingsDataTab,
   SettingsHelpTab,
 } from './pages/SettingsPage';
+import { SettingsTypesTab } from './components/page/TypeEditor';
 
 const queryClient = new QueryClient({
   queryCache: new QueryCache({
@@ -185,6 +186,7 @@ createRoot(document.getElementById('root')!).render(
                     <Route path="einstellungen" element={<SettingsPage />}>
                       <Route index element={<Navigate to="/einstellungen/aufgaben" replace />} />
                       <Route path="aufgaben" element={<SettingsTasksTab />} />
+                      <Route path="typen" element={<SettingsTypesTab />} />
                       <Route path="kategorien" element={<SettingsCategoriesTab />} />
                       <Route path="daten" element={<SettingsDataTab />} />
                       <Route path="hilfe" element={<SettingsHelpTab />} />
