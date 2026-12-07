@@ -349,10 +349,18 @@ const typesCrud = crudRouter({
     return body;
   },
   // The template rule: an edit never hides content — followers it would are frozen (SPEC §1).
+  // Journalled as adopt is, so one token undoes template and freezes together, or nothing: a page
+  // frozen and arranged since refuses it (409) rather than losing that arrangement.
   afterWrite: ({ mode, row, before }) => {
     if (mode !== 'update' || !before || row.template === before.template) return;
-    const frozen = freezeFollowers(getDb(), Number(row.id), parseLayout(before.template), parseLayout(row.template));
-    return { frozen };
+    const db = getDb();
+    const id = Number(row.id);
+    const journal = new Journal(db);
+    journal.touchWritten('page_types', id, { template: before.template as string });
+    const followers = db.prepare('SELECT id FROM pages WHERE type_id = ? AND layout IS NULL AND deleted_at IS NULL').all(id) as Array<{ id: number }>;
+    for (const p of followers) journal.touch('pages', p.id, ['layout']);
+    const frozen = freezeFollowers(db, id, parseLayout(before.template), parseLayout(row.template));
+    return { frozen, token: journal.save() };
   },
 });
 typesRouter.use(typesCrud);

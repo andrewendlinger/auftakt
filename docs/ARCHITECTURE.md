@@ -362,12 +362,13 @@ There is a pattern here, and it is worth matching rather than re-deciding per su
 ## Undo: one row by its inverse, many rows by a journal
 
 One row is undone by posting its old values back (`useUndoablePatch`) or by `/restore`. A change
-that rewrites many rows — a transfer, a Bereich removal, a template adopt — answers a `token` whose
-inverse sits in `undo_journal` for a day (`lib/journal.ts`; `Journal.touch` records each written
-column before and after). `POST /transfer/:token/undo` (`undoJournal`) applies it in one transaction,
-refused (409) once a recorded column moved — an edit elsewhere on the row is no conflict, the undo
-never writes it — or a created row was edited or is referenced since, a target page is trashed, or
-the result would hide content or break the task rules (`settleTasks`).
+that rewrites many rows — a transfer, a Bereich removal, a template edit or adopt with the pages it
+froze — answers a `token` whose inverse sits in `undo_journal` for a day (`lib/journal.ts`;
+`Journal.touch` records each written column before and after). `POST /transfer/:token/undo`
+(`undoJournal`) applies it in one transaction, refused (409) once a recorded column moved — an edit
+elsewhere on the row is no conflict, the undo never writes it — or a created row was edited or is
+referenced since, a target page is trashed, or the result would hide content or break the task
+rules (`settleTasks`).
 
 **Across two files** both journal under one token, each side's `peer` op naming the other season; an
 undo from either window applies both, the source committing first — a failure between the two

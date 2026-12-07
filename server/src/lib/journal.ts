@@ -60,6 +60,11 @@ export class Journal {
     for (const c of cols) if (!(c in seen.before)) seen.before[c] = row[c] ?? null;
   }
 
+  /** As `touch`, for a row the caller has already written: `before` holds the columns as they were. */
+  touchWritten(table: string, id: number, before: Values): void {
+    this.touched.set(`${table}:${id}`, { table, id, before: { ...before } });
+  }
+
   /** A row the change created; the undo deletes it. Record parents before their children. */
   created(table: string, id: number): void {
     this.made.push({ table, id });

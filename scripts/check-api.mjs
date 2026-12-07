@@ -1555,6 +1555,40 @@ try {
     check('…a page made since the adoption too', await showsLinks(later.id));
   }
 
+  // A template edit is journalled as an adoption is: one token puts the template back and lets the
+  // pages it froze follow again — all of it, or nothing once a frozen page was arranged since.
+  console.log('\n== a template edit answers an undo token: template and freezes together, or nothing');
+  {
+    const bereich = (key, kind, x, w, y) => ({ key, kind, x, w, y });
+    const start = [bereich('aufgaben', 'aufgaben', 0, 8, 0), bereich('kontakte', 'kontakte', 8, 4, 0)];
+    const type = await ok('POST', '/types', { name: 'Podium', plural: 'Podien', color: '#884422', template: start });
+    const podium = (name) => ok('POST', '/pages', { type_id: type.id, parent_id: ROOT, name });
+    const held = await podium('Podium mit Kontakt');
+    const bare = await podium('Podium leer');
+    await ok('POST', '/contacts', { page_id: held.id, name: 'hält den Bereich' });
+    const template = async () => (await ok('GET', `/types/${type.id}`)).template;
+    const original = await template();
+    const layoutOf = async (id) => (await ok('GET', `/pages/${id}`)).layout;
+
+    const edit = await ok('PATCH', `/types/${type.id}`, { template: [start[0]] });
+    check('a template edit answers the frozen pages and a token', JSON.stringify(edit.frozen) === JSON.stringify([held.id]) && /^[0-9a-f]{32}$/.test(edit.token ?? ''), JSON.stringify([edit.frozen, edit.token]));
+    const undone = await req('POST', `/transfer/${edit.token}/undo`);
+    check('its token undoes it', undone.status === 200, `${undone.status} ${JSON.stringify(undone.body)}`);
+    check('…the template is back', (await template()) === original);
+    check('…and the page it froze follows again, the other one still does', (await layoutOf(held.id)) === null && (await layoutOf(bare.id)) === null);
+    const reused = await req('POST', `/transfer/${edit.token}/undo`);
+    check('a template token undoes once', reused.status === 404, String(reused.status));
+
+    const again = await ok('PATCH', `/types/${type.id}`, { template: [start[0]] });
+    const edited = await template();
+    const frozen = JSON.parse(await layoutOf(held.id));
+    await ok('PATCH', `/pages/${held.id}`, { layout: frozen.map((b) => (b.key === 'aufgaben' ? { ...b, w: 7 } : b)) });
+    const arranged = await layoutOf(held.id);
+    const refused = await req('POST', `/transfer/${again.token}/undo`);
+    check('an undo after a frozen page was arranged is refused', refused.status === 409, String(refused.status));
+    check('…as a whole: template and arrangement stay', (await template()) === edited && (await layoutOf(held.id)) === arranged);
+  }
+
   // ------------------------------------------------------------- bereich_key placement (SPEC §1)
   console.log('\n== bereich_key: subtasks follow, PATCH moves between Bereiche (SPEC §1)');
   {
