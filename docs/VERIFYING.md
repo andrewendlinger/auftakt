@@ -1232,6 +1232,51 @@ in `scripts/check-browser/browser.mjs`; call the helper rather than re-deriving 
   `openPageMenu(page, id)` (a right-click on the tree row); the Bereich ⋯ is
   `openBereichMenu(page, key)`, which enters edit mode first.
 
+### The page model (AY–BN)
+
+- **BK · A native drag whose source scrolls away before the first move starts nothing.** Chromium
+  hit-tests the drag source at the press point when the drag begins, and `aimAt` scrolls a target
+  that is wholly off screen into view — which carries the source out from under the press.
+  Measured: task 107 on page 10 dragged onto `aufgaben` (2 400 px tall, above it) gave no hint and
+  no request, while `nativeDrag` answered `ok: true`. Put both ends on one screen first: with the
+  target above, scroll the source to the bottom and back ~100 px, clear of the toasts.
+- **BK · A target half under the sticky page bar is out of reach, and stays there.** `aimAt` clips
+  by the bar and finds nothing to hit; its fallback `scrollIntoViewIfNeeded` does not move a row
+  Playwright counts as in view, so `nativeDrag` answers `ok: false`. Measured: rows 100 and 107 of
+  `aufgaben2` under a header sort, 485 px apart — grabbing 107 centred it and left 100 under the
+  bar. Scroll the target to the top and ~160 px back down before grabbing the source.
+- **BJ, BF · Toasts take the pointer.** The stack of „Toasts stack" above is also a hit-test
+  shield: a drag that starts or ends under the bottom-centre column reads as a refused drop.
+  Measured: subtask 33 on page 8, low on the page, right after BJ's link move never left, and the Gruppe
+  child dragged back into `technik` on page 27 after BE's toasts sent nothing. `noToasts(page)`
+  before such a gesture — and before an operation whose own „Rückgängig" a case will click.
+- **BC, BI · Two Cmd+Z in a row: the second can go nowhere.** `UndoProvider` stays busy until the
+  revert's promise settles — after the write's response — and drops a press that arrives
+  meanwhile. Measured: two of six runs of BC's three presses, each waiting for its PATCH, left the
+  page on its own layout. `pressUndo(page)` waits for the toast the step raises and returns its
+  text, the 409's refusal included.
+- **BC · A layout write has no toast; its undo is Cmd+Z alone.** `useLayoutWriter` and
+  `useTemplateWriter` only `push`; a move, a transfer, a Bereich's removal and adopting a template
+  `pushWithToast`. A template edit undoes by its journal token (`POST /api/transfer/<token>/undo`),
+  so a stale one answers 409 and the toast carries the message.
+- **BD · A Bereich from the catalog scrolls into view smoothly.** An aim taken while the column
+  still moves is stale when the pointer arrives: the catalog's second Aufgaben dragged onto
+  `aufgaben` landed after `links`. Wait for `[data-main]`'s `scrollTop` to hold (`scrollStill` in
+  `grid.mjs`).
+- **BF · The centre of a Gruppe child's title is its rename button.** Grab the child by its middle
+  (`[data-group-child]` itself), not by its title.
+- **BF · A Gruppe dropped on a Gruppe just rearranges** — no `[data-group-insert]`, no hint and no
+  refusal; the dragged one stays top-level.
+- **BN · A roll-up lists descendants only.** `useBereichRows` puts a page's own rows in the Bereich
+  their key names, so page 12's `alle-termine` shows 7, 8 (page 7) and 21 (page 13), but not 12's
+  own 20 — that is in its `termine` — and not 6, which is past.
+- **BA, BI · „+ Seite" lives in a page route's sidebar** — `#/einstellungen/typen` has no
+  `[data-new-page]` — and „+ Unterseite" (`[data-new-subpage]`) only in the page bar, not on a tree
+  row.
+- **BM · A gap the page already sits in is a no-op:** the label still names it („→ in „…“, nach
+  „Großer Saal“") and the drop sends nothing. One `TREE_INDENT` (16 px) to the right nests it
+  instead.
+
 ### Across seasons, and the Papierkorb (BO–BT)
 
 - **„Anlegen & wechseln" moves the registry's default.** `switchSeason` activates the new season
@@ -2076,6 +2121,14 @@ lives on the root page 20. So „task 29 on `#/project/7`" is task 29 on `#/p/7`
   so the Archiv's page chip has a path to show.
 - **The archive is six rows** (`GET /api/tasks?scope=archive`): 24 and 53 (a subtask of task 1) on page
   1, 25 on page 3, 26 on Künstler 23, 27 on the root, and F5's 58 on page 13.
+- **The Projekt followers are 2, 4, 5, 6, 7, 8 and 13.** Termine sit on 5 (event 5), 7 (6, past,
+  and 8, „Datum offen"), 8 (7) and 13 (21), so taking Termine out of the template freezes exactly
+  5, 7, 8, 13; 2 and 4 hold none. Of the followers only 7 holds a contact (5, Ines Kubowski), so
+  adopting page 2's layout without Kontakte freezes 7 alone. 2, 4, 7 and 8 hold no links.
+- **The move fixtures:** page 4's task 36 „Studiotermin bestätigen" with subtasks 37, 38; page 8's
+  31 and 32 with subtask 33; page 21's links 13–16 in `links`; page 1's five links in `links` and
+  one in `cs4`. Page 10's `termine` is empty, its `kontakte` holds 18 contacts (11–28), `cs6` the
+  links 18–24; `aufgaben` sits directly above `aufgaben2`.
 - **Counts as seeded**: pages 24 (21 live), tasks 114, contacts 39, events 14, links 48,
   `trash_batches` 11.
 
