@@ -1,4 +1,5 @@
 import type {
+  AcrossResult,
   AnnouncementFeed,
   BereichRemoval,
   Contact,
@@ -31,8 +32,10 @@ import type {
   PageTypeCreate,
   PageTypeUpdate,
   PageUpdate,
-  Season,
+  PrintData,
+  SearchResults,
   SeasonCreate,
+  SeasonCreated,
   SeasonList,
   SeasonPatch,
   SeasonStatsMap,
@@ -44,6 +47,7 @@ import type {
   TextCreate,
   TextRow,
   TextUpdate,
+  TransferInclude,
   TransferResult,
   TransferWhat,
   TreePage,
@@ -268,7 +272,7 @@ export const api = {
 
   seasons: () => http<SeasonList>('GET', '/seasons'),
   seasonStats: () => http<SeasonStatsMap>('GET', '/seasons/stats'),
-  createSeason: (body: SeasonCreate) => http<Season>('POST', '/seasons', body),
+  createSeason: (body: SeasonCreate) => http<SeasonCreated>('POST', '/seasons', body),
   activateSeason: (id: ID) => http<SeasonList>('POST', `/seasons/${id}/activate`),
   updateSeason: (id: ID, patch: SeasonPatch) => http<SeasonList>('PATCH', `/seasons/${id}`, patch),
   deleteSeason: (id: ID) => http<SeasonList>('DELETE', `/seasons/${id}`),
@@ -293,4 +297,66 @@ export const api = {
     seen: (what: { version?: string; id?: string }) =>
       http<AnnouncementFeed>('POST', '/announcements/seen', what),
   },
+};
+
+/* ────────────────────────────────────────────────────────────────────────────────────────────
+ * Seasons and surfaces (M4-C) — reads of *another* season, the cross-season transfer, search and
+ * the Ein-Pager. Apart from `api` so the two milestones' additions never touch the same lines.
+ * ──────────────────────────────────────────────────────────────────────────────────────────── */
+
+/**
+ * A request against a named season rather than the window's. Never adopts a pin, and a 410 is that
+ * season's answer, not this window's: `seasonGone()` here would throw a window off its own season
+ * because a season it only *looked at* was deleted.
+ */
+async function httpIn<T>(season: ID, method: string, path: string, body?: unknown): Promise<T> {
+  const res = await fetch(BASE + path, {
+    method,
+    headers: {
+      ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+      'x-auftakt-season': String(season),
+    },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  if (res.status === 410) throw new ApiError(410, 'Diese Saison gibt es nicht mehr.');
+  if (!res.ok) throw await failure(res);
+  return (await res.json()) as T;
+}
+
+/** Transfer body as the server takes it; `to.page_id` absent across seasons = its default place. */
+export interface TransferBody {
+  what: TransferWhat;
+  to: { season?: ID; page_id?: ID; key?: string; index?: number };
+  mode: 'move' | 'copy';
+  include?: Partial<TransferInclude>;
+}
+
+/**
+ * One season's data, whichever season the window shows — the source of „Neue Saison" and the
+ * target of „nach Saison …". A season still at generation 1 is converted by its first read, as by
+ * any window that opens it.
+ */
+export function inSeason(season: ID) {
+  const get = <T>(path: string) => httpIn<T>(season, 'GET', path);
+  return {
+    tree: () => get<TreePage[]>('/pages'),
+    types: () => get<PageType[]>('/types'),
+    columns: () => get<CustomColumn[]>('/custom-columns'),
+    settings: () => get<Settings>('/settings'),
+    tasks: () => get<Task[]>('/tasks'),
+    contacts: () => get<Contact[]>('/contacts'),
+    links: () => get<LinkItem[]>('/links'),
+    texts: () => get<TextRow[]>('/texts'),
+    events: () => get<EventItem[]>('/events'),
+    /** Run with *this* season as the source — what a drop from another window needs. */
+    transfer: (body: TransferBody) => httpIn<AcrossResult>(season, 'POST', '/transfer', body),
+  };
+}
+
+export const surfaces = {
+  search: (q: string) => http<SearchResults>('GET', `/search${qs({ q })}`),
+  print: (id: ID, unterseiten?: boolean) =>
+    http<PrintData>('GET', `/print/${id}${qs({ unterseiten: unterseiten === undefined ? undefined : unterseiten ? 1 : 0 })}`),
+  /** Aged-done tasks, by deadline — the Archiv. */
+  archive: () => http<Task[]>('GET', `/tasks${qs({ scope: 'archive', order: 'due' })}`),
 };

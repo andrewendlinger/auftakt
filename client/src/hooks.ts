@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { QueryClient, QueryKey } from '@tanstack/react-query';
-import { api } from './api/client';
+import { api, inSeason, surfaces, type TransferBody } from './api/client';
 import type {
+  AcrossResult,
   Bereich,
   Contact,
   ContentKind,
@@ -22,8 +23,11 @@ import type {
   SettingsArrayValue,
   Task,
   TaskSortRule,
+  TransferInclude,
+  TransferWhat,
   WritableSettings,
 } from './api/types';
+import { buildTree, type PageTree } from './lib/pageTree';
 import { postBroadcast } from './lib/broadcast';
 import { retryOnConflict } from './lib/conflict';
 import { errorMessage } from './lib/errors';
@@ -989,3 +993,160 @@ export function resourceUndo(
 }
 
 export type { Settings };
+
+/* ────────────────────────────────────────────────────────────────────────────────────────────
+ * Seasons and surfaces (M4-C): another season's tree and content, search, the Ein-Pager, the
+ * Papierkorb and the Archiv, and the one transfer runner every „nach Saison …" goes through.
+ * ──────────────────────────────────────────────────────────────────────────────────────────── */
+
+/**
+ * A season's page tree — this window's or another's. Keyed under `['season', id]`, so the blanket
+ * invalidate refreshes it with everything else, and a target's tree is fresh after a transfer.
+ */
+export function useSeasonTree(seasonId: ID | undefined): { tree: PageTree | undefined; error: unknown } {
+  const enabled = seasonId !== undefined;
+  const pages = useQuery({ queryKey: ['season', seasonId, 'pages'], queryFn: () => inSeason(seasonId!).tree(), enabled });
+  const types = useQuery({ queryKey: ['season', seasonId, 'types'], queryFn: () => inSeason(seasonId!).types(), enabled });
+  const tree = useMemo(() => (pages.data && types.data ? buildTree(pages.data, types.data) : undefined), [pages.data, types.data]);
+  return { tree, error: pages.error ?? types.error };
+}
+
+/** What a season's setup is — types, columns, settings — as „Einrichtung übernehmen" shows it. */
+export function useSeasonSetup(seasonId: ID | undefined) {
+  const enabled = seasonId !== undefined;
+  const columns = useQuery({ queryKey: ['season', seasonId, 'columns'], queryFn: () => inSeason(seasonId!).columns(), enabled });
+  const settings = useQuery({ queryKey: ['season', seasonId, 'settings'], queryFn: () => inSeason(seasonId!).settings(), enabled });
+  return { columns: columns.data, settings: settings.data };
+}
+
+/**
+ * Every live row of a season that a page copy can take, for the include options' counts. A few
+ * hundred rows at most, and only while a dialog that counts is open.
+ */
+export function useSeasonContent(seasonId: ID | undefined, enabled = true) {
+  const on = enabled && seasonId !== undefined;
+  const s = seasonId ?? 0;
+  const [tasks, contacts, links, texts, events, columns] = useQueries({
+    queries: [
+      { queryKey: ['season', seasonId, 'tasks'], queryFn: () => inSeason(s).tasks(), enabled: on },
+      { queryKey: ['season', seasonId, 'contacts'], queryFn: () => inSeason(s).contacts(), enabled: on },
+      { queryKey: ['season', seasonId, 'links'], queryFn: () => inSeason(s).links(), enabled: on },
+      { queryKey: ['season', seasonId, 'texts'], queryFn: () => inSeason(s).texts(), enabled: on },
+      { queryKey: ['season', seasonId, 'events'], queryFn: () => inSeason(s).events(), enabled: on },
+      { queryKey: ['season', seasonId, 'columns'], queryFn: () => inSeason(s).columns(), enabled: on },
+    ] as const,
+  });
+  return {
+    rows: { tasks: tasks.data, contacts: contacts.data, links: links.data, texts: texts.data, events: events.data },
+    columns: columns.data ?? EMPTY_COLUMNS,
+  };
+}
+const EMPTY_COLUMNS: CustomColumn[] = [];
+
+/** `GET /api/search`, debounced by the caller; the previous answer stays up while the next loads. */
+export function useSearch(q: string) {
+  return useQuery({
+    queryKey: ['search', q],
+    queryFn: () => surfaces.search(q),
+    enabled: q.trim().length >= 2,
+    placeholderData: keepPreviousData,
+  });
+}
+
+/** The Ein-Pager's data; `unterseiten` undefined = the server's default (on where there are any). */
+export function usePrintData(pageId: ID | undefined, unterseiten: boolean | undefined) {
+  return useQuery({
+    queryKey: ['print', pageId, unterseiten ?? 'default'],
+    queryFn: () => surfaces.print(pageId!, unterseiten),
+    enabled: pageId !== undefined,
+  });
+}
+
+/** The Papierkorb, one entry per batch, newest first. */
+export function useTrash() {
+  return useQuery({ queryKey: ['deleted'], queryFn: api.trash.list });
+}
+
+/** The Archiv: tasks done longer ago than `ARCHIVE_AFTER_DAYS`, by deadline. */
+export function useArchive() {
+  return useQuery({ queryKey: ['tasks', 'archive'], queryFn: surfaces.archive });
+}
+
+export interface TransferRequest {
+  /** The season the content is in — every request runs there; the window's own for a dialog. */
+  source: ID;
+  whats: TransferWhat[];
+  to: TransferBody['to'] & { season: ID };
+  mode: 'move' | 'copy';
+  include?: Partial<TransferInclude>;
+  /** The toast's sentence, from what the server answered. */
+  describe: (results: AcrossResult[]) => string;
+  /** The undo entry's name: „Kopie nach Festival 2027". */
+  label: string;
+}
+
+export interface TransferOutcome {
+  results: AcrossResult[];
+  /** The request that stopped the run — nothing after it ran; what ran before stays, undoable. */
+  error?: unknown;
+  /** Set when a move reached the target but its source half failed: in both seasons, no undo. */
+  sourceError?: string;
+}
+
+/**
+ * Run transfers and make them one undoable step: a toast with „Rückgängig", and the same entry on
+ * the ⌘Z stack. The undo replays every token newest first; a redo runs the requests again and
+ * takes their new tokens. The two-window drop is the second caller (`TransferPayload` →
+ * `planTransfers` → this).
+ */
+export function useTransferRunner(): (req: TransferRequest) => Promise<TransferOutcome> {
+  const { pushWithToast } = useUndo();
+  const toast = useToast();
+  const invalidate = useInvalidateAll();
+  return useCallback(
+    async (req: TransferRequest) => {
+      const runAll = async (): Promise<TransferOutcome> => {
+        const results: AcrossResult[] = [];
+        for (const what of req.whats) {
+          try {
+            const r = await inSeason(req.source).transfer({ what, to: req.to, mode: req.mode, include: req.include });
+            results.push(r);
+            if (r.sourceError) return { results, sourceError: r.sourceError };
+          } catch (error) {
+            return { results, error };
+          }
+        }
+        return { results };
+      };
+      const out = await runAll();
+      await invalidate();
+      let tokens = out.results.flatMap((r) => (r.token ? [r.token] : []));
+      if (!tokens.length) return out;
+      const entry = {
+        label: req.label,
+        revert: async () => {
+          try {
+            for (const t of [...tokens].reverse()) await api.undoToken(t);
+          } catch (err) {
+            // The server's sentence says why (changed since, already undone); the stack's own toast
+            // only says that it failed.
+            toast.show({ message: errorMessage(err, 'Rückgängig ist nicht möglich.') });
+            throw err;
+          } finally {
+            await invalidate();
+          }
+        },
+        apply: async () => {
+          const again = await runAll();
+          await invalidate();
+          tokens = again.results.flatMap((r) => (r.token ? [r.token] : []));
+          if (again.error) throw again.error;
+          if (again.sourceError) throw new Error(again.sourceError);
+        },
+      };
+      pushWithToast(entry, req.describe(out.results));
+      return out;
+    },
+    [pushWithToast, toast, invalidate],
+  );
+}
