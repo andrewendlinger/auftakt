@@ -22,7 +22,9 @@ import { crc32, deflateSync } from 'node:zlib';
 // Safe as a static import despite the deferred ./db import below: shared/time has no
 // side effects and reads no environment.
 import { localDay, localStamp } from '../../shared/time';
-import { transaction } from './lib/sqlite';
+import type { Bereich } from './lib/bereiche';
+import { openDb, transaction, type Database, type SqlValue } from './lib/sqlite';
+import { defaultTemplate } from './schema';
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -43,16 +45,9 @@ const DEMO_DIR = resolve(here, '../../.demo');
 process.env.AUFTAKT_DATA_DIR = DEMO_DIR;
 
 /**
- * `AUFTAKT_DEMO_FRESH=1 npm run demo` builds the same fixtures **without** the two settings a
- * real first-time user has not written yet — `dashboard_layout` and `artist_layout_saved` (#70).
- * Seeding them is right for what the demo is mostly for, but it means no rebuild ever shows the
- * state everyone actually starts in: the season sections hidden behind „+ Bereich", and
- * „Gespeichertes Layout anwenden" disabled for want of a saved layout.
- *
- * A flag rather than a second script, because the dataset is the same either way — only those two
- * rows differ. Everything else stays put deliberately: the per-entity `layout`s already show both
- * states side by side (artist 1 is `NULL`, artist 2 arranged), and so does column visibility
- * (`priority`/`created` stay hidden while `due` is woken up below).
+ * `AUFTAKT_DEMO_FRESH=1 npm run demo` builds the Übersicht the way a new season ships it: the root
+ * follows the Festival template instead of carrying its own arrangement, and the season-level
+ * rows that only that arrangement has a Bereich for (contact, text, link list) are left out.
  *
  * Any non-empty value except `0` counts, so `=true` does not silently build the normal demo.
  */
@@ -63,10 +58,12 @@ const {
   setSetting,
   getSetting,
   setActiveSeasonLabel,
+  setSeasonName,
   createSeason,
-  copySeasonData,
+  seasonFiles,
   updateSeason,
   patchLanding,
+  writeSettings,
   ARCHIVE_AFTER_DAYS,
   PURGE_AFTER_DAYS,
 } = await import('./db');
@@ -109,10 +106,10 @@ function stamp(n: number): string {
 const ARCHIVED = -(ARCHIVE_AFTER_DAYS + 15);
 
 /**
- * Past the purge cutoff, for the one row that has to sit there and stay (WP-78, audit F5).
- * Three days over, the way the field instance was 33 days over a 30-day window.
+ * Two days inside the purge window, for the Papierkorb entry about to go. The field's parked rows
+ * (WP-78, audit F5) cannot exist in generation 2: a batch purges as a whole.
  */
-const PARKED = -(PURGE_AFTER_DAYS + 3);
+const ABOUT_TO_PURGE = -(PURGE_AFTER_DAYS - 2);
 
 /* ---------- the dataset ---------- */
 
@@ -326,42 +323,6 @@ const BLANK_LINE_NOTES = [
   'Zwei Leerzeilen über diesem Absatz.',
 ].join('\n');
 
-/**
- * A per-entity section arrangement (WP-25). Only artist 2 and project 3 carry one; everyone else
- * stays `NULL` and follows the `artist_layout`/`project_layout` template, so the two states — and
- * the fact that arranging one artist leaves the others alone — are both on screen. Artist 2 also
- * un-hides `stats`, which both entity pages ship as `defaultHidden`, and tombstones
- * `aufmerksamkeit` (a removed section, WP-45) so „+ Bereich" has something to offer back and the
- * removed state is eyeballable without removing anything first.
- */
-const ARTIST_2_LAYOUT = JSON.stringify([
-  { key: 'kontakte', width: 'half' },
-  { key: 'stats', width: 'half' },
-  { key: 'termine', width: 'full' },
-  { key: 'aufmerksamkeit', width: 'full', hidden: true },
-  { key: 'projekte', width: 'full' },
-  { key: 'aufgaben', width: 'full' },
-]);
-
-const PROJECT_3_LAYOUT = JSON.stringify([
-  { key: 'aufgaben', width: 'full' },
-  { key: 'termine', width: 'half' },
-  { key: 'kontakte', width: 'half' },
-]);
-
-/**
- * Per-page task columns (WP-59), the customer's own example: „ein Projekt sollte ‚Fällig' haben
- * können und ein anderes nicht". Project 4 hides the global Fällig column, artist 4 shows the
- * global Priorität column that ships hidden — one fixture per direction, because the departure is
- * a departure *from the season default* and hiding alone would never exercise the other arm.
- *
- * Everything else stays `NULL` and follows the default, so the two states sit side by side the way
- * `ARTIST_2_LAYOUT` puts the two layout states side by side. Keyed by `colId`: a built-in by its
- * `key`, a custom column as `custom:<id>`.
- */
-const PROJECT_4_COLUMNS = JSON.stringify({ due: false });
-const ARTIST_4_COLUMNS = JSON.stringify({ priority: true });
-
 /* ---------- WP-78 · field sizes, from the WP-70 audit ---------- */
 
 /**
@@ -405,52 +366,6 @@ const ARTIST_4_COLUMNS = JSON.stringify({ priority: true });
  * a season with no events at all beside its 44 links, and a season with the built-in „Fällig"
  * switched off. What each of them can say at *page* level is said above.
  */
-
-/**
- * A field-sized arrangement (field: 17 of 30 artist/project pages carry one, the biggest of 18
- * entries; the demo had two, of 6 and 3 — see ARTIST_2_LAYOUT). Sixteen entries, ten of them
- * `cs<id>` widgets: long enough that the merge, the drag rail and „alles zurücksetzen" behave
- * differently than they do on three.
- *
- * `links` sits **last**, and that is the second of the two WP-48 shapes the audit found still
- * unrepaired in the field. Six of the customer's pages have „Dokumente und Links" *persisted* at
- * the bottom — where the section split's append-at-the-end merge put it, and where the next touch
- * of the arranger froze it. Project 3 above is the *first* shape: a stored layout that predates
- * the split and has no `links` entry at all, so the merge appends it on every load and it is not
- * written down anywhere. Both states now sit on the demo, side by side.
- */
-const PROJECT_10_LAYOUT = JSON.stringify([
-  { key: 'aufgaben', width: 'full' },
-  { key: 'termine', width: 'half' },
-  { key: 'kontakte', width: 'half' },
-  { key: 'cs6', width: 'full' },
-  { key: 'cs7', width: 'half' },
-  { key: 'cs8', width: 'half' },
-  { key: 'cs9', width: 'full' },
-  { key: 'cs10', width: 'full' },
-  { key: 'cs11', width: 'half' },
-  { key: 'cs12', width: 'half' },
-  { key: 'cs13', width: 'full' },
-  { key: 'cs14', width: 'full' },
-  { key: 'cs15', width: 'full' },
-  { key: 'stats', width: 'full' },
-  { key: 'aufmerksamkeit', width: 'full' },
-  { key: 'links', width: 'full' },
-]);
-
-/**
- * The same residue on an artist page, which is where five of the customer's six unrepaired ones
- * are. No widgets — the only thing this fixture is about is the position of `links`.
- */
-const ARTIST_5_LAYOUT = JSON.stringify([
-  { key: 'kontakte', width: 'half' },
-  { key: 'projekte', width: 'half' },
-  { key: 'termine', width: 'full' },
-  { key: 'aufgaben', width: 'full' },
-  { key: 'stats', width: 'full' },
-  { key: 'aufmerksamkeit', width: 'full' },
-  { key: 'links', width: 'full' },
-]);
 
 /**
  * „This row keeps the ordinal the field would have given it: none."
@@ -538,13 +453,13 @@ const ORPHAN_TOKEN = createHash('sha256').update(ORPHAN_BYTES).digest('hex').sli
 
 const ARTISTS = [
   { id: 1, name: 'Nordlicht Quartett', color: '#3b82f6', notes: RICH_ARTIST_NOTES },
-  { id: 2, name: 'Ana Belém Trio', color: '#ec4899', notes: 'Anreise aus Lissabon — Visa früh klären.', layout: ARTIST_2_LAYOUT },
+  { id: 2, name: 'Ana Belém Trio', color: '#ec4899', notes: 'Anreise aus Lissabon — Visa früh klären.' },
   { id: 3, name: 'Kollektiv Halbton', color: '#10b981', notes: null },
-  { id: 4, name: 'Jonas Wehrmann', color: '#f59e0b', notes: 'Solopianist, spielt auch den Meisterkurs.', task_columns: ARTIST_4_COLUMNS },
+  { id: 4, name: 'Jonas Wehrmann', color: '#f59e0b', notes: 'Solopianist, spielt auch den Meisterkurs.' },
   // WP-78 · the field-sized artist. Two projects like everybody else here, so „jeder Künstler hat
   // genau zwei lebende Projekte" (docs/VERIFYING.md) still holds — the size is in what hangs off
   // them, not in how many there are.
-  { id: 5, name: 'Ensemble Weitwinkel', color: '#0ea5e9', notes: 'Sechs Musikerinnen, Residenz über das ganze Festival.', layout: ARTIST_5_LAYOUT },
+  { id: 5, name: 'Ensemble Weitwinkel', color: '#0ea5e9', notes: 'Sechs Musikerinnen, Residenz über das ganze Festival.' },
 ];
 
 const PROJECTS = [
@@ -552,16 +467,16 @@ const PROJECTS = [
   // The only project with an explicit colour — deliberately off its artist's blue, so the
   // "explicitly set" and "inherits a shade" states of the colour field are both eyeballable.
   { id: 2, artist_id: 1, code: 'NQ2', name: 'Schulworkshop', status: 'Not Started', description: 'Vormittagsformat für zwei Schulklassen.', color: '#8b5cf6' },
-  { id: 3, artist_id: 2, code: 'AB1', name: 'Hauptkonzert', status: 'In Progress', description: null, layout: PROJECT_3_LAYOUT },
-  { id: 4, artist_id: 2, code: 'AB2', name: 'Radio-Session', status: 'In Progress', description: 'Mitschnitt für den Kultursender.', task_columns: PROJECT_4_COLUMNS },
+  { id: 3, artist_id: 2, code: 'AB1', name: 'Hauptkonzert', status: 'In Progress', description: null },
+  { id: 4, artist_id: 2, code: 'AB2', name: 'Radio-Session', status: 'In Progress', description: 'Mitschnitt für den Kultursender.' },
   { id: 5, artist_id: 3, code: 'KH1', name: 'Klanginstallation', status: 'In Progress', description: BLANK_LINE_NOTES },
   { id: 6, artist_id: 3, code: 'KH2', name: 'Late-Night-Set', status: 'Not Started', description: LEGACY_CODE_NOTES },
   { id: 7, artist_id: 4, code: 'JW1', name: 'Solo-Rezital', status: 'Done', description: 'Programm steht, Werbung läuft.' },
   { id: 8, artist_id: 4, code: 'JW2', name: 'Meisterkurs', status: 'In Progress', description: 'Drei Tage, zwölf Teilnehmende.' },
   // Soft-deleted (in the trash) — its live child task 52 makes the cascade count demonstrable.
   { id: 9, artist_id: 4, code: 'JW3', name: 'Gestrichenes Nebenkonzert', status: 'Not Started', description: null, deleted_at: stamp(-4) },
-  // WP-78 · the field-sized page — 45 tasks, 18 contacts, ten widgets, a 16-entry layout.
-  { id: 10, artist_id: 5, code: 'EW1', name: 'Festivalzentrum', status: 'In Progress', description: 'Zentrale Spielstätte: Saal, Werkstatt und Büro in einem Haus.', layout: PROJECT_10_LAYOUT },
+  // WP-78 · the field-sized page — 45 tasks, 18 contacts, ten widgets, two Aufgaben Bereiche.
+  { id: 10, artist_id: 5, code: 'EW1', name: 'Festivalzentrum', status: 'In Progress', description: 'Zentrale Spielstätte: Saal, Werkstatt und Büro in einem Haus.' },
   // WP-78 · the lean one, and the only project without a status — 8 of the customer's 10 have
   // none, so „jedes Projekt trägt eine Statuspille" was a demo artefact. Everything that hangs off
   // it sits at `sort_order: 0` (see FIELD_FLAT).
@@ -918,14 +833,8 @@ const CUSTOM_SECTIONS = [
   // …and the two on the unsorted page, both at ordinal zero.
   { id: 16, artist_id: null, project_id: 11, name: 'Ideensammlung', type: 'text', value: 'Werkstattformat, offene Bühne, Patenschaften mit dem Ensemble.', sort_order: FIELD_FLAT },
   { id: 17, artist_id: null, project_id: 11, name: 'Material', type: 'links', value: null, sort_order: FIELD_FLAT },
-  // WP-78 · the Papierkorb entry that can never expire (audit F5, the first field instance of the
-  // SDL-01 guarded purge). Soft-deleted three days *past* PURGE_AFTER_DAYS, and still here on every
-  // start, because the live link 46 below still points at it: `purgeExpired` skips any expired row
-  // a remaining row references, so „alles wiederherstellbar im Archiv" holds indefinitely for this
-  // one rather than for 30 days, and „Endgültig löschen" is the only way it ever leaves. Widget 5
-  // above is the same pairing inside the window — this is what it looks like once the window has
-  // passed, which is the state the customer's data is actually in.
-  { id: 18, artist_id: null, project_id: 11, name: 'Frühere Sammlung', type: 'links', value: null, deleted_at: stamp(PARKED), sort_order: FIELD_FLAT },
+  // A removed link list two days before the purge takes it with its link 46 (see ABOUT_TO_PURGE).
+  { id: 18, artist_id: null, project_id: 11, name: 'Frühere Sammlung', type: 'links', value: null, deleted_at: stamp(ABOUT_TO_PURGE), sort_order: FIELD_FLAT },
 ];
 
 /** Colored link categories (WP-P) — the "Dokumente & Links" lists group by these. */
@@ -1008,24 +917,16 @@ const LINKS = [
   { id: 43, section_id: 14, label: 'Verwendungsnachweis', url: 'https://example.org/nachweis.pdf' },
   { id: 44, section_id: 17, label: 'Ausschreibungstext', url: 'https://example.org/ausschreibung', sort_order: FIELD_FLAT },
   { id: 45, section_id: 17, label: 'Bewerbungsbogen', url: 'https://example.org/bewerbung.pdf', sort_order: FIELD_FLAT },
-  // The live row that pins widget 18 past the purge cutoff — invisible in the app, and the reason
-  // that Papierkorb entry is permanent.
+  // In widget 18's batch, so it goes with it.
   { id: 46, section_id: 18, label: 'Ältere Ausschreibung', url: 'https://example.org/ausschreibung-alt', sort_order: FIELD_FLAT },
 ];
 
 /**
- * Custom task columns — the only way to exercise the data-driven task table. `scope` defaults to
- * the season-wide one; a row naming a parent is that page's own column and appears nowhere else
- * (WP-51), which is the branch the artist entry below is here to show.
+ * Custom task columns — the only way to exercise the data-driven task table. All season-wide:
+ * generation 2 has no per-page columns, so the former artist-scoped „Freigabe" is simply a fourth
+ * column whose values happen to sit on artist 1's tasks.
  */
-const CUSTOM_COLUMNS: Array<{
-  name: string;
-  type: string;
-  icon: string;
-  options: string | null;
-  scope?: string;
-  artist_id?: number;
-}> = [
+const CUSTOM_COLUMNS: Array<{ name: string; type: string; icon: string; options: string | null }> = [
   {
     name: 'Bereich',
     type: 'select',
@@ -1037,24 +938,20 @@ const CUSTOM_COLUMNS: Array<{
     ]),
   },
   { name: 'Bestätigt', type: 'checkbox', icon: '✓', options: null },
-  // The `date` branch of `CustomCell`, which had no fixture at all — and it is the branch with
-  // its own keyboard rules (a half-typed date commits nothing, WP-43), so „eyeball it" means
-  // typing into it.
+  // The `date` branch of `CustomCell`, with its own keyboard rules (a half-typed date commits
+  // nothing, WP-43).
   { name: 'Abgabe', type: 'date', icon: '📆', options: null },
-  // Artist-scoped: visible on Nordlicht Quartett's own task list and on no other page. Its two
-  // values sit on tasks 16 and 51, the artist-level tasks of that artist.
   {
     name: 'Freigabe',
     type: 'select',
     icon: '📝',
-    scope: 'artist',
-    artist_id: 1,
     options: JSON.stringify([
       { value: 'ausstehend', label: 'ausstehend', color: '#fef3c7' },
       { value: 'erteilt', label: 'erteilt', color: '#dcfce7' },
     ]),
   },
 ];
+
 
 /**
  * taskId → value per custom column, keyed by the column *name* in CUSTOM_COLUMNS. Left sparse
@@ -1117,212 +1014,457 @@ const CUSTOM_VALUES: Record<
   144: { Bereich: 'logistik' },
 };
 
+/* ---------- the page tree (generation 2) ---------- */
+
+/**
+ * Page ids follow the conversion's rule (SPEC §3, C5) so a converted season and the demo look
+ * alike: a project keeps its id as its page id, the root and the Künstler come after the
+ * projects. `origin` is what legacy `#/artist/:id` / `#/project/:id` URLs resolve by.
+ */
+const ROOT_ID = 20;
+const artistPage = (id: number): number => ROOT_ID + id; // artists 1–5 → pages 21–25
+
+/** v2-only pages: the nested chain, its Künstler, and two pages of a user-made type. */
+const AKADEMIE = 12; // Projekt directly under the root
+const LENA = 26; // Künstler under the Akademie
+const ABSCHLUSS = 13; // Projekt under Lena — Festival › Projekt › Künstler › Projekt
+const GROSSER_SAAL = 27;
+const KAMMERMUSIKSAAL = 28;
+
+/** The user-made type, with a Gruppe in its template (round-2 mockup's Spielstätte). */
+const SPIELSTAETTE = {
+  key: 'spielstaette',
+  name: 'Spielstätte',
+  plural: 'Spielstätten',
+  icon: '🏛️',
+  color: '#b45309',
+  template: [
+    { key: 'anfahrt', kind: 'notiz', x: 0, w: 6, y: 0, title: 'Anfahrt & Zugang' },
+    { key: 'kontakte', kind: 'kontakte', x: 6, w: 6, y: 1 },
+    {
+      key: 'technik',
+      kind: 'gruppe',
+      x: 0,
+      w: 12,
+      y: 2,
+      title: 'Technik',
+      children: [
+        { key: 'buehne', kind: 'notiz', x: 0, w: 12, y: 0, title: 'Bühne & Strom' },
+        { key: 'plaene', kind: 'links', x: 0, w: 12, y: 1, title: 'Pläne' },
+      ],
+    },
+    { key: 'aufgaben', kind: 'aufgaben', x: 0, w: 12, y: 3 },
+  ] satisfies Bereich[],
+};
+
+/** A layout: the type's template plus Bereiche below it, each placed explicitly. */
+function extend(base: readonly Bereich[], extra: Array<Omit<Bereich, 'y'>>): Bereich[] {
+  const y0 = base.reduce((m, b) => Math.max(m, b.y), -1) + 1;
+  return [...base, ...extra.map((b, i) => ({ ...b, y: y0 + i }))];
+}
+
+/**
+ * The Übersicht's own arrangement: the Festival template plus the season's own Bereiche — its
+ * contact list, its text and its link list, and the two Unterseiten lists for what hangs directly
+ * off the root besides Künstler. Under AUFTAKT_DEMO_FRESH the root follows the template instead,
+ * and the season-level rows that need these Bereiche are left out (no content without a Bereich).
+ */
+const ROOT_LAYOUT = extend(defaultTemplate('festival'), [
+  { key: 'kontakte', kind: 'kontakte', x: 8, w: 4, title: 'Saison-Kontakte' },
+  { key: 'cs1', kind: 'notiz', x: 0, w: 8, title: 'Saison-Motto' },
+  { key: 'cs2', kind: 'links', x: 8, w: 4, title: 'Wichtige Dokumente' },
+  { key: 'projekte', kind: 'unterseiten', x: 0, w: 6, title: 'Festival-Projekte', config: { typeFilter: ['projekt'] } },
+  { key: 'spielstaetten', kind: 'unterseiten', x: 6, w: 6, title: 'Spielstätten', config: { typeFilter: [SPIELSTAETTE.key] } },
+]);
+
+/** Own layouts — every other page follows its type's template (layout NULL). */
+const OWN_LAYOUTS: Record<number, Bereich[]> = {
+  // Artist 1: a text of its own beside the template.
+  [artistPage(1)]: extend(defaultTemplate('kuenstler'), [{ key: 'cs3', kind: 'notiz', x: 0, w: 8, title: 'Reiseplanung' }]),
+  // Artist 2: its arrival is an artist-level event, which the Künstler template has no list for.
+  [artistPage(2)]: extend(defaultTemplate('kuenstler'), [
+    { key: 'termine', kind: 'termine', x: 0, w: 8, title: 'Wichtige Termine', config: { rollup: true } },
+  ]),
+  // Project 1: an extra link list.
+  1: extend(defaultTemplate('projekt'), [{ key: 'cs4', kind: 'links', x: 8, w: 4, title: 'Werbematerial' }]),
+  // Project 3: arranged by hand — tasks first, the two lists side by side.
+  3: [
+    { key: 'aufgaben', kind: 'aufgaben', x: 0, w: 12, y: 0 },
+    { key: 'termine', kind: 'termine', x: 0, w: 6, y: 1 },
+    { key: 'kontakte', kind: 'kontakte', x: 6, w: 6, y: 2 },
+    { key: 'links', kind: 'links', x: 0, w: 6, y: 3, title: 'Dokumente' },
+    { key: 'statistik', kind: 'statistik', x: 6, w: 6, y: 4 },
+  ],
+  // Project 10, the field-sized page: two Aufgaben Bereiche, four link lists, six texts — three of
+  // them in a Gruppe.
+  10: [
+    { key: 'aufgaben', kind: 'aufgaben', x: 0, w: 8, y: 0 },
+    { key: 'kontakte', kind: 'kontakte', x: 8, w: 4, y: 1 },
+    { key: 'aufgaben2', kind: 'aufgaben', x: 0, w: 8, y: 2, title: 'Technik & Aufbau' },
+    { key: 'termine', kind: 'termine', x: 8, w: 4, y: 3 },
+    { key: 'cs6', kind: 'links', x: 8, w: 4, y: 4, title: 'Technik' },
+    {
+      key: 'orga',
+      kind: 'gruppe',
+      x: 0,
+      w: 8,
+      y: 5,
+      title: 'Organisation',
+      children: [
+        { key: 'cs7', kind: 'notiz', x: 0, w: 12, y: 0, title: 'Catering' },
+        { key: 'cs8', kind: 'notiz', x: 0, w: 12, y: 1, title: 'Unterkunft' },
+        { key: 'cs11', kind: 'notiz', x: 0, w: 12, y: 2, title: 'Ticketing' },
+      ],
+    },
+    { key: 'cs9', kind: 'links', x: 8, w: 4, y: 6, title: 'Anreise & Transport' },
+    { key: 'cs10', kind: 'links', x: 0, w: 6, y: 7, title: 'Presse & Werbung' },
+    { key: 'cs14', kind: 'links', x: 6, w: 6, y: 8, title: 'Abrechnung' },
+    { key: 'cs12', kind: 'notiz', x: 0, w: 4, y: 9, title: 'Aufbau & Abbau' },
+    { key: 'cs13', kind: 'notiz', x: 4, w: 4, y: 10, title: 'Sicherheit' },
+    { key: 'cs15', kind: 'notiz', x: 8, w: 4, y: 11, title: 'Nachbereitung' },
+    { key: 'statistik', kind: 'statistik', x: 0, w: 12, y: 12 },
+  ],
+  // Project 11, the lean one: its text and its link list below the template.
+  11: extend(defaultTemplate('projekt'), [
+    { key: 'cs16', kind: 'notiz', x: 0, w: 8, title: 'Ideensammlung' },
+    { key: 'cs17', kind: 'links', x: 8, w: 4, title: 'Material' },
+  ]),
+  // The Akademie lists its teachers — Künstler below a Projekt.
+  [AKADEMIE]: extend(defaultTemplate('projekt'), [
+    { key: 'dozierende', kind: 'unterseiten', x: 0, w: 12, title: 'Dozierende', config: { typeFilter: ['kuenstler'] } },
+  ]),
+};
+
+/** Tasks shown in Festivalzentrum's second Aufgaben Bereich (subtasks follow their parent). */
+const TECHNIK_TASKS = new Set([100, 107]);
+
+/** The v2-only rows: the nested chain, the venues, and what hangs off them. */
+const V2_PAGES = [
+  { id: AKADEMIE, type: 'projekt', parent: ROOT_ID, name: 'Kammermusik-Akademie', code: 'KA1', status: 'In Progress', notes: 'Eine Woche Unterricht, zwölf Teilnehmende, Abschlusskonzert am Sonntag.' },
+  { id: LENA, type: 'kuenstler', parent: AKADEMIE, name: 'Lena Sommerfeld', color: '#7c3aed', notes: 'Bratsche, leitet die Akademie.' },
+  { id: ABSCHLUSS, type: 'projekt', parent: LENA, name: 'Abschlusskonzert Akademie', code: 'KA2', status: 'Not Started' },
+  { id: GROSSER_SAAL, type: SPIELSTAETTE.key, parent: ROOT_ID, name: 'Großer Saal', notes: '850 Plätze, Orgel, Bühne 14 × 9 m.' },
+  { id: KAMMERMUSIKSAAL, type: SPIELSTAETTE.key, parent: ROOT_ID, name: 'Kammermusiksaal' },
+];
+// `project_id` names the page here — the fixtures' owner field, reused for pages of any type.
+const V2_TASKS: DemoTask[] = [
+  { id: 160, project_id: AKADEMIE, title: 'Dozierende einladen', status: 'active', due_date: days(8) },
+  { id: 161, project_id: AKADEMIE, title: 'Unterkünfte für Teilnehmende', status: 'new' },
+  { id: 162, project_id: LENA, title: 'Unterrichtsplan schicken', status: 'active', due_date: days(3) },
+  { id: 163, project_id: ABSCHLUSS, title: 'Programmfolge festlegen', status: 'new' },
+  { id: 164, project_id: GROSSER_SAAL, title: 'Flügel stimmen lassen', status: 'active', due_date: days(13) },
+];
+const V2_EVENTS = [
+  { id: 20, page: AKADEMIE, type: 'Termin', title: 'Akademie-Eröffnung', start_at: days(18), end_at: null, all_day: 1, location: 'Kammermusiksaal' },
+  { id: 21, page: ABSCHLUSS, type: 'Auftritt', title: 'Abschlusskonzert', start_at: at(24, '18:00'), end_at: at(24, '19:30'), all_day: 0, location: 'Kammermusiksaal' },
+];
+const V2_CONTACTS = [{ id: 40, page: GROSSER_SAAL, role: 'Haustechnik', name: 'Ulrike Brandes', email: 'haustechnik@example.org', phone: '+49 151 0000030' }];
+const V2_LINKS = [{ id: 50, page: GROSSER_SAAL, label: 'Bestuhlungsplan', url: 'https://example.org/bestuhlung.pdf' }];
+const V2_TEXTS = [
+  { id: 30, page: GROSSER_SAAL, key: 'anfahrt', body: 'Zufahrt über den Hof, **Ladezone** hinter dem Bühneneingang.' },
+  { id: 31, page: GROSSER_SAAL, key: 'buehne', body: 'Drehstrom 63 A bühnenrechts, zwei Hubpodien.' },
+];
+
 /* ---------- insert ---------- */
 
 /**
  * The ordinal a row goes in with: its own, where a fixture states one, otherwise its position in
- * the array.
- *
- * Position is the right default — it is what makes „the demo looks arranged" true, and every list
- * fixture above depends on the interleaving it produces (docs/VERIFYING.md pins four of those
- * values). The override exists for WP-78's `FIELD_FLAT` rows and for nothing else: a page on which
- * the ordinals really are all zero is the field's normal state and cannot be expressed by an
- * index. Rows that state nothing are untouched by this.
+ * the array — which is what makes „the demo looks arranged" true. The override exists for WP-78's
+ * `FIELD_FLAT` rows only.
  */
 const ordinal = (row: { sort_order?: number }, i: number): number => row.sort_order ?? i;
 
+type Row = Record<string, SqlValue>;
+
+function insert(db: Database, table: string, row: Row): number {
+  const cols = Object.keys(row);
+  const sql = `INSERT INTO ${table} (${cols.join(', ')}) VALUES (${cols.map((c) => `@${c}`).join(', ')})`;
+  return Number(db.prepare(sql).run(row).lastInsertRowid);
+}
+
+/** One user action's trash: the batch row, and every row it took along. */
+function trash(db: Database, at: string, root: { table: string; id: number; note?: unknown }, rows: Array<[string, number]>): void {
+  const batch = insert(db, 'trash_batches', {
+    at,
+    root_table: root.table,
+    root_id: root.id,
+    note: root.note === undefined ? null : JSON.stringify(root.note),
+  });
+  for (const [table, id] of rows) {
+    db.prepare(`UPDATE ${table} SET deleted_at = ?, del_batch = ? WHERE id = ?`).run(at, batch, id);
+  }
+}
+
+/** Where a v1-shaped fixture row lives in the tree. */
+function pageOf(row: { artist_id?: number | null; project_id?: number | null }): number {
+  if (row.project_id != null) return row.project_id;
+  if (row.artist_id != null) return artistPage(row.artist_id);
+  return ROOT_ID;
+}
+
+function seedFestival(db: Database): void {
+  const typeId = (key: string): number =>
+    (db.prepare('SELECT id FROM page_types WHERE key = ?').get(key) as { id: number }).id;
+
+  // The demo hall plan and the orphan beside it (WP-78). `ON CONFLICT DO NOTHING` mirrors the
+  // real upload path.
+  const insImage = db.prepare(
+    `INSERT INTO images (token, mime, bytes, byte_size, width, height, name)
+     VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(token) DO NOTHING`,
+  );
+  insImage.run(SAALPLAN_TOKEN, 'image/jpeg', SAALPLAN_BYTES, SAALPLAN_BYTES.length, 260, 173, 'saalplan.jpg');
+  insImage.run(ORPHAN_TOKEN, 'image/png', ORPHAN_BYTES, ORPHAN_BYTES.length, ORPHAN_WIDTH, ORPHAN_HEIGHT, 'buehnenfoto.png');
+
+  // The root initDb created moves to its place in the id order (nothing references it yet).
+  db.prepare('UPDATE pages SET id = ?, layout = ? WHERE parent_id IS NULL').run(ROOT_ID, FRESH ? null : JSON.stringify(ROOT_LAYOUT));
+  insert(db, 'page_types', {
+    key: SPIELSTAETTE.key,
+    name: SPIELSTAETTE.name,
+    plural: SPIELSTAETTE.plural,
+    icon: SPIELSTAETTE.icon,
+    color: SPIELSTAETTE.color,
+    template: JSON.stringify(SPIELSTAETTE.template),
+    builtin: 0,
+    sort_order: 3,
+  });
+
+  const layout = (id: number): string | null => (OWN_LAYOUTS[id] ? JSON.stringify(OWN_LAYOUTS[id]) : null);
+  ARTISTS.forEach((a, i) =>
+    insert(db, 'pages', {
+      id: artistPage(a.id),
+      type_id: typeId('kuenstler'),
+      parent_id: ROOT_ID,
+      sort_order: i,
+      name: a.name,
+      color: a.color,
+      notes: a.notes,
+      layout: layout(artistPage(a.id)),
+      origin: `artist:${a.id}`,
+    }),
+  );
+  const siblings = new Map<number, number>();
+  for (const p of PROJECTS) {
+    const parent = artistPage(p.artist_id);
+    const n = siblings.get(parent) ?? 0;
+    siblings.set(parent, n + 1);
+    insert(db, 'pages', {
+      id: p.id,
+      type_id: typeId('projekt'),
+      parent_id: parent,
+      sort_order: n,
+      name: p.name,
+      code: p.code,
+      status: p.status,
+      color: p.color ?? null,
+      notes: p.description,
+      layout: layout(p.id),
+      origin: `project:${p.id}`,
+    });
+  }
+  V2_PAGES.forEach((p, i) =>
+    insert(db, 'pages', {
+      id: p.id,
+      type_id: typeId(p.type),
+      parent_id: p.parent,
+      sort_order: p.parent === ROOT_ID ? ARTISTS.length + i : 0,
+      name: p.name,
+      code: p.code ?? null,
+      status: p.status ?? null,
+      color: p.color ?? null,
+      notes: p.notes ?? null,
+      layout: layout(p.id),
+    }),
+  );
+  // „Erscheint auch hier": Jonas Wehrmann teaches at the Akademie as well.
+  insert(db, 'page_refs', { page_id: artistPage(4), under_id: AKADEMIE });
+
+  // The season-level rows that need the root's own Bereiche — skipped when the root follows the
+  // template (FRESH), where those Bereiche do not exist.
+  const needsRootLayout = (page: number, table: 'contacts' | 'texts' | 'links', sectionId?: number | null): boolean =>
+    FRESH && page === ROOT_ID && (table === 'contacts' || table === 'texts' || sectionId != null);
+
+  CONTACTS.forEach((c, i) => {
+    if (needsRootLayout(pageOf(c), 'contacts')) return;
+    insert(db, 'contacts', {
+      id: c.id,
+      page_id: pageOf(c),
+      role: c.role,
+      name: c.name,
+      email: c.email,
+      phone: c.phone,
+      notes: c.notes ?? null,
+      color: c.color ?? null,
+      sort_order: ordinal(c, i),
+    });
+  });
+  V2_CONTACTS.forEach((c, i) => insert(db, 'contacts', { id: c.id, page_id: c.page, role: c.role, name: c.name, email: c.email, phone: c.phone, sort_order: i }));
+  EVENTS.forEach((e, i) =>
+    insert(db, 'events', {
+      id: e.id,
+      page_id: pageOf(e),
+      type: e.type,
+      title: e.title,
+      start_at: e.start_at,
+      end_at: e.end_at,
+      all_day: e.all_day,
+      location: e.location,
+      notes: e.notes ?? null,
+      sort_order: i,
+    }),
+  );
+  V2_EVENTS.forEach((e, i) => insert(db, 'events', { id: e.id, page_id: e.page, type: e.type, title: e.title, start_at: e.start_at, end_at: e.end_at, all_day: e.all_day, location: e.location, sort_order: i }));
+
+  // Custom columns first: their ids are the keys inside tasks.custom_values.
+  const colIds = new Map<string, number>();
+  CUSTOM_COLUMNS.forEach((c, i) =>
+    colIds.set(c.name, insert(db, 'custom_columns', { name: c.name, type: c.type, icon: c.icon, options: c.options, sort_order: 100 + i })),
+  );
+  // Fällig ships hidden (WP-32); showing it is a fixture choice so the date cell is eyeballable.
+  db.prepare(`UPDATE custom_columns SET enabled = 1 WHERE kind = 'builtin' AND key = 'due'`).run();
+
+  const byId = new Map([...TASKS, ...V2_TASKS].map((t) => [t.id, t]));
+  const rootTask = (t: DemoTask): DemoTask => (t.parent_id != null ? (byId.get(t.parent_id) ?? t) : t);
+  [...TASKS, ...V2_TASKS].forEach((t, i) => {
+    const cv: Record<string, unknown> = {};
+    for (const [column, value] of Object.entries(CUSTOM_VALUES[t.id] ?? {})) {
+      const colId = colIds.get(column);
+      if (colId === undefined) throw new Error(`CUSTOM_VALUES references unknown column "${column}"`);
+      cv[String(colId)] = value;
+    }
+    // A subtask lives on its parent's page and in its parent's Bereich (SPEC §1).
+    const top = rootTask(t);
+    insert(db, 'tasks', {
+      id: t.id,
+      page_id: pageOf(top),
+      bereich_key: TECHNIK_TASKS.has(top.id) ? 'aufgaben2' : null,
+      parent_id: t.parent_id ?? null,
+      title: t.title,
+      status: t.status ?? 'active',
+      priority: t.priority ?? 'mittel',
+      due_date: t.due_date ?? null,
+      comment: t.comment ?? null,
+      color: t.color ?? null,
+      custom_values: JSON.stringify(cv),
+      erledigt_am: t.erledigt_am ?? null,
+      sort_order: ordinal(t, i),
+    });
+  });
+
+  // Text sections → texts, keyed by the Bereich that shows them; link-list sections are Links
+  // Bereiche in the layouts above, and their links are keyed to them.
+  const sectionPage = new Map(CUSTOM_SECTIONS.map((s) => [s.id, pageOf(s)]));
+  CUSTOM_SECTIONS.forEach((s) => {
+    if (s.type !== 'text' || needsRootLayout(pageOf(s), 'texts')) return;
+    insert(db, 'texts', { id: s.id, page_id: pageOf(s), bereich_key: `cs${s.id}`, body: s.value });
+  });
+  V2_TEXTS.forEach((x) => insert(db, 'texts', { id: x.id, page_id: x.page, bereich_key: x.key, body: x.body }));
+
+  const taskById = new Map(TASKS.map((t) => [t.id, t]));
+  const eventById = new Map(EVENTS.map((e) => [e.id, e]));
+  LINKS.forEach((l, i) => {
+    const sectionId = 'section_id' in l ? (l.section_id ?? null) : null;
+    // Attachments are gone in generation 2 (SPEC §6): a link on a task or an event moves to that
+    // row's page, the way the conversion moves it.
+    const host =
+      'task_id' in l && l.task_id != null
+        ? pageOf(rootTask(taskById.get(l.task_id)!))
+        : 'event_id' in l && l.event_id != null
+          ? pageOf(eventById.get(l.event_id)!)
+          : sectionId != null
+            ? sectionPage.get(sectionId)!
+            : pageOf(l as { artist_id?: number | null; project_id?: number | null });
+    if (needsRootLayout(host, 'links', sectionId)) return;
+    insert(db, 'links', {
+      id: l.id,
+      page_id: host,
+      bereich_key: sectionId != null ? `cs${sectionId}` : null,
+      label: l.label,
+      url: l.url,
+      category: l.category ?? null,
+      notes: l.notes ?? null,
+      sort_order: ordinal(l, i),
+    });
+  });
+  V2_LINKS.forEach((l, i) => insert(db, 'links', { id: l.id, page_id: l.page, label: l.label, url: l.url, sort_order: i }));
+
+  // The Papierkorb: one batch per user action, each carrying everything it took along.
+  trash(db, stamp(-5), { table: 'contacts', id: 6 }, [['contacts', 6]]);
+  trash(db, stamp(-8), { table: 'events', id: 9 }, [['events', 9]]);
+  trash(db, stamp(-1), { table: 'links', id: 5 }, [['links', 5]]);
+  // A deleted task takes its subtask with it — the child comes back with the parent.
+  trash(db, stamp(-2), { table: 'tasks', id: 11 }, [['tasks', 11], ['tasks', 12]]);
+  // A deleted project and the task that was still open on it.
+  trash(db, stamp(-4), { table: 'pages', id: 9 }, [['pages', 9], ['tasks', 52]]);
+  // A removed link list: the Bereich lives on in the batch note, its link in the batch.
+  trash(db, stamp(-6), { table: 'bereich', id: 1, note: { bereich: { key: 'cs5', kind: 'links', title: 'Alte Sammlung' } } }, [['links', 12]]);
+  // Two days before the purge takes it — the countdown's last branch.
+  trash(
+    db,
+    stamp(ABOUT_TO_PURGE),
+    { table: 'bereich', id: 11, note: { bereich: { key: 'cs18', kind: 'links', title: 'Frühere Sammlung' } } },
+    [['links', 46]],
+  );
+}
+
+/**
+ * The next season, built directly (the row-by-row season copy is retired with generation 1):
+ * the same Künstler and Projekte without their tasks, on their templates, plus the events of
+ * projects and season.
+ */
+function seedNextSeason(file: string): void {
+  const db = openDb(file);
+  try {
+    transaction(db, () => {
+      const root = (db.prepare('SELECT id FROM pages WHERE parent_id IS NULL').get() as { id: number }).id;
+      const typeId = (key: string): number =>
+        (db.prepare('SELECT id FROM page_types WHERE key = ?').get(key) as { id: number }).id;
+      const pages = new Map<number, number>();
+      ARTISTS.forEach((a, i) =>
+        pages.set(
+          artistPage(a.id),
+          insert(db, 'pages', { type_id: typeId('kuenstler'), parent_id: root, sort_order: i, name: a.name, color: a.color, notes: a.notes }),
+        ),
+      );
+      for (const p of PROJECTS) {
+        if (p.deleted_at) continue;
+        pages.set(
+          p.id,
+          insert(db, 'pages', { type_id: typeId('projekt'), parent_id: pages.get(artistPage(p.artist_id))!, name: p.name, code: p.code, status: p.status }),
+        );
+      }
+      EVENTS.forEach((e, i) => {
+        // An artist-level event needs the own layout its page has this season; the copy carries
+        // pages along their templates, which give a Künstler no Termine.
+        if (e.deleted_at || e.artist_id != null) return;
+        const page = e.project_id != null ? pages.get(e.project_id) : e.artist_id != null ? pages.get(artistPage(e.artist_id)) : root;
+        insert(db, 'events', { page_id: page ?? root, type: e.type, title: e.title, start_at: e.start_at, end_at: e.end_at, all_day: e.all_day, location: e.location, sort_order: i });
+      });
+      writeSettings(db, [['link_categories', JSON.stringify(LINK_CATEGORIES)]]);
+    })();
+  } finally {
+    db.close();
+  }
+}
+
 function main(): void {
-  // Clean slate. Dropping the directory is simpler than replicating seed.ts's clearTables(),
-  // and getDb() rebuilds schema, defaults, migrations and seasons.json from nothing.
+  // Clean slate: getDb() rebuilds schema, defaults and seasons.json from nothing.
   rmSync(DEMO_DIR, { recursive: true, force: true });
   const db = getDb();
+  transaction(db, () => seedFestival(db))();
 
-  const insArtist = db.prepare(
-    `INSERT INTO artists (id, name, color, notes, layout, task_columns, sort_order)
-     VALUES (@id, @name, @color, @notes, @layout, @task_columns, @sort_order)`,
-  );
-  // The demo hall plan. `ON CONFLICT DO NOTHING` mirrors the real upload path, so re-seeding is
-  // idempotent for the same reason a second paste of the same picture is.
-  db.prepare(
-    `INSERT INTO images (token, mime, bytes, byte_size, width, height, name)
-     VALUES (?, 'image/jpeg', ?, ?, 260, 173, 'saalplan.jpg')
-     ON CONFLICT(token) DO NOTHING`,
-  ).run(SAALPLAN_TOKEN, SAALPLAN_BYTES, SAALPLAN_BYTES.length);
-  // …and the orphan beside it (WP-78): the same statement, no reference anywhere in the dataset,
-  // and nothing in the program that will ever remove it. See `orphanPng` for why it is generated.
-  db.prepare(
-    `INSERT INTO images (token, mime, bytes, byte_size, width, height, name)
-     VALUES (?, 'image/png', ?, ?, ?, ?, 'buehnenfoto.png')
-     ON CONFLICT(token) DO NOTHING`,
-  ).run(ORPHAN_TOKEN, ORPHAN_BYTES, ORPHAN_BYTES.length, ORPHAN_WIDTH, ORPHAN_HEIGHT);
-
-  const insProject = db.prepare(
-    `INSERT INTO projects (id, artist_id, code, name, status, description, color, layout, task_columns, deleted_at, sort_order)
-     VALUES (@id, @artist_id, @code, @name, @status, @description, @color, @layout, @task_columns, @deleted_at, @sort_order)`,
-  );
-  const insContact = db.prepare(
-    `INSERT INTO contacts (id, artist_id, project_id, role, name, email, phone, notes, color, deleted_at, sort_order)
-     VALUES (@id, @artist_id, @project_id, @role, @name, @email, @phone, @notes, @color, @deleted_at, @sort_order)`,
-  );
-  const insEvent = db.prepare(
-    `INSERT INTO events (id, artist_id, project_id, type, title, start_at, end_at, all_day, location, notes, deleted_at, sort_order)
-     VALUES (@id, @artist_id, @project_id, @type, @title, @start_at, @end_at, @all_day, @location, @notes, @deleted_at, @sort_order)`,
-  );
-  const insTask = db.prepare(
-    `INSERT INTO tasks (id, artist_id, project_id, parent_id, title, status, priority, due_date,
-                        comment, color, custom_values, erledigt_am, deleted_at, sort_order)
-     VALUES (@id, @artist_id, @project_id, @parent_id, @title, @status, @priority, @due_date,
-             @comment, @color, @custom_values, @erledigt_am, @deleted_at, @sort_order)`,
-  );
-  const insLink = db.prepare(
-    `INSERT INTO links (id, artist_id, project_id, event_id, task_id, section_id, label, url, category, notes, deleted_at, sort_order)
-     VALUES (@id, @artist_id, @project_id, @event_id, @task_id, @section_id, @label, @url, @category, @notes, @deleted_at, @sort_order)`,
-  );
-  const insSection = db.prepare(
-    `INSERT INTO custom_sections (id, artist_id, project_id, name, type, value, deleted_at, sort_order)
-     VALUES (@id, @artist_id, @project_id, @name, @type, @value, @deleted_at, @sort_order)`,
-  );
-  const insColumn = db.prepare(
-    `INSERT INTO custom_columns (name, type, scope, artist_id, project_id, options, icon, kind, enabled, deletable, sort_order)
-     VALUES (@name, @type, @scope, @artist_id, NULL, @options, @icon, 'custom', 1, 1, @sort_order)`,
-  );
-
-  const tx = transaction(db, () => {
-    ARTISTS.forEach((a, i) => insArtist.run({ layout: null, task_columns: null, ...a, sort_order: i }));
-    PROJECTS.forEach((p, i) =>
-      insProject.run({ color: null, layout: null, task_columns: null, deleted_at: null, ...p, sort_order: i }),
-    );
-    CONTACTS.forEach((c, i) =>
-      insContact.run({ notes: null, color: null, deleted_at: null, ...c, sort_order: ordinal(c, i) }),
-    );
-    EVENTS.forEach((e, i) => insEvent.run({ notes: null, deleted_at: null, ...e, sort_order: i }));
-
-    // Custom columns first: their generated ids are the keys inside tasks.custom_values.
-    const colIds = new Map<string, number>();
-    CUSTOM_COLUMNS.forEach((c, i) =>
-      colIds.set(
-        c.name,
-        Number(
-          insColumn.run({ scope: 'global', artist_id: null, ...c, sort_order: 100 + i })
-            .lastInsertRowid,
-        ),
-      ),
-    );
-
-    TASKS.forEach((t, i) => {
-      const cv: Record<string, unknown> = {};
-      for (const [column, value] of Object.entries(CUSTOM_VALUES[t.id] ?? {})) {
-        const colId = colIds.get(column);
-        if (colId === undefined) throw new Error(`CUSTOM_VALUES references unknown column "${column}"`);
-        cv[String(colId)] = value;
-      }
-      insTask.run({
-        artist_id: null,
-        project_id: null,
-        parent_id: null,
-        status: 'active',
-        priority: 'mittel',
-        due_date: null,
-        comment: null,
-        color: null,
-        erledigt_am: null,
-        deleted_at: null,
-        ...t,
-        custom_values: JSON.stringify(cv),
-        sort_order: ordinal(t, i),
-      });
-    });
-
-    // Fällig ships hidden (WP-32), which left the built-in date cell invisible in the demo and
-    // therefore unverifiable. Showing it here is a fixture choice, not a changed default: the
-    // stored `task_sort` is `[status]`, so waking the column up orders nothing differently.
-    db.prepare(`UPDATE custom_columns SET enabled = 1 WHERE kind = 'builtin' AND key = 'due'`).run();
-
-    CUSTOM_SECTIONS.forEach((s, i) =>
-      insSection.run({ deleted_at: null, ...s, sort_order: ordinal(s, i) }),
-    );
-    // Sections first: widget links reference custom_sections(id).
-    LINKS.forEach((l, i) =>
-      insLink.run({
-        artist_id: null,
-        project_id: null,
-        event_id: null,
-        task_id: null,
-        section_id: null,
-        category: null,
-        notes: null,
-        deleted_at: null,
-        ...l,
-        sort_order: ordinal(l, i),
-      }),
-    );
-  });
-  tx();
-
-  // The season switcher reads the registry label in seasons.json, not the `saison` setting,
-  // so both have to be set or the chip still says "Festival 2026".
-  setSetting(db, 'saison', SEASON_LABEL);
+  // The season switcher reads the registry label, the app the root page's name; both follow.
+  setSeasonName(db, SEASON_LABEL);
   setActiveSeasonLabel(SEASON_LABEL);
   setSetting(db, 'link_categories', JSON.stringify(LINK_CATEGORIES));
-  // The two opt-ins a real first run has not made yet — skipped under AUFTAKT_DEMO_FRESH, see FRESH.
-  if (!FRESH) {
-    // A saved artist layout, so „Gespeichertes Layout anwenden" has something to apply on a fresh
-    // demo instead of sitting disabled. Deliberately *not* the same as any page's own arrangement,
-    // and deliberately not written to `artist_layout` — the point of WP-31 is that the saved layout
-    // and the standard for new pages are two separate stores.
-    setSetting(
-      db,
-      'artist_layout_saved',
-      JSON.stringify([
-        { key: 'termine', width: 'half' },
-        { key: 'kontakte', width: 'half' },
-        { key: 'projekte', width: 'full' },
-        { key: 'aufgaben', width: 'full' },
-      ]),
-    );
-    // The Übersicht's layout, opting the three season sections in — they ship `defaultHidden`, so
-    // without this row the fixtures above would sit invisibly behind „+ Bereich". Order matches
-    // the spec order a fresh dashboard produces (widgets cs1/cs2 auto-append last), with `termine`
-    // right after the read-only roll-up so the two hint-line states sit together, and the
-    // kontakte/links pair half-width — the arrangement the picker's re-add cannot produce on its
-    // own, only the width toggle can.
-    setSetting(
-      db,
-      'dashboard_layout',
-      JSON.stringify([
-        { key: 'artists', width: 'full' },
-        { key: 'events', width: 'full' },
-        { key: 'termine', width: 'full' },
-        { key: 'kontakte', width: 'half' },
-        { key: 'links', width: 'half' },
-        { key: 'stats', width: 'full' },
-        { key: 'tasks', width: 'full' },
-        { key: 'aufmerksamkeit', width: 'full' },
-        { key: 'cs1', width: 'full' },
-        { key: 'cs2', width: 'full' },
-      ]),
-    );
-  }
 
-  // Two extra seasons so the Saison-Übersicht (landing page) has every card branch on
-  // screen: a populated inactive one (exercises the real copy path; no tasks → 0 offene
-  // Aufgaben) and an empty one („Noch keine Termine", Kennzahlen all zero). Season 1
-  // stays active.
+  // Every landing card branch: a populated inactive season (no tasks → 0 offene Aufgaben) and an
+  // empty one. Season 1 stays active.
   const next = createSeason('Demofest 2027');
-  copySeasonData(next.id, 1, {
-    artists: true,
-    contacts: false,
-    events: true,
-    projects: true,
-    tasks: false,
-    columns: true,
-    settings: true,
-  });
+  const nextFile = seasonFiles().find((s) => s.file === next.file)!.path;
+  seedNextSeason(nextFile);
   createSeason('Demofest 2028 (in Planung)');
 
-  // Landing-card overrides on 2027 only — 2026/2028 keep the auto „Angelegt am"/Zeitraum
-  // fallbacks, so both branches render. Plus cross-season Notizen/Dokumente incl. a
-  // url-less document for the „(kein Link hinterlegt)" branch.
+  // Landing-card overrides on 2027 only, so both the override and the auto text render.
   updateSeason(next.id, { subtitle: 'Planung startet im Herbst', period: 'Juni – Juli 2027' });
   patchLanding({
     notes:
@@ -1332,20 +1474,13 @@ function main(): void {
       { label: 'Vorlage Künstlervertrag', url: 'https://example.org/vertragsvorlage.docx' },
       { label: 'Altes Sponsoring-Konzept', url: null },
     ],
-    // One custom section of each type so both landing branches are on screen.
     sections: [
-      {
-        name: 'Ideen für 2027',
-        type: 'text',
-        value: 'Open-Air-Bühne prüfen · zweite Förderschiene recherchieren',
-      },
+      { name: 'Ideen für 2027', type: 'text', value: 'Open-Air-Bühne prüfen · zweite Förderschiene recherchieren' },
       {
         name: 'Verträge 2027',
         type: 'links',
         value: null,
-        // Two rows, not one: a custom Dokumente-Bereich writes its documents through its own
-        // section row rather than through `landing.documents`, and with a single row that second
-        // reorder path cannot be dragged at all (WP-50).
+        // Two rows, so the section's own reorder path can be dragged (WP-50).
         documents: [
           { label: 'Bühnenbau-Angebot', url: 'https://example.org/angebot.pdf' },
           { label: 'Technik-Angebot', url: 'https://example.org/technik.pdf' },
@@ -1356,21 +1491,13 @@ function main(): void {
 
   console.log(`Demo-Datenbank neu gebaut in ${DEMO_DIR}`);
   console.log('\nRow counts:');
-  for (const t of ['artists', 'projects', 'contacts', 'events', 'tasks', 'links', 'custom_columns', 'custom_sections', 'images']) {
+  for (const t of ['pages', 'page_types', 'page_refs', 'texts', 'contacts', 'events', 'tasks', 'links', 'custom_columns', 'trash_batches', 'images']) {
     const n = (db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get() as { n: number }).n;
     console.log(`  ${t.padEnd(15)} ${n}`);
   }
   console.log(`\n  Saison          ${getSetting(db, 'saison')}`);
-  // The one fixture whose *weight* is the fixture (WP-78), so it is worth seeing without a query:
-  // an orphaned image is invisible everywhere else, on purpose.
-  console.log(
-    `  Verwaistes Bild ${ORPHAN_BYTES.length.toLocaleString('de-DE')} Bytes, von nichts referenziert`,
-  );
-  // Which of the two datasets this was is otherwise invisible until someone opens the Übersicht
-  // and wonders where the season sections went.
-  if (FRESH) {
-    console.log('  Erstlauf-Modus  ohne dashboard_layout und artist_layout_saved (AUFTAKT_DEMO_FRESH)');
-  }
+  console.log(`  Verwaistes Bild ${ORPHAN_BYTES.length.toLocaleString('de-DE')} Bytes, von nichts referenziert`);
+  if (FRESH) console.log('  Erstlauf-Modus  Übersicht folgt der Festival-Vorlage (AUFTAKT_DEMO_FRESH)');
 }
 
 main();
