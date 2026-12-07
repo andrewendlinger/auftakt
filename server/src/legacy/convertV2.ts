@@ -563,8 +563,21 @@ function convert(db: Database, generationFound: number): { report: ConversionRep
     p.layout = layout;
   }
 
-  // ---- templates; a page equal to its type's template follows it (layout NULL)
+  // ---- a Projekt whose Künstler is gone hangs off the root, whose own lists show Künstler only:
+  // without a list of its own type it would be on no page but the sidebar
   const root = pages.get(rootId)!;
+  for (const type of ['kuenstler', 'projekt'] as const) {
+    const homed = [...pages.values()].filter((p) => p.parentId === rootId && p.type === type && visiblePage(p.id));
+    if (!homed.length || listsType(root.layout, type)) continue;
+    let key = type === 'projekt' ? 'projekte' : 'kuenstler';
+    while (flatBereiche(root.layout).some((b) => b.key === key)) key += '_';
+    const plural = BUILTIN_TYPES.find((t) => t.key === type)!.plural;
+    root.layout = appendBereich(root.layout, { key, kind: 'unterseiten', title: plural, config: { typeFilter: [type] } });
+    report.hiddenContentAppended.bereiche++;
+    report.hiddenContentAppended.rows += homed.length;
+  }
+
+  // ---- templates; a page equal to its type's template follows it (layout NULL)
   const templates: Record<PageType, Bereich[]> = {
     festival: root.layout,
     kuenstler: translateLayout({ kind: 'artist', stored: standards.artist.filter(keepInTemplate(promotion.artist.spread)), own: promotion.artist.spread, liveSectionIds, labels }).bereiche,
@@ -898,6 +911,11 @@ function convert(db: Database, generationFound: number): { report: ConversionRep
   return { report, expect };
 }
 
+/** Whether a layout has an Unterseiten Bereich that shows pages of `type`. */
+function listsType(layout: readonly Bereich[], type: string): boolean {
+  return flatBereiche(layout).some((b) => b.kind === 'unterseiten' && (!b.config?.typeFilter || b.config.typeFilter.includes(type)));
+}
+
 function keepInTemplate(spread: readonly OwnSection[]): (e: V1Entry) => boolean {
   return (e) => !/^cs\d+$/.test(e.key) || spread.some((s) => `cs${s.id}` === e.key);
 }
@@ -968,6 +986,25 @@ function verify(db: Database, expect: Expect): void {
     if (!flatBereiche(layoutOf(r.page_id)).some((b) => b.kind === 'notiz' && b.key === r.bereich_key)) hiddenTexts++;
   }
   if (hiddenTexts) fail.push(`${hiddenTexts} Notizen ohne Bereich`);
+
+  // Pages: everything on the Übersicht is listed there, and every live page is reachable from the
+  // root. Deeper down a page may sit in no list — a Künstler whose v1 page hid its project list
+  // keeps it hidden, that was the customer's arrangement — but never outside the tree.
+  const rootId = (db.prepare('SELECT id FROM pages WHERE parent_id IS NULL').get() as { id: number } | undefined)?.id;
+  if (rootId !== undefined) {
+    const children = db
+      .prepare('SELECT t.key FROM pages p JOIN page_types t ON t.id = p.type_id WHERE p.parent_id = ? AND p.deleted_at IS NULL')
+      .all(rootId) as Array<{ key: string }>;
+    const unlisted = children.filter((c) => !listsType(layoutOf(rootId), c.key)).length;
+    if (unlisted) fail.push(`${unlisted} Seiten auf der Übersicht in keiner Liste`);
+  }
+  const reachable = n(
+    `WITH RECURSIVE r(id) AS (SELECT id FROM pages WHERE parent_id IS NULL
+       UNION SELECT p.id FROM pages p JOIN r ON p.parent_id = r.id WHERE p.deleted_at IS NULL)
+     SELECT COUNT(*) AS n FROM r`,
+  );
+  const livePages = n('SELECT COUNT(*) AS n FROM pages WHERE deleted_at IS NULL');
+  if (reachable !== livePages) fail.push(`${livePages - reachable} lebende Seiten nicht erreichbar`);
 
   const fk = db.prepare('PRAGMA foreign_key_check').all() as Array<{ table: string; parent: string }>;
   if (fk.length) fail.push(`${fk.length} verletzte Fremdschlüssel (${[...new Set(fk.map((r) => `${r.table}→${r.parent}`))].join(', ')})`);

@@ -248,6 +248,8 @@ const layoutOf = (db, pageId) => {
   return JSON.parse(r.layout ?? r.template);
 };
 const shape = (layout) => layout.map((b) => `${b.key}:${b.kind}@${b.x}/${b.w}`).join(' ');
+/** A layout with its Gruppen opened up. */
+const flatList = (layout) => layout.flatMap((b) => [b, ...(b.children ?? [])]);
 
 /* ---------- 1. a generation-1 season converts ---------- */
 
@@ -886,6 +888,34 @@ console.log('\n── 13. What v1 kept, stays');
   check('…and so does one with a live link list on it', artistLeft(5));
   check('…while one nothing pointed at goes', !artistLeft(6));
   db.close();
+}
+
+/* ---------- 14. a Projekt without its Künstler ---------- */
+
+console.log('\n── 14. A Projekt without its Künstler');
+{
+  const file = freshFile('orphan-project.db');
+  {
+    const raw = lib.openDb(file);
+    raw.exec(`PRAGMA foreign_keys = OFF; INSERT INTO projects (id, artist_id, code, name) VALUES (8, 99, 'W', 'Waisenprojekt');`);
+    raw.close();
+  }
+  /** @type {any} */
+  let opened = null;
+  try {
+    opened = openV2(file);
+  } catch (e) {
+    check('a season with a Projekt whose Künstler is gone converts', false, e.message);
+  }
+  if (opened) {
+    const { db, report } = opened;
+    const root = one(db, 'SELECT id FROM pages WHERE parent_id IS NULL').id;
+    const lists = flatList(layoutOf(db, root)).filter((b) => b.kind === 'unterseiten');
+    check('it hangs off the root', one(db, 'SELECT parent_id FROM pages WHERE id = 8')?.parent_id === root && report?.homedToRoot >= 1);
+    check('…and the root lists it, beside its Künstler list', lists.some((b) => b.config?.typeFilter?.includes('projekt'))
+      && lists.some((b) => b.config?.typeFilter?.includes('kuenstler')), json(lists.map((b) => b.config?.typeFilter)));
+    db.close();
+  }
 }
 
 rmSync(tmp, { recursive: true, force: true });
