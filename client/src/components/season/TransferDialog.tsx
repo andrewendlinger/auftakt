@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
 import { inSeason } from '../../api/client';
 import { DEFAULT_INCLUDE, type BereichKind, type ID, type TransferInclude, type TransferWhat } from '../../api/types';
 import { flatBereiche } from '../../lib/bereiche';
@@ -126,7 +126,6 @@ function TransferDialog({ target, initialMode, onClose }: { target: TransferTarg
   const term = useSeasonTerm();
   const { data: registry } = useSeasons();
   const navigate = useNavigate();
-  const location = useLocation();
   const run = useTransferRunner();
   const seasons = registry?.seasons ?? [];
   const src = seasons.find((s) => s.id === srcId);
@@ -240,10 +239,18 @@ function TransferDialog({ target, initialMode, onClose }: { target: TransferTarg
     busyRef.current = true;
     setBusy(true);
     setProblem(null);
-    // Off the page first when it is the one leaving, as a delete does — no flash of „nicht gefunden".
+    // Off the page when it is the one leaving — read at run time, since a redo comes later and
+    // from wherever the user is then.
     const here = `/p/${srcPageId}`;
-    const leaving = mode === 'move' && target.kind === 'page' && !!srcTree && location.pathname === here;
-    if (leaving) navigate(pageHref(srcTree!, srcPage?.parent_id ?? srcTree!.root!.id), { replace: true });
+    const parent = srcTree ? pageHref(srcTree, srcPage?.parent_id ?? srcTree.root!.id) : '/';
+    const leave =
+      mode === 'move' && target.kind === 'page'
+        ? () => {
+            if (window.location.hash !== `#${here}`) return;
+            navigate(parent, { replace: true });
+            return () => navigate(here, { replace: true });
+          }
+        : undefined;
     let out: TransferOutcome;
     try {
       out = await run({
@@ -253,7 +260,7 @@ function TransferDialog({ target, initialMode, onClose }: { target: TransferTarg
         mode,
         ...(target.kind === 'page' ? { include: inc } : {}),
         label: `${verb} nach ${dst.label}`,
-        ...(target.kind === 'page' && mode === 'move' ? { gone: ['page', target.id] } : {}),
+        ...(leave ? { gone: ['page', srcPageId], leave } : {}),
         describe: async ([r]) => {
           const note = await createdNames(dst.id, r?.created_types ?? [], r?.created_columns ?? []);
           return `${thing} nach ${dst.label} ${done}${note ? ` — ${note}` : ''}`;
@@ -263,8 +270,6 @@ function TransferDialog({ target, initialMode, onClose }: { target: TransferTarg
       busyRef.current = false;
       setBusy(false);
     }
-    // Still here after all — back onto it.
-    if (leaving && (out.error || out.sourceError)) navigate(here, { replace: true });
     if (out.sourceError) {
       setProblem({
         tone: 'amber',

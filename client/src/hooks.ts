@@ -1093,6 +1093,11 @@ export interface TransferRequest {
   label: string;
   /** Query-key prefixes of a moved page that may still be on screen — `useUndoableDelete`'s `gone`. */
   gone?: readonly unknown[];
+  /**
+   * Runs before the requests, on the first run and on every redo: takes the user off a page that
+   * is about to leave, as a delete does. Returns the way back, taken when nothing left after all.
+   */
+  leave?: () => (() => void) | void;
 }
 
 export interface TransferOutcome {
@@ -1118,7 +1123,7 @@ export function useTransferRunner(): (req: TransferRequest) => Promise<TransferO
     async (req: TransferRequest) => {
       // A moved page is not asked for again: its 404 would toast „nicht aktualisiert".
       const settle = () => (req.gone ? invalidateAllBut(qc, req.gone) : invalidate());
-      const runAll = async (): Promise<TransferOutcome> => {
+      const requests = async (): Promise<TransferOutcome> => {
         const results: AcrossResult[] = [];
         for (const what of req.whats) {
           try {
@@ -1130,6 +1135,13 @@ export function useTransferRunner(): (req: TransferRequest) => Promise<TransferO
           }
         }
         return { results };
+      };
+      const runAll = async (): Promise<TransferOutcome> => {
+        const back = req.leave?.();
+        const out = await requests();
+        // Nothing went, or it is in both seasons: the page is still here.
+        if (back && (out.sourceError || out.results.length === 0)) back();
+        return out;
       };
       const out = await runAll();
       await settle();
