@@ -1266,6 +1266,11 @@ in `scripts/check-browser/browser.mjs`; call the helper rather than re-deriving 
   Measured: subtask 33 on page 8, low on the page, right after BJ's link move never left, and the Gruppe
   child dragged back into `technik` on page 27 after BE's toasts sent nothing. `noToasts(page)`
   before such a gesture — and before an operation whose own „Rückgängig" a case will click.
+- **BR · A toast over the row's middle strands `grabHandle`'s press even with the ⠿ clear of it.**
+  The row's `hover()` retries under the toast with Playwright's alternate scroll alignments, which
+  carry a wide table sideways; the hover then passes and the ⠿ is off screen, so the press lands on
+  the sidebar. Measured on task 32 on page 8 in BR's source window under BP/BQ's toasts: ⠿ at
+  x 61 instead of 323, 1 of 9 runs at 4×; a toast held over the row for 1.2–3.7 s, 6 of 6.
 - **BC, BI · Two Cmd+Z in a row: the second can go nowhere.** `UndoProvider` stays busy until the
   revert's promise settles — after the write's response — and drops a press that arrives
   meanwhile. Measured: two of six runs of BC's three presses, each waiting for its PATCH, left the

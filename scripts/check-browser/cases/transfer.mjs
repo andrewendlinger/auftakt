@@ -9,6 +9,7 @@ import {
   gotoPage,
   leaveEditMode,
   menuItem,
+  noToasts,
   open,
   openBereichMenu,
   openPageMenu,
@@ -501,6 +502,9 @@ export async function runTransfer(fixtures) {
   const z31Before = (await zTasks('Teilnehmerliste finalisieren')).map((t) => t.id);
   const q31 = await api(Q('/tasks/31'));
 
+  // BP and BQ leave toasts in `a` over these rows. Under one, the row's hover retries with scrolls
+  // that carry the table sideways, so the press misses the ⠿ and nothing is dragged.
+  await noToasts(a);
   const task = await captureDragPayload(a, row31);
   check(
     'BR: a row’s drag names its kind and season in the type list',
@@ -544,6 +548,7 @@ export async function runTransfer(fixtures) {
   // Alt: a copy — the row stays where it is.
   const row32 = a.locator('tr[data-task-id="32"]');
   const z32Before = (await zTasks('Räume für Meisterkurs buchen')).map((t) => t.id);
+  await noToasts(a);
   const copyDrop = await dropPayload(b, treeRow(b, 8), carried(await captureDragPayload(a, row32)), { alt: true, during: hint });
   check('BR: with Alt the hint says copy', copyDrop.taken && copyDrop.during === `aus ${quelle.label} kopieren`, JSON.stringify(copyDrop));
   const z32 = await until(
