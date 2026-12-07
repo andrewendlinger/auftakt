@@ -233,7 +233,7 @@ export function BereichSettings({
   const sortedTypes = [...types].sort((x, y) => x.sort_order - y.sort_order || x.id - y.id);
   const setFilter = (keys: string[]) => onPatch({ config: { ...b.config, typeFilter: keys } }, 'Bereich-Einstellung');
   return (
-    <Panel anchor={anchor} width={300} align="right" onClose={onClose} label="bereich-settings">
+    <Panel anchor={anchor} width={300} onClose={onClose} label="bereich-settings">
       <div className="space-y-3 px-2.5 pb-2 pt-2" data-bereich-settings-panel={b.key}>
         <label className="block">
           <span className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-neutral-400">Name</span>
