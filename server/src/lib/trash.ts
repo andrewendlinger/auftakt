@@ -161,11 +161,39 @@ export function untrash(db: Database, batchId: number): Record<string, number> {
   return counts;
 }
 
-/** Drop batches that no row carries any more and that hold no Bereich to put back. */
-function dropEmptyBatches(db: Database, ids: Iterable<number>): void {
+/**
+ * The pages a batch's rows come back onto, and the parents of its pages — the root must list a
+ * child that comes back. Whoever untrashes the batch runs `ensureVisible` on them afterwards.
+ */
+export function batchPages(db: Database, batchId: number): Set<number> {
+  const touched = new Set<number>();
+  for (const t of BATCHED_TABLES) {
+    if (t === 'custom_columns') continue;
+    const cols = t === 'pages' ? ['id', 'parent_id'] : ['page_id'];
+    for (const col of cols) {
+      for (const r of db.prepare(`SELECT ${col} AS p FROM ${t} WHERE del_batch = ?`).all(batchId) as Array<{ p: number | null }>) {
+        if (r.p !== null) touched.add(r.p);
+      }
+    }
+  }
+  return touched;
+}
+
+/**
+ * Drop batches that can restore nothing: no row carries them any more, and they hold no Bereich
+ * to put back — or one for a page that is gone. Every such batch, not only those whose rows the
+ * purge took: a Bereich batch without rows of its own goes with its page.
+ */
+function dropEmptyBatches(db: Database): void {
   const carried = BATCHED_TABLES.map((t) => `EXISTS (SELECT 1 FROM ${t} WHERE del_batch = trash_batches.id)`).join(' OR ');
-  const stmt = db.prepare(`DELETE FROM trash_batches WHERE id = ? AND note IS NULL AND NOT (${carried})`);
-  for (const id of ids) stmt.run(id);
+  const rowless = db.prepare(`SELECT * FROM trash_batches WHERE NOT (${carried})`).all() as unknown as BatchRow[];
+  const pageExists = db.prepare('SELECT 1 FROM pages WHERE id = ?');
+  const drop = db.prepare('DELETE FROM trash_batches WHERE id = ?');
+  for (const b of rowless) {
+    const note = bereichNote(b);
+    const page = note ? notePage(db, b, note) : null;
+    if (page === null || !pageExists.get(page)) drop.run(b.id);
+  }
 }
 
 /**
@@ -184,17 +212,7 @@ export function restoreBatch(db: Database, batchId: unknown): { restored: Record
     throw new HttpError(409, `„${blocker.name}“ liegt im Papierkorb — bitte zuerst die Seite wiederherstellen.`);
   }
   return transaction(db, () => {
-    const touched = new Set<number>();
-    for (const t of BATCHED_TABLES) {
-      if (t === 'custom_columns') continue;
-      // A page's parent too: the root must list a child that comes back (`ensureVisible`).
-      const cols = t === 'pages' ? ['id', 'parent_id'] : ['page_id'];
-      for (const col of cols) {
-        for (const r of db.prepare(`SELECT ${col} AS p FROM ${t} WHERE del_batch = ?`).all(batch.id) as Array<{ p: number | null }>) {
-          if (r.p !== null) touched.add(r.p);
-        }
-      }
-    }
+    const touched = batchPages(db, batch.id);
 
     let bereich: { page_id: number; key: string } | null = null;
     const titles = new Map<string, string>();
@@ -270,20 +288,14 @@ export function purgeBatch(db: Database, batchId: unknown): Record<string, numbe
   transaction(db, () => {
     // Pages and tasks reference their own table; checked at commit, rows can go in any order.
     db.exec('PRAGMA defer_foreign_keys = ON');
-    const batches = new Set<number>([batch.id]);
     for (const t of DELETE_ORDER) {
       const ids = closure.get(t);
       if (!ids?.size) continue;
-      const of = db.prepare(`SELECT del_batch FROM ${t} WHERE id = ?`);
       const del = db.prepare(`DELETE FROM ${t} WHERE id = ?`);
-      for (const id of ids) {
-        const b = (of.get(id) as { del_batch: number | null } | undefined)?.del_batch;
-        if (b) batches.add(b);
-        del.run(id);
-      }
+      for (const id of ids) del.run(id);
     }
     db.prepare('DELETE FROM trash_batches WHERE id = ?').run(batch.id);
-    dropEmptyBatches(db, batches);
+    dropEmptyBatches(db);
   })();
   return removed;
 }

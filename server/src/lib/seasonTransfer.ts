@@ -10,6 +10,7 @@ import {
   ensureBereich,
   ensureVisible,
   getPage,
+  hiddenBy,
   holdings,
   layoutOf,
   livePage,
@@ -313,7 +314,17 @@ export function transferAcross(src: Database, srcSeason: Season, what: What, to:
     if (page.parent_id === null) throw new HttpError(409, 'Die Festivalseite lässt sich nicht übertragen.');
   } else if (what.kind === 'bereich') {
     const from = livePage(src, what.page_id, 404);
-    if (!findBereich(layoutOf(src, from), what.key)) throw new HttpError(404, 'Diesen Bereich gibt es auf der Seite nicht.');
+    const layout = layoutOf(src, from);
+    const found = findBereich(layout, what.key);
+    if (!found) throw new HttpError(404, 'Diesen Bereich gibt es auf der Seite nicht.');
+    // The source's half writes the layout without it, which the template rule may refuse: refused
+    // here, before the target is written, as within one season.
+    if (!copy) {
+      const leaving = new Map<string, number[]>();
+      for (const h of holdings(src, from.id, layout, found.b)) leaving.set(h.table, [...(leaving.get(h.table) ?? []), ...h.ids]);
+      const problem = hiddenBy(src, from.id, withoutBereich(layout, what.key), leaving);
+      if (problem) throw new HttpError(409, problem);
+    }
   } else if (!srcRow(src, ITEM_TABLE[what.kind]!, what.id)) {
     throw new HttpError(404, 'not found');
   }

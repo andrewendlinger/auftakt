@@ -1,4 +1,4 @@
-import type { Request } from 'express';
+import { Router, type Request } from 'express';
 import { localStamp } from '../../../shared/time';
 import { doneStatusValue, getDb } from '../db';
 import { flatBereiche, isBereichKey } from '../lib/bereiche';
@@ -129,8 +129,22 @@ function readOptions(raw: unknown): ColumnOption[] {
   throw new HttpError(400, 'Ungültige Kategorien.');
 }
 
+export const customColumnsRouter = Router();
+
+/**
+ * A built-in column is never trashed — the done rule rests on Status, and ensureBuiltinColumns
+ * would only put a fresh one beside it — nor one marked not `deletable`.
+ */
+customColumnsRouter.delete('/:id', (req, _res, next) => {
+  const col = getDb().prepare('SELECT kind, deletable FROM custom_columns WHERE id = ?').get(Number(req.params.id)) as
+    | { kind: string; deletable: number }
+    | undefined;
+  if (col && (col.kind === 'builtin' || !col.deletable)) throw new HttpError(409, 'Diese Spalte lässt sich nicht löschen.');
+  next();
+});
+
 /** Every task column is season-wide (SPEC §1); `enabled` is the one visibility. */
-export const customColumnsRouter = crudRouter({
+const customColumnsCrud = crudRouter({
   table: 'custom_columns',
   writable: ['name', 'type', 'options', 'icon', 'enabled', 'deletable', 'sort_order'],
   required: ['name', 'type'],
@@ -164,7 +178,17 @@ export const customColumnsRouter = crudRouter({
     }
     return body;
   },
+  // erledigt_am belongs to the done status: when the Status column names another one, the stamps
+  // follow in the same write — tasks trashed or not, `updated_at` untouched, since no task was edited.
+  afterWrite: ({ mode, row, before }) => {
+    if (mode !== 'update' || row.key !== 'status' || row.kind !== 'builtin' || row.options === before?.options) return;
+    const db = getDb();
+    const done = doneStatusValue(db);
+    db.prepare("UPDATE tasks SET erledigt_am = datetime('now', 'localtime') WHERE status = ? AND erledigt_am IS NULL").run(done);
+    db.prepare('UPDATE tasks SET erledigt_am = NULL WHERE status IS NOT ? AND erledigt_am IS NOT NULL').run(done);
+  },
 });
+customColumnsRouter.use(customColumnsCrud);
 
 /** A completion date the server itself wrote: `YYYY-MM-DD`, optionally with a time. */
 const ERLEDIGT_AM_SHAPE = /^\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}:\d{2})?$/;

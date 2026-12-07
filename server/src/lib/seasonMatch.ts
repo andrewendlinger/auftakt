@@ -123,6 +123,9 @@ export class SeasonMatcher {
   private readonly keys = new Map<string, string>();
   private readonly columns = new Map<number, number | null>();
   private readonly images = new Set<string>();
+  /** Created types whose template is still to be written (`writeTemplates`), source id → target id. */
+  private readonly unwritten: Array<[number, number]> = [];
+  private writing = false;
 
   constructor(
     readonly src: Database,
@@ -149,22 +152,19 @@ export class SeasonMatcher {
   }
 
   /**
-   * Map every type the carried pages use before any layout or template is written: a type created
-   * on the way may take a fresh key (`typeId`), and a filter written before it would keep the dead
-   * one. Templates of the types created here are written last, against the settled map.
+   * Map every type the carried pages use before any layout is written: a type created on the way
+   * may take a fresh key (`typeId`), and a filter written before it would name the dead one.
    */
   settleTypes(srcIds: Iterable<number>): void {
-    const before = this.createdTypes.length;
     for (const id of srcIds) this.typeId(id);
-    const template = this.dst.prepare('UPDATE page_types SET template = ? WHERE id = ?');
-    for (const [srcId, id] of this.types) {
-      if (!this.createdTypes.includes(id, before)) continue;
-      const t = this.src.prepare('SELECT template FROM page_types WHERE id = ?').get(srcId) as { template: string };
-      template.run(this.layout(t.template) ?? '[]', id);
-    }
+    this.writeTemplates();
   }
 
-  /** The target's id for a source page type; created from the source, template included, when missing. */
+  /**
+   * The target's id for a source page type; created from the source when missing. A created
+   * type's template is written once the map stands (`writeTemplates`) — its lists may name types
+   * that are created only for them.
+   */
   typeId(srcId: number): number {
     const known = this.types.get(srcId);
     if (known !== undefined) return known;
@@ -183,13 +183,30 @@ export class SeasonMatcher {
       const sort = (this.dst.prepare('SELECT COALESCE(MAX(sort_order) + 1, 0) AS n FROM page_types').get() as { n: number }).n;
       id = Number(
         this.dst
-          .prepare('INSERT INTO page_types (key, name, plural, icon, color, template, builtin, sort_order) VALUES (?, ?, ?, ?, ?, ?, 0, ?)')
-          .run(key, t.name, t.plural, t.icon, t.color, this.layout(t.template) ?? '[]', sort).lastInsertRowid,
+          .prepare("INSERT INTO page_types (key, name, plural, icon, color, template, builtin, sort_order) VALUES (?, ?, ?, ?, ?, '[]', 0, ?)")
+          .run(key, t.name, t.plural, t.icon, t.color, sort).lastInsertRowid,
       );
       this.createdTypes.push(id);
+      this.unwritten.push([srcId, id]);
     }
     this.types.set(srcId, id);
     return id;
+  }
+
+  /** Templates of the types created so far; one may create more through its lists, written in turn. */
+  private writeTemplates(): void {
+    if (this.writing) return;
+    this.writing = true;
+    try {
+      const write = this.dst.prepare('UPDATE page_types SET template = ? WHERE id = ?');
+      for (let next = this.unwritten.shift(); next; next = this.unwritten.shift()) {
+        const [srcId, id] = next;
+        const t = this.src.prepare('SELECT template FROM page_types WHERE id = ?').get(srcId) as { template: string };
+        write.run(this.layout(t.template) ?? '[]', id);
+      }
+    } finally {
+      this.writing = false;
+    }
   }
 
   /** The target's live key for a source type key, creating nothing; null where no live type there answers. */
@@ -201,9 +218,23 @@ export class SeasonMatcher {
   }
 
   /**
-   * A stored layout or template with its Unterseiten type filters pointed at the target's keys; a
-   * key no live target type answers to is dropped. Read tolerantly: whatever does not parse
-   * travels as it is, like any other text.
+   * A list's type in the target: a live source type is mapped — created there if need be, so the
+   * list keeps meaning what it meant; a trashed one maps onto a live match only. A key nothing
+   * answers to stays as it is: it lists nothing on either side.
+   */
+  private filterKey(srcKey: string): string {
+    const t = this.src.prepare('SELECT * FROM page_types WHERE key = ?').get(srcKey) as unknown as TypeRow | undefined;
+    if (t && !t.deleted_at) {
+      this.typeId(t.id);
+      return this.keys.get(srcKey)!;
+    }
+    return this.typeKey(srcKey) ?? srcKey;
+  }
+
+  /**
+   * A stored layout or template with its Unterseiten type filters pointed at the target's types
+   * (`filterKey`). A filter is never left empty, which would read as „every type". Read
+   * tolerantly: whatever does not parse travels as it is, like any other text.
    */
   layout(raw: string | null): string | null {
     if (raw === null) return null;
@@ -213,16 +244,21 @@ export class SeasonMatcher {
       const b = { ...(v as Record<string, unknown>) };
       const config = b.config as { typeFilter?: unknown } | undefined;
       if (config && Array.isArray(config.typeFilter)) {
-        b.config = { ...config, typeFilter: config.typeFilter.flatMap((k) => (typeof k === 'string' ? (this.typeKey(k) ?? []) : [])) };
+        const keys = [...new Set(config.typeFilter.flatMap((k) => (typeof k === 'string' ? [this.filterKey(k)] : [])))];
+        if (keys.length) b.config = { ...config, typeFilter: keys };
+        else if (!config.typeFilter.length) b.config = Object.fromEntries(Object.entries(config).filter(([k]) => k !== 'typeFilter'));
       }
       if (Array.isArray(b.children)) b.children = b.children.map(walk);
       return b;
     };
+    let out: string;
     try {
-      return JSON.stringify(walk(JSON.parse(raw)));
+      out = JSON.stringify(walk(JSON.parse(raw)));
     } catch {
       return raw;
     }
+    this.writeTemplates();
+    return out;
   }
 
   /* ---------- custom columns ---------- */

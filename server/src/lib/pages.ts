@@ -315,12 +315,24 @@ const count = (db: Database, sql: string, ...args: Array<string | number>): numb
  * of a kind it has no Bereich for, or a text whose Notiz it lacks. A blank text shows nothing
  * either way, so it does not count.
  */
-export function hiddenBy(db: Database, pageId: number, layout: readonly Bereich[]): string | null {
+export function hiddenBy(
+  db: Database,
+  pageId: number,
+  layout: readonly Bereich[],
+  leaving: ReadonlyMap<string, readonly number[]> = new Map(),
+): string | null {
   const flat = flatBereiche(layout);
+  // Rows on their way off the page (`leaving`, by table) need no Bereich here.
+  const gone = (table: string): string => JSON.stringify(leaving.get(table) ?? []);
   for (const table of ITEM_TABLES) {
     const kind = KIND_OF_TABLE[table];
     if (flat.some((b) => b.kind === kind)) continue;
-    const n = count(db, `SELECT COUNT(*) AS n FROM ${table} WHERE page_id = ? AND deleted_at IS NULL`, pageId);
+    const n = count(
+      db,
+      `SELECT COUNT(*) AS n FROM ${table} WHERE page_id = ? AND deleted_at IS NULL AND id NOT IN (SELECT value FROM json_each(?))`,
+      pageId,
+      gone(table),
+    );
     if (n > 0) {
       return `Auf der Seite liegen noch ${n} ${n === 1 ? 'Eintrag' : 'Einträge'} für „${KIND_META[kind].label}“ — ohne einen solchen Bereich wären sie nicht mehr zu sehen.`;
     }
@@ -329,9 +341,10 @@ export function hiddenBy(db: Database, pageId: number, layout: readonly Bereich[
   const texts = count(
     db,
     `SELECT COUNT(*) AS n FROM texts WHERE page_id = ? AND deleted_at IS NULL AND TRIM(COALESCE(body, '')) <> ''
-        AND bereich_key NOT IN (SELECT value FROM json_each(?))`,
+        AND bereich_key NOT IN (SELECT value FROM json_each(?)) AND id NOT IN (SELECT value FROM json_each(?))`,
     pageId,
     notes,
+    gone('texts'),
   );
   if (texts > 0) return 'Eine Notiz mit Text hätte keinen Bereich mehr.';
   const unlisted = unlistedChildTypes(db, pageId, layout);

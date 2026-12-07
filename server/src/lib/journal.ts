@@ -1,10 +1,10 @@
 import { randomBytes } from 'node:crypto';
 import { seasonById, seasonDb } from '../db';
 import { flatBereiche, withoutBereich } from './bereiche';
-import { getPage, hiddenBy, layoutOf, movePage, writeLayout, type PageRef } from './pages';
+import { ensureVisible, freezeFollowers, getPage, hiddenBy, layoutOf, movePage, parseLayout, writeLayout, type PageRef } from './pages';
 import { HttpError } from './query';
 import { transaction, type Database, type SqlValue } from './sqlite';
-import { BATCHED_TABLES, blockingPage, untrash } from './trash';
+import { BATCHED_TABLES, batchPages, blockingPage, untrash } from './trash';
 
 /**
  * `undo_journal`: the inverse of a multi-row change, stored under a token the client's undo sends
@@ -168,6 +168,7 @@ function applyInverse(db: Database, token: string, ops: readonly JournalOp[]): v
   db.exec('PRAGMA defer_foreign_keys = ON');
   const pages = new Set<number>();
   const tables = new Set<string>();
+  const untrashed = new Set<number>();
   // Every page the undo puts something back onto must still be live: a row brought back onto a
   // trashed page would be live content nobody can see, outside that page's batch.
   const live = (id: unknown): boolean => getPage(db, id)?.deleted_at === null;
@@ -188,6 +189,12 @@ function applyInverse(db: Database, token: string, ops: readonly JournalOp[]): v
   }
   for (const op of [...ops].reverse()) {
     if (op.op === 'set') {
+      if (op.table === 'page_types' && typeof op.set.template === 'string') {
+        // The template rule, as for any template edit: a follower the old template would hide
+        // content on — whether it followed all along or was made since — keeps the current one.
+        const now = db.prepare('SELECT template FROM page_types WHERE id = ?').get(op.id) as { template: string };
+        freezeFollowers(db, op.id, parseLayout(now.template), parseLayout(op.set.template));
+      }
       const cols = Object.keys(op.set);
       db.prepare(
         `UPDATE ${op.table} SET ${cols.map((c) => `${c} = ?`).join(', ')}, updated_at = datetime('now', 'localtime') WHERE id = ?`,
@@ -202,10 +209,14 @@ function applyInverse(db: Database, token: string, ops: readonly JournalOp[]): v
     } else if (op.op === 'place') {
       movePage(db, op.id, op.parent_id, op.index, op.refs);
     } else if (op.op === 'untrash') {
+      for (const id of batchPages(db, op.batch)) untrashed.add(id);
       untrash(db, op.batch);
     }
   }
   settleTasks(db, ops.flatMap((op) => (op.op === 'set' && op.table === 'tasks' ? [op.id] : [])));
+  // After the layouts are back: what came out of the Papierkorb gets a Bereich where it has none,
+  // as a restore gives it.
+  for (const id of untrashed) if (getPage(db, id)?.deleted_at === null) ensureVisible(db, id);
   // Last, once the rows the change made are gone: only then is it known what still needs them.
   for (const op of ops) if (op.op === 'unappend') unappend(db, op.page, op.keys);
   for (const op of ops) {

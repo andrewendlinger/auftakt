@@ -1533,6 +1533,26 @@ try {
     check('its token undoes it', (await ok('GET', `/types/${type.id}`)).template === adopted.before.template && (await ok('GET', `/pages/${full.id}`)).layout === frozen.layout);
     const wrongType = await req('POST', `/types/${type.id}/adopt`, { page_id: ROOT });
     check('a page of another type cannot be adopted', wrongType.status === 400, String(wrongType.status));
+
+    // Undoing an adoption writes the old template back: a follower with content only the adopted
+    // template shows — one following it all along, or made since — keeps that one as its own.
+    const plain = [bereich('notiz1', 'notiz', 0, 12, 0)];
+    const withLinks = [...plain, bereich('links', 'links', 0, 6, 1)];
+    const lean = await ok('POST', '/types', { name: 'Schlicht', plural: 'Schlichte', color: '#556677', template: plain });
+    const leanPage = (name) => ok('POST', '/pages', { type_id: lean.id, parent_id: ROOT, name });
+    const model = await leanPage('Schlicht-Vorbild');
+    const follower = await leanPage('Schlicht-Folger');
+    await ok('PATCH', `/pages/${model.id}`, { layout: withLinks });
+    const adoptLinks = await ok('POST', `/types/${lean.id}/adopt`, { page_id: model.id });
+    const later = await leanPage('Schlicht-danach');
+    await ok('POST', '/links', { page_id: follower.id, label: 'am Folger', url: 'https://e.org/f' });
+    await ok('POST', '/links', { page_id: later.id, label: 'am Späteren', url: 'https://e.org/s' });
+    const undoAdopt = await req('POST', `/transfer/${adoptLinks.token}/undo`);
+    check('an adoption undoes though followers have content only it shows', undoAdopt.status === 200, `${undoAdopt.status} ${JSON.stringify(undoAdopt.body)}`);
+    const showsLinks = async (id) => JSON.parse((await ok('GET', `/pages/${id}`)).layout ?? '[]').some((b) => b.kind === 'links');
+    check('…the old template is back', !JSON.parse((await ok('GET', `/types/${lean.id}`)).template).some((b) => b.kind === 'links'));
+    check('…and a follower holding links keeps the adopted template as its own layout', await showsLinks(follower.id));
+    check('…a page made since the adoption too', await showsLinks(later.id));
   }
 
   // ------------------------------------------------------------- bereich_key placement (SPEC §1)
@@ -2156,9 +2176,8 @@ try {
 
   // ------------------------------------------- cross-season type filters (M3-C1 review)
   // Unterseiten lists name types by key. Across seasons a key can be dead in the target — held by
-  // a type in its Papierkorb, so the arriving type gets a fresh one — or name a type that never
-  // comes along. Every carried page's type is settled before any layout or template is written,
-  // and a key no live target type answers to is dropped.
+  // a type in its Papierkorb, so the arriving type gets a fresh one — or name a type no carried
+  // page has, which comes along for the list's sake.
   console.log('\n== type filters follow the target’s live types across seasons (M3-C1 review)');
   {
     const club = await ok('POST', '/types', { name: 'Club3', plural: 'Club3s', color: '#be123c' });
@@ -2181,7 +2200,7 @@ try {
     const vThere = await ok('GET', `/pages/${copied.id}`, undefined, WH);
     check('the copied page’s own list follows its subpage to that key', JSON.stringify(filterOf(vThere.layout)) === JSON.stringify([fresh?.key]), String(vThere.layout));
     const halleThere = wTypes.find((t) => t.key === halle.key);
-    check('a created type’s template does too, and drops a type that never came along', JSON.stringify(filterOf(halleThere?.template ?? '[]')) === JSON.stringify([fresh?.key]), String(halleThere?.template));
+    check('a created type’s template does too, and a type it lists comes along', JSON.stringify(filterOf(halleThere?.template ?? '[]')) === JSON.stringify([fresh?.key, saal.key]) && wTypes.some((t) => t.key === saal.key), String(halleThere?.template));
   }
 
   // ------------------------------------------- done ⇔ erledigt_am across seasons (M3-C1 review)
@@ -2338,6 +2357,174 @@ try {
     check('a move whose source side fails still answers 201, with sourceError and no token', r.status === 201 && /erzwungener Fehler/.test(r.body?.sourceError ?? '') && r.body?.token === null, `${r.status} ${JSON.stringify(r.body)}`);
     check('…the target has the page', (await ok('GET', '/pages', undefined, FH)).some((p) => p.id === r.body?.id && p.name === 'Halb-Seite'));
     check('…and the source still has it, live', (await ok('GET', `/pages/${half.id}`)).deleted_at === null && !(await ok('GET', '/deleted')).some((b) => b.reason === 'moved-out' && b.root.id === half.id));
+  }
+
+  // ------------------------------------------- an undo's untrash repairs visibility (full review)
+  // What an undo brings back from the Papierkorb must have somewhere to show, as with a restore:
+  // a row whose Bereich was removed since gets one, a page whose list on its parent went too gets
+  // that back.
+  console.log('\n== an undo brings rows and pages back visible, as a restore does (full review)');
+  {
+    const V = await ok('POST', '/seasons', { label: 'Sichtbar-Ziel' });
+    const shows = async (pageId, test) => {
+      const page = await ok('GET', `/pages/${pageId}`);
+      const layout = JSON.parse(page.layout ?? (await ok('GET', `/types/${page.type_id}`)).template);
+      return layout.flatMap((b) => [b, ...(b.children ?? [])]).some(test);
+    };
+    const holder = await projectPage((await artistPage('Sichtbar-Künstler')).id, 'Sichtbar-Projekt');
+    const contact = await ok('POST', '/contacts', { page_id: holder.id, name: 'Sichtbar-Kontakt' });
+    const movedContact = await ok('POST', '/transfer', { what: { kind: 'contact', id: contact.id }, to: { season: V.id }, mode: 'move' });
+    const template = JSON.parse((await ok('GET', `/types/${TYPE.projekt}`)).template);
+    await ok('PATCH', `/pages/${holder.id}`, { layout: template.filter((b) => b.kind !== 'kontakte') });
+    const undoContact = await req('POST', `/transfer/${movedContact.token}/undo`);
+    check('a contact comes back by undo after its emptied Bereich was removed', undoContact.status === 200 && (await ok('GET', `/contacts/${contact.id}`)).deleted_at === null, `${undoContact.status} ${JSON.stringify(undoContact.body)}`);
+    check('…with a Kontakte Bereich to show it', await shows(holder.id, (b) => b.kind === 'kontakte'));
+
+    const zelt = await ok('POST', '/types', { name: 'Zelt', plural: 'Zelte', color: '#9a3412' });
+    const tent = await ok('POST', '/pages', { type_id: zelt.id, parent_id: ROOT, name: 'Sichtbar-Zelt' });
+    const movedTent = await ok('POST', '/transfer', { what: { kind: 'page', id: tent.id }, to: { season: V.id }, mode: 'move' });
+    const rootLayout = JSON.parse((await ok('GET', `/pages/${ROOT}`)).layout ?? '[]');
+    const tentList = rootLayout.find((b) => b.kind === 'unterseiten' && b.config?.typeFilter?.includes(zelt.key));
+    await ok('DELETE', `/pages/${ROOT}/bereiche/${tentList.key}`, { entries: 'delete' });
+    const undoTent = await req('POST', `/transfer/${movedTent.token}/undo`);
+    check('a page comes back by undo after its emptied list on the root was removed', undoTent.status === 200 && (await ok('GET', `/pages/${tent.id}`)).deleted_at === null, `${undoTent.status} ${JSON.stringify(undoTent.body)}`);
+    check('…and the root lists it again', await shows(ROOT, (b) => b.kind === 'unterseiten' && (!b.config?.typeFilter || b.config.typeFilter.includes(zelt.key))));
+  }
+
+  // ------------------------------------------- a Bereich move the source refuses (full review)
+  // A Bereich leaving the source must leave nothing there unseen — refused before the target is
+  // written, exactly as within one season.
+  console.log('\n== a cross-season Bereich move the source cannot spare is refused up front (full review)');
+  {
+    const K = await ok('POST', '/seasons', { label: 'Bereich-Weigerung' });
+    const KH = { 'x-auftakt-season': String(K.id) };
+    const effective = async (id, headers) => {
+      const page = await ok('GET', `/pages/${id}`, undefined, headers);
+      return JSON.parse(page.layout ?? (await ok('GET', `/types/${page.type_id}`, undefined, headers)).template);
+    };
+    const kRoot = (await ok('GET', '/pages', undefined, KH)).find((p) => p.parent_id === null);
+    const keysBefore = (await effective(kRoot.id, KH)).map((b) => b.key).join();
+    const list = (await effective(ROOT)).find((b) => b.kind === 'unterseiten' && b.config?.typeFilter?.includes('kuenstler'));
+    const refused = await req('POST', '/transfer', { what: { kind: 'bereich', page_id: ROOT, key: list.key }, to: { season: K.id }, mode: 'move' });
+    check('moving the root’s only Künstler list away is refused (409)', refused.status === 409, `${refused.status} ${JSON.stringify(refused.body)}`);
+    check('…before the target is written', (await effective(kRoot.id, KH)).map((b) => b.key).join() === keysBefore);
+    check('…and the source keeps it', (await effective(ROOT)).some((b) => b.key === list.key));
+  }
+
+  // ------------------------------------------- a list of a type nobody carried (full review)
+  // An Unterseiten list keeps meaning the same types across seasons: a type it lists that the
+  // target lacks is created there — never a filter emptied into „every type".
+  console.log('\n== a carried list keeps its type filter, creating the type it lists (full review)');
+  {
+    const ort = await ok('POST', '/types', { name: 'Ort', plural: 'Orte', color: '#123456' });
+    const holder = await projectPage((await artistPage('Orte-Künstler')).id, 'Orte-Projekt');
+    const template = JSON.parse((await ok('GET', `/types/${TYPE.projekt}`)).template);
+    const ortList = { key: 'orte', kind: 'unterseiten', x: 0, w: 12, y: 99, title: 'Orte', config: { typeFilter: [ort.key] } };
+    await ok('PATCH', `/pages/${holder.id}`, { layout: [...template, ortList] });
+    const filterIn = (layout, key) => JSON.parse(layout ?? '[]').find((b) => b.key === key)?.config?.typeFilter;
+
+    const O = await ok('POST', '/seasons', { label: 'Orte-Ziel' });
+    const OH = { 'x-auftakt-season': String(O.id) };
+    const oRoot = (await ok('GET', '/pages', undefined, OH)).find((p) => p.parent_id === null);
+    const copied = await ok('POST', '/transfer', { what: { kind: 'bereich', page_id: holder.id, key: 'orte' }, to: { season: O.id, page_id: oRoot.id }, mode: 'copy' });
+    const there = filterIn((await ok('GET', `/pages/${oRoot.id}`, undefined, OH)).layout, copied.key);
+    check('a copied list keeps filtering on its type', JSON.stringify(there) === JSON.stringify([ort.key]), JSON.stringify(there));
+    check('…which the target gets', copied.created_types.length === 1 && (await ok('GET', '/types', undefined, OH)).some((t) => t.key === ort.key), JSON.stringify(copied.created_types));
+    await ok('POST', `/transfer/${copied.token}/undo`);
+    check('…and loses again with the undo while nothing uses it', !(await ok('GET', '/types', undefined, OH)).some((t) => t.key === ort.key));
+
+    const fresh = await ok('POST', '/seasons', { label: 'Orte-Saison', pages_from: { season: 1, page_ids: [holder.id] } });
+    const FH = { 'x-auftakt-season': String(fresh.id) };
+    const copiedPage = (await ok('GET', '/pages', undefined, FH)).find((p) => p.name === 'Orte-Projekt');
+    check('Neue Saison without the setup keeps a picked page’s list on a type it did not pick', JSON.stringify(filterIn(copiedPage?.layout, 'orte')) === JSON.stringify([ort.key]) && (await ok('GET', '/types', undefined, FH)).some((t) => t.key === ort.key), String(copiedPage?.layout));
+  }
+
+  // ------------------------------------------- Bereich batches outlived by their page (full review)
+  // A Bereich batch restores onto its page. Purging the page takes the batch's rows with it — and
+  // then the batch, which could only come back as an empty entry pointing nowhere. The shapes the
+  // conversion writes (a links list rooted at its page, a Notiz rooted at its text, kept forever)
+  // are planted on disk.
+  console.log('\n== purging a page takes the Bereich batches only it could restore (full review)');
+  {
+    const G = await ok('POST', '/seasons', { label: 'Geister-Ziel' });
+    const host = await projectPage((await artistPage('Geist-Künstler')).id, 'Geist-Projekt');
+    const template = JSON.parse((await ok('GET', `/types/${TYPE.projekt}`)).template);
+    await ok('PATCH', `/pages/${host.id}`, { layout: [...template, { key: 'k2', kind: 'kontakte', x: 0, w: 4, y: 50 }, { key: 'k3', kind: 'kontakte', x: 4, w: 4, y: 50 }] });
+    await ok('POST', '/contacts', { page_id: host.id, name: 'Geist-C2', bereich_key: 'k2' });
+    const removed = await ok('DELETE', `/pages/${host.id}/bereiche/k2`, { entries: 'delete' });
+    await ok('POST', '/transfer', { what: { kind: 'bereich', page_id: host.id, key: 'k3' }, to: { season: G.id }, mode: 'move' });
+    const emptyOut = (await ok('GET', '/deleted')).find((b) => b.reason === 'moved-out' && b.note?.bereich?.key === 'k3');
+
+    const plant = openDb(seasonFile('auftakt.db'));
+    const at = '2026-01-10 09:00:00';
+    const listBatch = Number(
+      plant
+        .prepare("INSERT INTO trash_batches (at, root_table, root_id, reason, note, expires, created_at, updated_at) VALUES (?, 'bereich', ?, 'delete', ?, 0, ?, ?)")
+        .run(at, host.id, JSON.stringify({ bereich: { key: 'cs901', kind: 'links', title: 'Alte Links' } }), at, at).lastInsertRowid,
+    );
+    plant.prepare("INSERT INTO links (page_id, bereich_key, label, url, deleted_at, del_batch) VALUES (?, 'cs901', 'Alt-Link', 'https://e.org/alt', ?, ?)").run(host.id, at, listBatch);
+    const text = Number(plant.prepare("INSERT INTO texts (page_id, bereich_key, body, deleted_at) VALUES (?, 'cs902', '<p>alt</p>', ?)").run(host.id, at).lastInsertRowid);
+    const textBatch = Number(
+      plant
+        .prepare("INSERT INTO trash_batches (at, root_table, root_id, reason, note, expires, created_at, updated_at) VALUES (?, 'texts', ?, 'delete', ?, 0, ?, ?)")
+        .run(at, text, JSON.stringify({ bereich: { key: 'cs902', kind: 'notiz', title: 'Alte Notiz' } }), at, at).lastInsertRowid,
+    );
+    plant.prepare('UPDATE texts SET del_batch = ? WHERE id = ?').run(textBatch, text);
+    plant.close();
+    const ghosts = [removed.batch, emptyOut?.id, listBatch, textBatch];
+    check('the Papierkorb lists the four Bereich batches of the page', ghosts.every((id) => (id ? true : false)) && (await ok('GET', '/deleted')).filter((b) => ghosts.includes(b.id)).length === 4, JSON.stringify(ghosts));
+
+    const pageBatch = (await ok('DELETE', `/pages/${host.id}`)).batch;
+    await ok('DELETE', `/trash/${pageBatch}`);
+    const left = (await ok('GET', '/deleted')).filter((b) => ghosts.includes(b.id));
+    check('purging the page leaves none of them behind as an empty entry', left.length === 0, JSON.stringify(left));
+    const disk = openDb(seasonFile('auftakt.db'), { readonly: true });
+    const rows = disk.prepare(`SELECT id FROM trash_batches WHERE id IN (${ghosts.map(Number).join(',')})`).all();
+    disk.close();
+    check('…nor on disk', rows.length === 0, JSON.stringify(rows));
+  }
+
+  // ------------------------------------------- built-in task columns stay (full review)
+  // The done rule rests on the Status column: a built-in column is never trashed by hand.
+  console.log('\n== a built-in task column cannot be deleted (full review)');
+  {
+    const columns = await ok('GET', '/custom-columns');
+    for (const key of ['status', 'priority']) {
+      const col = columns.find((c) => c.key === key);
+      const r = await req('DELETE', `/custom-columns/${col.id}`);
+      check(`deleting the built-in „${col.name}" column is refused (409)`, r.status === 409, `${r.status} ${JSON.stringify(r.body)}`);
+      check('…and it stays', (await ok('GET', `/custom-columns/${col.id}`)).deleted_at === null);
+    }
+    const own = await ok('POST', '/custom-columns', { name: 'Wegwerfspalte', type: 'text' });
+    check('a custom column still can be', (await req('DELETE', `/custom-columns/${own.id}`)).status === 200);
+  }
+
+  // ------------------------------------------- moving the done flag re-derives stamps (full review)
+  // erledigt_am belongs to the done status. Making another option the done one stamps the tasks
+  // that hold it now and unstamps those that no longer count as done — in the same write.
+  console.log('\n== a new done status re-derives erledigt_am (full review)');
+  {
+    const S = await ok('POST', '/seasons', { label: 'Status-Wechsel' });
+    const SH = { 'x-auftakt-season': String(S.id) };
+    const sRoot = (await ok('GET', '/pages', undefined, SH)).find((p) => p.parent_id === null);
+    const kType = (await ok('GET', '/types', undefined, SH)).find((t) => t.key === 'kuenstler');
+    const page = await ok('POST', '/pages', { type_id: kType.id, parent_id: sRoot.id, name: 'Status-Seite' }, SH);
+    const wasDone = await ok('POST', '/tasks', { page_id: page.id, title: 'war erledigt', status: 'done' }, SH);
+    const nowDone = await ok('POST', '/tasks', { page_id: page.id, title: 'wird erledigt', status: 'active' }, SH);
+    check('the fixture starts consistent', !!(await ok('GET', `/tasks/${wasDone.id}`, undefined, SH)).erledigt_am && (await ok('GET', `/tasks/${nowDone.id}`, undefined, SH)).erledigt_am === null);
+    const status = (await ok('GET', '/custom-columns', undefined, SH)).find((c) => c.key === 'status');
+    await ok('PATCH', `/custom-columns/${status.id}`, {
+      options: [
+        { value: 'new', label: 'Not Started', color: '#e2e8f0' },
+        { value: 'active', label: 'Fertig', color: '#dcfce7', done: true },
+        { value: 'done', label: 'Abgelegt', color: '#e5e7eb' },
+      ],
+    }, SH);
+    const after = async (id) => (await ok('GET', `/tasks/${id}`, undefined, SH)).erledigt_am;
+    const now = new Date();
+    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    check('a task whose status became the done one is stamped', (await after(nowDone.id))?.slice(0, 10) === today, String(await after(nowDone.id)));
+    check('…and one whose status stopped being it loses its stamp', (await after(wasDone.id)) === null, String(await after(wasDone.id)));
   }
 
   // ----------------------------------------------------------- per-window season routing
