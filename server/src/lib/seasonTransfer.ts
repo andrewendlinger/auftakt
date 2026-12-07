@@ -303,6 +303,7 @@ function placeAt(db: Database, pageId: number, parentId: number, index: number):
 export function transferAcross(src: Database, srcSeason: Season, what: What, to: AcrossTo, copy: boolean, include: Include): AcrossResult {
   const dst = seasonDb(to.season);
   const m = new SeasonMatcher(src, dst);
+  m.keepTrashedValues = !copy;
   const token = newToken();
 
   // Everything the source has to have is checked before the target is touched.
@@ -380,6 +381,11 @@ export function transferAcross(src: Database, srcSeason: Season, what: What, to:
       source = { table, id: what.id, note: {} };
     }
     for (const t of m.createdTypes) journal.createdSetup('page_types', t);
+    // The column before its batch: the undo drops them in this order, and the batch is in use until then.
+    for (const c of m.trashedColumns) {
+      journal.createdSetup('custom_columns', c.id);
+      journal.createdSetup('trash_batches', c.batch);
+    }
     journal.unappend(targetId, flatBereiche(layoutOf(dst, livePage(dst, targetId))).map((b) => b.key).filter((k) => !keysBefore.has(k)));
     journal.peer(srcSeason.id, 'target');
     journal.save(token);

@@ -38,6 +38,7 @@ interface ColumnRow {
   deletable: number;
   sort_order: number;
   deleted_at: string | null;
+  del_batch: number | null;
 }
 
 interface Option {
@@ -110,6 +111,13 @@ export class SeasonMatcher {
   readonly createdTypes: number[] = [];
   /** Custom columns the target did not have and got, by target id. */
   readonly createdColumns: number[] = [];
+  /**
+   * Columns created in the target's Papierkorb for values of a trashed source column (`columnId`,
+   * on a move), each with the batch it lies in.
+   */
+  readonly trashedColumns: Array<{ id: number; batch: number }> = [];
+  /** A move keeps the values of a column in the source's Papierkorb; a copy drops them. */
+  keepTrashedValues = false;
   private readonly types = new Map<number, number>();
   /** Source type key → target type key; differs only for a type matched by name. */
   private readonly keys = new Map<string, string>();
@@ -233,7 +241,8 @@ export class SeasonMatcher {
 
   /**
    * The target's id for a source custom column — by key, then by name and type, else created. A
-   * column in the source's Papierkorb maps only onto a live match: its values show nowhere there.
+   * column in the source's Papierkorb maps onto a live match, else — on a move — onto a copy of it
+   * in the target's Papierkorb (`trashedColumn`); a copy drops its values.
    */
   columnId(srcId: number): number | null {
     const known = this.columns.get(srcId);
@@ -244,12 +253,38 @@ export class SeasonMatcher {
       const hit = this.matchColumn(c);
       if (hit) id = hit.id;
       else if (!c.deleted_at) id = this.createColumn(c);
+      else if (this.keepTrashedValues) id = this.trashedColumn(c);
     }
     this.columns.set(srcId, id);
     return id;
   }
 
-  private createColumn(c: ColumnRow): number {
+  /**
+   * A trashed source column in the target's Papierkorb: one still lying there under its key since
+   * an earlier move, else a new one in a batch of its own that is purged when the source's is.
+   */
+  private trashedColumn(c: ColumnRow): number {
+    const earlier = this.dst
+      .prepare("SELECT id FROM custom_columns WHERE key = ? AND type = ? AND kind = 'custom' AND deleted_at IS NOT NULL AND del_batch IS NOT NULL")
+      .get(c.key, c.type) as { id: number } | undefined;
+    if (earlier) return earlier.id;
+    const id = this.createColumn(c, false);
+    const from = this.src.prepare('SELECT at, expires FROM trash_batches WHERE id = ?').get(c.del_batch) as { at: string; expires: number } | undefined;
+    const at = from?.at ?? c.deleted_at!;
+    const batch = Number(
+      this.dst
+        .prepare(
+          `INSERT INTO trash_batches (at, root_table, root_id, reason, expires, created_at, updated_at)
+           VALUES (?, 'custom_columns', ?, 'delete', ?, ?, ?)`,
+        )
+        .run(at, id, from?.expires ?? 1, at, at).lastInsertRowid,
+    );
+    this.dst.prepare('UPDATE custom_columns SET deleted_at = ?, del_batch = ? WHERE id = ?').run(at, batch, id);
+    this.trashedColumns.push({ id, batch });
+    return id;
+  }
+
+  private createColumn(c: ColumnRow, listed = true): number {
     const taken = !!this.dst.prepare('SELECT 1 FROM custom_columns WHERE key = ?').get(c.key);
     const sort = (this.dst.prepare('SELECT COALESCE(MAX(sort_order) + 1, 0) AS n FROM custom_columns').get() as { n: number }).n;
     const info = taken
@@ -260,7 +295,7 @@ export class SeasonMatcher {
           .prepare("INSERT INTO custom_columns (name, type, options, icon, key, kind, enabled, deletable, sort_order) VALUES (?, ?, ?, ?, ?, 'custom', ?, ?, ?)")
           .run(c.name, c.type, c.options, c.icon, c.key, c.enabled, c.deletable, sort);
     const id = Number(info.lastInsertRowid);
-    this.createdColumns.push(id);
+    if (listed) this.createdColumns.push(id);
     return id;
   }
 

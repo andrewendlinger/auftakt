@@ -4,7 +4,7 @@ import { flatBereiche, withoutBereich } from './bereiche';
 import { getPage, hiddenBy, layoutOf, movePage, writeLayout, type PageRef } from './pages';
 import { HttpError } from './query';
 import { transaction, type Database, type SqlValue } from './sqlite';
-import { blockingPage, untrash } from './trash';
+import { BATCHED_TABLES, blockingPage, untrash } from './trash';
 
 /**
  * `undo_journal`: the inverse of a multi-row change, stored under a token the client's undo sends
@@ -25,7 +25,7 @@ export type JournalOp =
   | { op: 'place'; id: number; expect_parent: number; parent_id: number; index: number; refs: PageRef[] }
   /** Bring a batch the change trashed back to live. */
   | { op: 'untrash'; batch: number }
-  /** Delete setup the change created (a page type) if it is unchanged and nothing uses it — else keep it. */
+  /** Delete setup the change created (a type, a column, its batch) if it is unchanged and nothing uses it — else keep it. */
   | { op: 'drop'; table: string; id: number; expect: Values }
   /** Take Bereiche the change appended to a page away again, each only while that hides nothing. */
   | { op: 'unappend'; page: number; keys: string[] }
@@ -227,6 +227,9 @@ function applyInverse(db: Database, token: string, ops: readonly JournalOp[]): v
 /** What still uses a row a `drop` would delete. */
 const IN_USE: Record<string, string> = {
   page_types: 'SELECT 1 FROM pages WHERE type_id = ?',
+  custom_columns: `SELECT 1 FROM tasks t, json_each(CASE WHEN json_valid(t.custom_values) THEN t.custom_values ELSE '{}' END) v
+                    WHERE v.key = CAST(? AS TEXT) AND v.value IS NOT NULL AND v.value <> ''`,
+  trash_batches: `SELECT 1 FROM (${BATCHED_TABLES.map((t) => `SELECT del_batch FROM ${t}`).join(' UNION ALL ')}) WHERE del_batch = ?`,
 };
 
 function unappend(db: Database, pageId: number, keys: readonly string[]): void {

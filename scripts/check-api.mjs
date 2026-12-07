@@ -2234,6 +2234,46 @@ try {
     check('…and is not also shown there by a reference', refs.length === 0, JSON.stringify(refs));
   }
 
+  // ------------------------------------------- a trashed column's values on a move (M3-C1 review)
+  // A moved task keeps everything, values of a column in the Papierkorb too: where the target has
+  // no live column for them, the column arrives in the target's Papierkorb, purged when the
+  // source's would be, and restoring it there brings the values back. A copy leaves them behind.
+  console.log('\n== a move carries the values of a trashed column into the target’s Papierkorb (M3-C1 review)');
+  {
+    const home = await artistPage('Altspalten-Quelle');
+    const column = await ok('POST', '/custom-columns', { name: 'Altspalte', type: 'text' });
+    const task = await ok('POST', '/tasks', { page_id: home.id, title: 'mit Altwert', custom_values: { [column.id]: 'alter Wert' } });
+    const copyTask = await ok('POST', '/tasks', { page_id: home.id, title: 'mit Altwert, kopiert', custom_values: { [column.id]: 'kopierter Wert' } });
+    const undoTask = await ok('POST', '/tasks', { page_id: home.id, title: 'mit Altwert, zurück', custom_values: { [column.id]: 'zurück' } });
+    const trashed = await ok('DELETE', `/custom-columns/${column.id}`);
+    const sourceBatch = (await ok('GET', '/deleted')).find((b) => b.id === trashed.batch);
+
+    const Y = await ok('POST', '/seasons', { label: 'Altspalten-Ziel' });
+    const YH = { 'x-auftakt-season': String(Y.id) };
+    const moved = await ok('POST', '/transfer', { what: { kind: 'task', id: task.id }, to: { season: Y.id }, mode: 'move' });
+    const inBin = (await ok('GET', '/deleted', undefined, YH)).find((b) => b.root.table === 'custom_columns' && b.root.label === 'Altspalte');
+    check('the column arrives in the target’s Papierkorb', !!inBin && !(await ok('GET', '/custom-columns', undefined, YH)).some((c) => c.name === 'Altspalte'), JSON.stringify(inBin));
+    check('…purged when the source’s would be', !!inBin && inBin.purge_at === sourceBatch?.purge_at, `${inBin?.purge_at} / ${sourceBatch?.purge_at}`);
+    await ok('POST', `/trash/${inBin.id}/restore`, undefined, YH);
+    const revived = (await ok('GET', '/custom-columns', undefined, YH)).find((c) => c.name === 'Altspalte');
+    const movedThere = await ok('GET', `/tasks/${moved.id}`, undefined, YH);
+    const values = typeof movedThere.custom_values === 'string' ? JSON.parse(movedThere.custom_values) : movedThere.custom_values;
+    check('…and restoring it there brings the value back', !!revived && values[String(revived.id)] === 'alter Wert', JSON.stringify([revived?.id, values]));
+
+    const Z = await ok('POST', '/seasons', { label: 'Altspalten-Kopie' });
+    const ZH = { 'x-auftakt-season': String(Z.id) };
+    await ok('POST', '/transfer', { what: { kind: 'task', id: copyTask.id }, to: { season: Z.id }, mode: 'copy' });
+    check('a copy leaves a trashed column’s values behind', !(await ok('GET', '/deleted', undefined, ZH)).some((b) => b.root.table === 'custom_columns'));
+    const undone = await ok('POST', '/transfer', { what: { kind: 'task', id: undoTask.id }, to: { season: Z.id }, mode: 'move' });
+    check('…a move into the same season brings it', (await ok('GET', '/deleted', undefined, ZH)).some((b) => b.root.table === 'custom_columns' && b.root.label === 'Altspalte'));
+    await ok('POST', `/transfer/${undone.token}/undo`);
+    const zdb = openDb(seasonFile(Z.file), { readonly: true });
+    const left = zdb.prepare("SELECT COUNT(*) AS n FROM custom_columns WHERE name = 'Altspalte'").get().n;
+    const batches = zdb.prepare("SELECT COUNT(*) AS n FROM trash_batches WHERE root_table = 'custom_columns'").get().n;
+    zdb.close();
+    check('…and its undo takes the column and its batch away again', left === 0 && batches === 0, JSON.stringify([left, batches]));
+  }
+
   // ----------------------------------------------------------- per-window season routing
   // A window pins its season and sends it with every request (X-Auftakt-Season, or ?season=);
   // no header means the registry default. Each assertion is one leg of that contract.
