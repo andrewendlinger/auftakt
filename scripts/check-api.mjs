@@ -116,16 +116,38 @@ let seasonScopeBare = null;
 let purge = {};
 let deepTree = [];
 /**
- * Same shape for the non-default-season sweep (PR50-07): planted before the restart,
- * backdated on disk, asserted around the second boot.
- * @type {Record<string, number | string>}
+ * The non-default-season sweep (PR50-07): planted on disk before the restart, asserted around the
+ * second boot.
+ * @type {{ seasonId: number, file: string, pageId: number }}
  */
-let sweep = {};
+let sweep = { seasonId: 0, file: '', pageId: 0 };
 
 function cleanup() {
   rmSync(dataDir, { recursive: true, force: true });
 }
 process.on('exit', cleanup);
+
+/*
+ * Generation 2 (the page tree) retired the artist/project model most sections below drive. Such a
+ * section is kept, not deleted — its port starts from the invariant it guards — and prints why it
+ * did not run.
+ */
+const PAGE_ROUTES = 'drives the artist/project routes generation 2 retired; ported with the page-tree routes (M3-B)';
+const SEASON_COPY = 'the season copy is rebuilt for the page tree (M3-B); until then copySeasonData refuses';
+const V1_CHAIN = 'a v1-chain step, frozen in legacy/v1.ts and reached only through the conversion (check:migrate)';
+const NO_SCOPED_COLUMNS = 'generation 2 has no per-page task columns: custom columns are season-wide';
+let skipped = 0;
+
+/**
+ * @param {string} reason
+ * @param {string} [what] names the part, for a skip inside a section that otherwise runs
+ * @returns {boolean} always true; typed wide so the block it guards still typechecks
+ */
+function skip(reason, what) {
+  skipped++;
+  console.log(`  skip  ${what ? `${what}: ` : ''}${reason}`);
+  return true;
+}
 
 try {
   await startServer();
@@ -134,7 +156,7 @@ try {
   // A column absent from `writable` is dropped silently — 200, value gone (CCL-24) — so assert
   // the drop.
   console.log('\n== writable allowlist (CCL-24)');
-  {
+  if (!skip(PAGE_ROUTES)) {
     const a = await ok('POST', '/artists', {
       name: 'Allowlist',
       deleted_at: '2020-01-01 00:00:00',
@@ -155,7 +177,7 @@ try {
   // `layout` is on both allowlists, stored as JSON text via `jsonColumns` and read back unparsed
   // (`parseEntityLayout`). `null` must survive as SQL NULL, the "never arranged" sentinel.
   console.log('\n== an entity carries its own layout (WP-25)');
-  {
+  if (!skip(PAGE_ROUTES)) {
     const entries = [{ key: 'termine', width: 'half' }, { key: 'aufgaben', width: 'full' }];
     const owner = await ok('POST', '/artists', { name: 'Anordnung' });
     for (const [path, create] of [
@@ -181,7 +203,7 @@ try {
   // is silent (CCL-24). `null` — "follows the season default" — must survive as SQL NULL, or a
   // reset would store an empty map that stops following Einstellungen.
   console.log('\n== an entity carries its own task columns (WP-59)');
-  {
+  if (!skip(NO_SCOPED_COLUMNS)) {
     const map = { due: false, 'custom:99': true };
     const owner = await ok('POST', '/artists', { name: 'Spaltenwahl' });
     for (const [path, create] of [
@@ -209,7 +231,7 @@ try {
   // ------------------------------------------------------------------ colour validation (CCL-12)
   // Keyed off `writable.includes('color')` in the factory, so this covers every table at once.
   console.log('\n== colours are validated on write (CCL-12)');
-  {
+  if (!skip(PAGE_ROUTES)) {
     const bad = await req('POST', '/artists', { name: 'Farbe', color: 'rot' });
     check('a non-hex colour is refused on create', bad.status === 400, String(bad.status));
     check('…with a German message', /Hex-Wert/.test(bad.body?.error ?? ''), bad.body?.error);
@@ -240,7 +262,7 @@ try {
   // ------------------------------------------------------------------ list filters (SRV-09)
   // An invalid filter must not fail *open* (every row), and a repeated param must not 500.
   console.log('\n== list filter params (SRV-09)');
-  {
+  if (!skip(PAGE_ROUTES)) {
     const artist = await ok('POST', '/artists', { name: 'Filter' });
     await ok('POST', '/contacts', { artist_id: artist.id, name: 'Kontakt A' });
     const scoped = await ok('GET', `/contacts?artist_id=${artist.id}`);
@@ -263,7 +285,7 @@ try {
   // `scope=season` lists them: an equality filter cannot say "no parent", and `?season=` is
   // already the window pin.
   console.log('\n== season scope: parentless contacts, events and links (WP-47)');
-  {
+  if (!skip('generation 2 has no parentless rows: season-level rows sit on the root page')) {
     const artist = await ok('POST', '/artists', { name: 'Saison-Ebene' });
     const project = await ok('POST', '/projects', { artist_id: artist.id, name: 'Saison-Projekt', code: 'SZ1' });
     const cases = [
@@ -300,7 +322,7 @@ try {
   // `crud.ts` mounts it wherever `sort_order` is client-writable — a coupling typecheck cannot
   // see, so dropping `sort_order` from `writable` would silently 404 the drag handles.
   console.log('\n== /reorder is mounted wherever sort_order is writable (WP-35)');
-  {
+  if (!skip(PAGE_ROUTES)) {
     const artist = await ok('POST', '/artists', { name: 'Sortierbar' });
     const made = [];
     for (const name of ['Erster', 'Zweiter', 'Dritter']) {
@@ -345,7 +367,7 @@ try {
   // write and never renders `notes`. The query returns `unknown[]`, so `e.*` would still compile.
   // Here, not in check:dates, whose per-zone count is documented (docs/ARCHITECTURE.md).
   console.log('\n== the dashboard ships no event notes (WP-33)');
-  {
+  if (!skip(PAGE_ROUTES)) {
     const artist = await ok('POST', '/artists', { name: 'Dashboard' });
     await ok('POST', '/events', {
       artist_id: artist.id,
@@ -386,12 +408,17 @@ try {
 
     // The saved layout is a *second* store beside the standard new pages inherit (WP-31): writing
     // one leaves the other alone, and it must be on ARRAY_KEYS or it round-trips as a string.
-    const entries = [{ key: 'termine', width: 'half' }];
-    const saved = await ok('PATCH', '/settings', { artist_layout_saved: entries });
-    check('a saved layout round-trips parsed', JSON.stringify(saved.artist_layout_saved) === JSON.stringify(entries), JSON.stringify(saved.artist_layout_saved));
-    check('…and left the standard alone', saved.artist_layout === undefined, JSON.stringify(saved.artist_layout));
-    const savedScalar = await req('PATCH', '/settings', { project_layout_saved: 'nonsense' });
-    check('a scalar saved layout is refused', savedScalar.status === 400, String(savedScalar.status));
+    if (!skip("generation 2 keeps one stored arrangement per page type, its template", 'the saved layouts (WP-31)')) {
+      const entries = [{ key: 'termine', width: 'half' }];
+      const saved = await ok('PATCH', '/settings', { artist_layout_saved: entries });
+      check('a saved layout round-trips parsed', JSON.stringify(saved.artist_layout_saved) === JSON.stringify(entries), JSON.stringify(saved.artist_layout_saved));
+      check('…and left the standard alone', saved.artist_layout === undefined, JSON.stringify(saved.artist_layout));
+      const savedScalar = await req('PATCH', '/settings', { project_layout_saved: 'nonsense' });
+      check('a scalar saved layout is refused', savedScalar.status === 400, String(savedScalar.status));
+    }
+    // …so its keys are unlisted now, and a stale client writing one stores nothing.
+    const retired = await ok('PATCH', '/settings', { artist_layout_saved: [], project_layout: [] });
+    check('a retired layout key is dropped like any unlisted one', retired.artist_layout_saved === undefined && retired.project_layout === undefined, JSON.stringify([retired.artist_layout_saved, retired.project_layout]));
   }
 
   // --------------------------------------------------------------- announcements (WP-63)
@@ -601,7 +628,7 @@ try {
   // The two-level rule is an API invariant, enforced only here — see migrateFlattenDeepSubtasks
   // in db.ts for the back door that raw SQL used to leave open.
   console.log('\n== task parent_id rules (SRV-11, FIX-10)');
-  {
+  if (!skip(PAGE_ROUTES)) {
     const artist = await ok('POST', '/artists', { name: 'Baum' });
     const root = await ok('POST', '/tasks', { title: 'Wurzel', artist_id: artist.id });
     const child = await ok('POST', '/tasks', { title: 'Kind', artist_id: artist.id, parent_id: root.id });
@@ -619,7 +646,7 @@ try {
 
   // ------------------------------------------------------------- delete/restore (SRV-13, FIX-08)
   console.log('\n== delete & restore semantics (SRV-13, FIX-08)');
-  {
+  if (!skip(PAGE_ROUTES)) {
     const artist = await ok('POST', '/artists', { name: 'Papierkorb' });
     const first = await ok('DELETE', `/artists/${artist.id}`);
     check('a delete reports that it removed the row', first.deleted === true);
@@ -638,7 +665,7 @@ try {
   // The numbers behind „Löschen" on an artist or project: a soft delete, so the count is what
   // stops being visible, skipping rows already in the Papierkorb.
   console.log('\n== delete preview counts live descendants only (WP-34)');
-  {
+  if (!skip(PAGE_ROUTES)) {
     const artist = await ok('POST', '/artists', { name: 'Vorschau' });
     const keep = await ok('POST', '/projects', { artist_id: artist.id, name: 'Bleibt', code: 'V1' });
     const gone = await ok('POST', '/projects', { artist_id: artist.id, name: 'Schon weg', code: 'V2' });
@@ -675,7 +702,7 @@ try {
   // Projects go through `parentLive` like every hit type, or one under a trashed artist stays
   // findable — the dead end SHL-07 closed elsewhere.
   console.log('\n== search drops projects whose artist is in the trash (WP-34)');
-  {
+  if (!skip(PAGE_ROUTES)) {
     const artist = await ok('POST', '/artists', { name: 'Suchbar' });
     await ok('POST', '/projects', { artist_id: artist.id, name: 'Suchprojekt', code: 'SUCH1' });
     const before = await ok('GET', '/search?q=SUCH1');
@@ -690,7 +717,7 @@ try {
   // The same hole one layer down: `/projects` and `/projects/:id` feed the project page and
   // „Verschieben", and must hide a project whose artist is trashed.
   console.log('\n== projects leave the live reads with their artist (WP-34)');
-  {
+  if (!skip(PAGE_ROUTES)) {
     const artist = await ok('POST', '/artists', { name: 'Verwaist' });
     const project = await ok('POST', '/projects', { artist_id: artist.id, name: 'Waise', code: 'W1' });
     const listed = async () => (await ok('GET', '/projects')).some((p) => p.id === project.id);
@@ -713,7 +740,7 @@ try {
   // Kennzahlen on the landing page: `seasonStats` is a bare COUNT with no `parentLive`, so the
   // artist-liveness test is spelled out — or a trashed artist's Projekte still count.
   console.log('\n== the season card drops an artist and its projects together (WP-34)');
-  {
+  if (!skip(PAGE_ROUTES)) {
     const seasonId = (await ok('GET', '/seasons')).activeId;
     const stats = async () => (await ok('GET', '/seasons/stats'))[seasonId];
     const artist = await ok('POST', '/artists', { name: 'Kennzahl' });
@@ -732,7 +759,7 @@ try {
   // hidden. It must match `SERVER_DEFAULT_RULES` (TaskTable.tsx), or `canDrop` refuses drops the
   // server considers ties (TTU-07). Renamed options prove priority is ignored by name too.
   console.log('\n== the baseline order is the manual order (WP-32, was TTU-11)');
-  {
+  if (!skip(PAGE_ROUTES)) {
     const artist = await ok('POST', '/artists', { name: 'Reihenfolge' });
     const cols = await ok('GET', '/custom-columns');
     const priority = cols.find((c) => c.key === 'priority');
@@ -774,7 +801,7 @@ try {
   // A new task tied at sort_order 0 with every never-dragged sibling and the id tiebreak put it
   // last; the transform stamps it below its scope's minimum.
   console.log('\n== a new task lands on top (WP-32)');
-  {
+  if (!skip(PAGE_ROUTES)) {
     const artist = await ok('POST', '/artists', { name: 'Obenauf' });
     const project = await ok('POST', '/projects', {
       code: 'OBEN',
@@ -873,7 +900,7 @@ try {
   // An ordinal means nothing outside its own list (the destination is 0..n-1, the source counts
   // down from 0), so a move re-places the task.
   console.log('\n== a move places the task, and undo puts the slot back (WP-32)');
-  {
+  if (!skip(PAGE_ROUTES)) {
     const artist = await ok('POST', '/artists', { name: 'Umzug' });
     const from = await ok('POST', '/projects', { code: 'VON', name: 'Quelle', artist_id: artist.id });
     const to = await ok('POST', '/projects', { code: 'NACH', name: 'Ziel', artist_id: artist.id });
@@ -925,7 +952,7 @@ try {
   // Archiv, .xlsx and the print sheets render listTasks output verbatim and span several lists,
   // where a per-list ordinal interleaves them by position-within-their-own-project.
   console.log('\n== ?order=due orders by deadline, not by the per-list ordinal (WP-32)');
-  {
+  if (!skip(PAGE_ROUTES)) {
     const artist = await ok('POST', '/artists', { name: 'Fristen' });
     const p1 = await ok('POST', '/projects', { code: 'FR1', name: 'Früh', artist_id: artist.id });
     const p2 = await ok('POST', '/projects', { code: 'FR2', name: 'Spät', artist_id: artist.id });
@@ -949,7 +976,7 @@ try {
   // A task column's owner is spelled twice — `scope`, which lists filter on, and the FK, which the
   // cascade, trash and copy follow. One half without the other put the row where no list looks.
   console.log('\n== a column names its scope and its parent together (WP-51, #58)');
-  {
+  if (!skip(NO_SCOPED_COLUMNS)) {
     const artist = await ok('POST', '/artists', { name: 'Spalten-Künstler' });
     const other = await ok('POST', '/artists', { name: 'Anderer Künstler' });
     const project = await ok('POST', '/projects', { artist_id: artist.id, name: 'Spalten-Projekt', code: 'S1' });
@@ -1053,7 +1080,7 @@ try {
   // `includeEvents` forces artists along but NOT projects, so a project's event stays behind.
   // Copying it anyway (DBW-06) is invisible until a foreign_key_check or an export.
   console.log('\n== season copy leaves no dangling rows (DBW-06)');
-  {
+  if (!skip(SEASON_COPY)) {
     const artist = await ok('POST', '/artists', { name: 'Kopie' });
     const project = await ok('POST', '/projects', { artist_id: artist.id, name: 'Projekt', code: 'K1' });
     await ok('POST', '/events', { artist_id: artist.id, type: 'Auftritt', title: 'Termin am Künstler', start_at: '2026-09-01', all_day: 1 });
@@ -1094,7 +1121,7 @@ try {
   // includeEvents, and links with includeSettings (their placement lives in dashboard_layout).
   // Asserted on disk after the shutdown.
   console.log('\n== season copy carries season-level rows with their groups (WP-47)');
-  {
+  if (!skip(SEASON_COPY)) {
     const seasonEvent = (await ok('GET', '/events?scope=season')).find((e) => e.title === 'Saison-Termin');
     await ok('POST', '/links', { event_id: seasonEvent.id, label: 'Dokument am Saison-Termin', url: 'https://e.org/termin' });
 
@@ -1194,8 +1221,17 @@ try {
   {
     const s = await ok('POST', '/seasons', { label: 'Statistik' });
     const pin = { 'x-auftakt-season': String(s.id) };
-    await ok('POST', '/artists', { name: 'Stat A' }, pin);
-    await ok('POST', '/artists', { name: 'Stat B' }, pin);
+    // Two Künstler pages, written on disk until the page routes exist (M3-B). The server pools no
+    // handle for a season it only created, and SQLite serialises a second writer anyway.
+    {
+      const db = openDb(seasonFile(s.file));
+      const root = db.prepare('SELECT id FROM pages WHERE parent_id IS NULL').get().id;
+      const kuenstler = db.prepare("SELECT id FROM page_types WHERE key = 'kuenstler'").get().id;
+      const add = db.prepare('INSERT INTO pages (type_id, parent_id, name) VALUES (?, ?, ?)');
+      add.run(kuenstler, root, 'Stat A');
+      add.run(kuenstler, root, 'Stat B');
+      db.close();
+    }
 
     const headerless = await ok('GET', '/seasons/stats');
     const pinned = await ok('GET', '/seasons/stats', undefined, pin);
@@ -1227,141 +1263,156 @@ try {
   }
 
   // ------------------------------------------------------- purge fixtures (SDL-01 / DBW-02)
+  // Planted on disk while the server is down: the trash routes come with the page tree (M3-B), and
+  // a batch has to be backdated on disk anyway. The non-default season (PR50-07) is created here.
   console.log('\n== purge fixtures');
   {
-    const parent = await ok('POST', '/artists', { name: 'Eltern mit lebendem Kind' });
-    const kid = await ok('POST', '/projects', { artist_id: parent.id, name: 'Lebendes Projekt', code: 'P1' });
-    await ok('DELETE', `/artists/${parent.id}`); // only the parent goes to the trash
-    purge = { parentId: parent.id, kidId: kid.id };
-
-    const lone = await ok('POST', '/artists', { name: 'Eltern ohne Kind' });
-    await ok('DELETE', `/artists/${lone.id}`);
-    purge.loneId = lone.id;
-    // Over HTTP the child reads as gone (`parent` in lib/crud.ts), but the row is untouched — the
-    // sweep case below asserts that against the file.
-    const hidden = await req('GET', `/projects/${kid.id}`);
-    check('the fixture is set up: parent trashed, child hidden behind it', hidden.status === 404, String(hidden.status));
-  }
-
-  // ------------------------------------- purge fixture in a NON-default season (PR50-07)
-  // Boot sweeps only the registry default; a pinned season purges on its first request-context
-  // open. Planted here, backdated after the stop, asserted around the second boot.
-  console.log('\n== purge fixture, non-default season');
-  {
     const s = await ok('POST', '/seasons', { label: 'Kehr-Saison' });
-    const pin = { 'x-auftakt-season': String(s.id) };
-    const a = await ok('POST', '/artists', { name: 'Abgelaufen' }, pin);
-    await ok('DELETE', `/artists/${a.id}`, undefined, pin);
-    sweep = { seasonId: s.id, artistId: a.id, file: seasonFile(s.file) };
+    sweep = { seasonId: s.id, file: seasonFile(s.file), pageId: 0 };
   }
 
   await stopServer();
 
-  // A `null` here is this script's two-phase shape coming apart, never a product defect: say so.
-  if (!copyTarget || !projectCopyTarget || !seasonScopeCopy || !seasonScopeBare) {
-    throw new Error(
-      `Eine Saison-Kopie wurde nie angelegt: ${JSON.stringify({ copyTarget, projectCopyTarget, seasonScopeCopy, seasonScopeBare })}`,
-    );
+  /**
+   * A writer for one stopped season file: pages and tasks with their trash batches, stamped `ago`
+   * days back the way a delete stamps row and batch alike.
+   * @param {string} file
+   */
+  const planter = (file) => {
+    const db = openDb(file);
+    const stampAgo = (ago) => db.prepare(`SELECT datetime('now', 'localtime', ?) AS s`).get(`-${ago} days`).s;
+    const root = db.prepare('SELECT id FROM pages WHERE parent_id IS NULL').get().id;
+    const kuenstler = db.prepare("SELECT id FROM page_types WHERE key = 'kuenstler'").get().id;
+    return {
+      root,
+      /** @param {number} ago */
+      batch: (ago) =>
+        Number(db.prepare(`INSERT INTO trash_batches (at, root_table, root_id) VALUES (?, 'pages', 0)`).run(stampAgo(ago)).lastInsertRowid),
+      /** @param {string} name @param {number} parent @param {number | null} batch @param {number} ago */
+      page: (name, parent, batch, ago) =>
+        Number(
+          db
+            .prepare('INSERT INTO pages (type_id, parent_id, name, deleted_at, del_batch) VALUES (?, ?, ?, ?, ?)')
+            .run(kuenstler, parent, name, batch === null ? null : stampAgo(ago), batch).lastInsertRowid,
+        ),
+      /** @param {string} title @param {number} page @param {number | null} parent @param {number | null} batch @param {number} ago */
+      task: (title, page, parent, batch, ago) =>
+        Number(
+          db
+            .prepare('INSERT INTO tasks (page_id, parent_id, title, deleted_at, del_batch) VALUES (?, ?, ?, ?, ?)')
+            .run(page, parent, title, batch === null ? null : stampAgo(ago), batch).lastInsertRowid,
+        ),
+      close: () => db.close(),
+    };
+  };
+
+  {
+    const at = planter(seasonFile('auftakt.db'));
+    // SDL-01: an expired page a live row still hangs off. A delete in generation 2 takes the
+    // subtree into its batch, so this never arises from the app — it is the guard's own case.
+    purge.guardedBatch = at.batch(60);
+    purge.parentId = at.page('Eltern mit lebendem Kind', at.root, purge.guardedBatch, 60);
+    purge.kidId = at.task('Lebende Aufgabe', purge.parentId, null, null, 0);
+    // An expired page nothing references, alone in its batch.
+    purge.loneBatch = at.batch(60);
+    purge.loneId = at.page('Eltern ohne Kind', at.root, purge.loneBatch, 60);
+    // A whole expired subtree in one batch: page under page, a task and its subtask on the lower
+    // one — several passes of one sweep (the fixpoint), nothing left.
+    purge.treeBatch = at.batch(60);
+    purge.treeTop = at.page('Baum oben', at.root, purge.treeBatch, 60);
+    purge.treeBelow = at.page('Baum unten', purge.treeTop, purge.treeBatch, 60);
+    purge.treeTask = at.task('Baum-Aufgabe', purge.treeBelow, null, purge.treeBatch, 60);
+    purge.treeSub = at.task('Baum-Unteraufgabe', purge.treeBelow, purge.treeTask, purge.treeBatch, 60);
+    // Inside the window: row and batch stay.
+    purge.freshBatch = at.batch(1);
+    purge.freshId = at.page('Frisch gelöscht', at.root, purge.freshBatch, 1);
+    // An expired batch whose rows were all restored: nothing carries it any more.
+    purge.emptyBatch = at.batch(60);
+    at.close();
+  }
+  {
+    // The non-default season's fixture (read-write recovers the WAL; the close checkpoints it).
+    const at = planter(sweep.file);
+    sweep.pageId = at.page('Abgelaufen', at.root, at.batch(60), 60);
+    at.close();
   }
 
-  // ------------------------------------------------------------------ the copy, on disk
-  {
-    const db = openDb(copyTarget, { readonly: true });
-    const dangling = db.prepare('PRAGMA foreign_key_check').all();
-    check('PRAGMA foreign_key_check is clean on the copy', dangling.length === 0, `${dangling.length} dangling`);
-    check('projects were not copied', db.prepare('SELECT COUNT(*) c FROM projects').get().c === 0);
-    const titles = db.prepare('SELECT title FROM events ORDER BY id').all().map((e) => e.title);
-    check('the artist-owned event came over', titles.includes('Termin am Künstler'), titles.join(', '));
-    check('the project-owned event stayed behind (DBW-06)', !titles.includes('Termin am Projekt'), titles.join(', '));
-    const copied = db.prepare("SELECT layout, task_columns FROM artists WHERE name = 'Kopie'").get();
-    check('the artist layout travelled with the copy (WP-25)', copied?.layout === '[{"key":"kontakte","width":"half"}]', String(copied?.layout));
-    check('the artist task columns travelled with it (WP-59)', copied?.task_columns === '{"priority":true}', String(copied?.task_columns));
-
-    // The scoped columns split like their parents (WP-51): artists came, projects did not.
-    const col = (name) => db.prepare('SELECT * FROM custom_columns WHERE name = ?').get(name);
-    const artistCol = col('Kopie-Künstlerspalte');
-    check(
-      'the artist column came with its artist',
-      artistCol?.scope === 'artist' && artistCol.artist_id === db.prepare("SELECT id FROM artists WHERE name = 'Kopie'").get()?.id,
-      JSON.stringify(artistCol),
-    );
-    check('the project column stayed behind with its project', col('Kopie-Projektspalte') === undefined);
-    db.close();
-  }
-
-  // -------------------------------------------------- the project layout, in the second copy
-  {
-    const db = openDb(projectCopyTarget, { readonly: true });
-    const copied = db.prepare("SELECT layout, task_columns FROM projects WHERE name = 'Projekt'").get();
-    check('the project layout travelled with the copy (WP-25)', copied?.layout === '[{"key":"termine","width":"half"}]', String(copied?.layout));
-    check('the project task columns travelled with it (WP-59)', copied?.task_columns === '{"due":false}', String(copied?.task_columns));
-    const projectCol = db.prepare("SELECT * FROM custom_columns WHERE name = 'Kopie-Projektspalte'").get();
-    check(
-      'the project column came once its project did (WP-51)',
-      projectCol?.scope === 'project' && projectCol.project_id === db.prepare("SELECT id FROM projects WHERE name = 'Projekt'").get()?.id,
-      JSON.stringify(projectCol),
-    );
-    check(
-      'a live project under a trashed artist stayed behind (DBW-06)',
-      db.prepare("SELECT COUNT(*) c FROM projects WHERE name = 'Kopie-Waise'").get().c === 0,
-    );
-    const dangling = db.prepare('PRAGMA foreign_key_check').all();
-    check('the copy with projects and both column scopes is free of dangling rows', dangling.length === 0, JSON.stringify(dangling.slice(0, 4)));
-    db.close();
-  }
-
-  // ------------------------------------ season-level rows in the copies, on disk (WP-47)
-  {
-    const db = openDb(seasonScopeCopy, { readonly: true });
-    check('foreign_key_check is clean on the season-scope copy', db.prepare('PRAGMA foreign_key_check').all().length === 0);
-    const contact = db.prepare("SELECT * FROM contacts WHERE name = 'Saison-Kontakt'").get();
-    check('the season contact travelled with includeContacts', contact != null && contact.artist_id === null && contact.project_id === null, JSON.stringify(contact));
-    const event = db.prepare("SELECT * FROM events WHERE title = 'Saison-Termin'").get();
-    check('the season event travelled with includeEvents', event != null && event.artist_id === null && event.project_id === null, JSON.stringify(event));
-    const eventLink = db.prepare("SELECT * FROM links WHERE label = 'Dokument am Saison-Termin'").get();
-    check('a link on the season event followed it', eventLink != null && eventLink.event_id === event?.id, JSON.stringify(eventLink));
-    const seasonLink = db.prepare("SELECT * FROM links WHERE label = 'Saison-Dokument'").get();
-    check('the parentless link rode the settings group', seasonLink != null, JSON.stringify(seasonLink));
-    db.close();
-
-    const bare = openDb(seasonScopeBare, { readonly: true });
-    check('without its group the season contact stays behind', bare.prepare("SELECT COUNT(*) c FROM contacts WHERE name = 'Saison-Kontakt'").get().c === 0);
-    check('…the season event stays behind', bare.prepare("SELECT COUNT(*) c FROM events WHERE title = 'Saison-Termin'").get().c === 0);
-    check('…and without includeSettings the parentless link stays behind', bare.prepare("SELECT COUNT(*) c FROM links WHERE label = 'Saison-Dokument'").get().c === 0);
-    bare.close();
-  }
-
-  // ------------------------------- backdate, and plant a deep tree the API would have refused
-  {
-    const db = openDb(seasonFile('auftakt.db'));
-    db.prepare(
-      `UPDATE artists SET deleted_at = datetime('now', 'localtime', '-60 days') WHERE deleted_at IS NOT NULL`,
-    ).run();
-
-    // Raw SQL, exactly as a bulk importer writes: four levels, bypassing the transform.
-    const ins = db.prepare(
-      `INSERT INTO tasks (title, status, parent_id, created_at, updated_at)
-       VALUES (?, 'new', ?, datetime('now','localtime'), datetime('now','localtime'))`,
-    );
-    /**
-     * The row each level hangs under: `null` for the root, the level before it after that.
-     * @type {number | null}
-     */
-    let parent = null;
-    deepTree = [];
-    for (const level of ['Ebene 1', 'Ebene 2', 'Ebene 3', 'Ebene 4']) {
-      parent = Number(ins.run(level, parent).lastInsertRowid);
-      deepTree.push(parent);
+  // The season copies, on disk (DBW-06, WP-25/51/59, WP-47).
+  if (!skip(SEASON_COPY, 'the copies, on disk')) {
+    // A `null` here is this script's two-phase shape coming apart, never a product defect: say so.
+    if (!copyTarget || !projectCopyTarget || !seasonScopeCopy || !seasonScopeBare) {
+      throw new Error(
+        `Eine Saison-Kopie wurde nie angelegt: ${JSON.stringify({ copyTarget, projectCopyTarget, seasonScopeCopy, seasonScopeBare })}`,
+      );
     }
-    db.close();
-  }
 
-  // The non-default season's fixture, same backdating (read-write recovers the WAL; the close
-  // checkpoints it).
-  {
-    const db = openDb(sweep.file);
-    db.prepare(`UPDATE artists SET deleted_at = datetime('now', 'localtime', '-60 days') WHERE id = ?`).run(sweep.artistId);
-    db.close();
+    // ------------------------------------------------------------------ the copy, on disk
+    {
+      const db = openDb(copyTarget, { readonly: true });
+      const dangling = db.prepare('PRAGMA foreign_key_check').all();
+      check('PRAGMA foreign_key_check is clean on the copy', dangling.length === 0, `${dangling.length} dangling`);
+      check('projects were not copied', db.prepare('SELECT COUNT(*) c FROM projects').get().c === 0);
+      const titles = db.prepare('SELECT title FROM events ORDER BY id').all().map((e) => e.title);
+      check('the artist-owned event came over', titles.includes('Termin am Künstler'), titles.join(', '));
+      check('the project-owned event stayed behind (DBW-06)', !titles.includes('Termin am Projekt'), titles.join(', '));
+      const copied = db.prepare("SELECT layout, task_columns FROM artists WHERE name = 'Kopie'").get();
+      check('the artist layout travelled with the copy (WP-25)', copied?.layout === '[{"key":"kontakte","width":"half"}]', String(copied?.layout));
+      check('the artist task columns travelled with it (WP-59)', copied?.task_columns === '{"priority":true}', String(copied?.task_columns));
+
+      // The scoped columns split like their parents (WP-51): artists came, projects did not.
+      const col = (name) => db.prepare('SELECT * FROM custom_columns WHERE name = ?').get(name);
+      const artistCol = col('Kopie-Künstlerspalte');
+      check(
+        'the artist column came with its artist',
+        artistCol?.scope === 'artist' && artistCol.artist_id === db.prepare("SELECT id FROM artists WHERE name = 'Kopie'").get()?.id,
+        JSON.stringify(artistCol),
+      );
+      check('the project column stayed behind with its project', col('Kopie-Projektspalte') === undefined);
+      db.close();
+    }
+
+    // -------------------------------------------------- the project layout, in the second copy
+    {
+      const db = openDb(projectCopyTarget, { readonly: true });
+      const copied = db.prepare("SELECT layout, task_columns FROM projects WHERE name = 'Projekt'").get();
+      check('the project layout travelled with the copy (WP-25)', copied?.layout === '[{"key":"termine","width":"half"}]', String(copied?.layout));
+      check('the project task columns travelled with it (WP-59)', copied?.task_columns === '{"due":false}', String(copied?.task_columns));
+      const projectCol = db.prepare("SELECT * FROM custom_columns WHERE name = 'Kopie-Projektspalte'").get();
+      check(
+        'the project column came once its project did (WP-51)',
+        projectCol?.scope === 'project' && projectCol.project_id === db.prepare("SELECT id FROM projects WHERE name = 'Projekt'").get()?.id,
+        JSON.stringify(projectCol),
+      );
+      check(
+        'a live project under a trashed artist stayed behind (DBW-06)',
+        db.prepare("SELECT COUNT(*) c FROM projects WHERE name = 'Kopie-Waise'").get().c === 0,
+      );
+      const dangling = db.prepare('PRAGMA foreign_key_check').all();
+      check('the copy with projects and both column scopes is free of dangling rows', dangling.length === 0, JSON.stringify(dangling.slice(0, 4)));
+      db.close();
+    }
+
+    // ------------------------------------ season-level rows in the copies, on disk (WP-47)
+    {
+      const db = openDb(seasonScopeCopy, { readonly: true });
+      check('foreign_key_check is clean on the season-scope copy', db.prepare('PRAGMA foreign_key_check').all().length === 0);
+      const contact = db.prepare("SELECT * FROM contacts WHERE name = 'Saison-Kontakt'").get();
+      check('the season contact travelled with includeContacts', contact != null && contact.artist_id === null && contact.project_id === null, JSON.stringify(contact));
+      const event = db.prepare("SELECT * FROM events WHERE title = 'Saison-Termin'").get();
+      check('the season event travelled with includeEvents', event != null && event.artist_id === null && event.project_id === null, JSON.stringify(event));
+      const eventLink = db.prepare("SELECT * FROM links WHERE label = 'Dokument am Saison-Termin'").get();
+      check('a link on the season event followed it', eventLink != null && eventLink.event_id === event?.id, JSON.stringify(eventLink));
+      const seasonLink = db.prepare("SELECT * FROM links WHERE label = 'Saison-Dokument'").get();
+      check('the parentless link rode the settings group', seasonLink != null, JSON.stringify(seasonLink));
+      db.close();
+
+      const bare = openDb(seasonScopeBare, { readonly: true });
+      check('without its group the season contact stays behind', bare.prepare("SELECT COUNT(*) c FROM contacts WHERE name = 'Saison-Kontakt'").get().c === 0);
+      check('…the season event stays behind', bare.prepare("SELECT COUNT(*) c FROM events WHERE title = 'Saison-Termin'").get().c === 0);
+      check('…and without includeSettings the parentless link stays behind', bare.prepare("SELECT COUNT(*) c FROM links WHERE label = 'Saison-Dokument'").get().c === 0);
+      bare.close();
+    }
+
   }
 
   console.log('\n== purge never destroys live children (SDL-01) / reaches a pinned season (PR50-07)');
@@ -1369,43 +1420,76 @@ try {
   {
     // Boot opens only the default, so a readonly peek is safe — and proves boot did not sweep it.
     const db = openDb(sweep.file, { readonly: true });
-    const there = db.prepare('SELECT COUNT(*) c FROM artists WHERE id = ?').get(sweep.artistId).c === 1;
+    const there = db.prepare('SELECT COUNT(*) c FROM pages WHERE id = ?').get(sweep.pageId).c === 1;
     db.close();
     check('the boot sweep leaves a non-default season alone', there);
   }
-  await ok('GET', '/artists', undefined, { 'x-auftakt-season': String(sweep.seasonId) }); // first pinned open
+  await ok('GET', '/settings', undefined, { 'x-auftakt-season': String(sweep.seasonId) }); // first pinned open
   await stopServer();
   {
     const db = openDb(sweep.file, { readonly: true });
-    const gone = db.prepare('SELECT COUNT(*) c FROM artists WHERE id = ?').get(sweep.artistId).c === 0;
+    const gone = db.prepare('SELECT COUNT(*) c FROM pages WHERE id = ?').get(sweep.pageId).c === 0;
     db.close();
     check('one pinned request swept the season on first open (PR50-07)', gone);
   }
   {
-    // The file, not the API: `GET /:id` 404s on soft-deleted rows too, so parked and purged look
-    // identical over HTTP.
+    // The file, not the API: parked and purged look identical over HTTP.
     const db = openDb(seasonFile('auftakt.db'), { readonly: true });
     const exists = (table, id) => db.prepare(`SELECT COUNT(*) c FROM ${table} WHERE id = ?`).get(id).c === 1;
-    check('an expired parent with a live child survives the sweep', exists('artists', purge.parentId));
-    check('…and its live child is untouched', exists('projects', purge.kidId));
-    check('an expired row nothing references is purged', !exists('artists', purge.loneId));
+    check('an expired parent with a live child survives the sweep', exists('pages', purge.parentId));
+    check('…and its live child is untouched', exists('tasks', purge.kidId));
+    check('…and so is the batch it still carries', exists('trash_batches', purge.guardedBatch));
+    check('an expired row nothing references is purged', !exists('pages', purge.loneId));
+    check('…and its batch with it', !exists('trash_batches', purge.loneBatch));
+    const tree = [['pages', purge.treeTop], ['pages', purge.treeBelow], ['tasks', purge.treeTask], ['tasks', purge.treeSub]];
+    const left = tree.filter(([table, id]) => exists(table, id));
+    check('an expired batch goes whole, across levels, in one sweep', left.length === 0 && !exists('trash_batches', purge.treeBatch), JSON.stringify(left));
+    check('a batch inside its window keeps its rows', exists('pages', purge.freshId) && exists('trash_batches', purge.freshBatch));
+    check('an expired batch no row carries any more is dropped', !exists('trash_batches', purge.emptyBatch));
     check('the sweep left no dangling rows behind', db.prepare('PRAGMA foreign_key_check').all().length === 0);
-
-    // The deep tree planted by raw SQL above: startup must have flattened it to two levels.
-    const parentOf = (id) => db.prepare('SELECT parent_id FROM tasks WHERE id = ?').get(id).parent_id;
-    const [root, l2, l3, l4] = deepTree;
-    check('a raw-SQL 4-level tree is flattened at startup', [parentOf(l2), parentOf(l3), parentOf(l4)].every((p) => p === root), `${parentOf(l2)}/${parentOf(l3)}/${parentOf(l4)} vs root ${root}`);
-    check('the root itself keeps no parent', parentOf(root) === null, String(parentOf(root)));
-    const deep = db.prepare(
-      `SELECT COUNT(*) c FROM tasks t JOIN tasks p ON p.id = t.parent_id WHERE p.parent_id IS NOT NULL`,
-    ).get().c;
-    check('no task is deeper than one level anywhere', deep === 0, `${deep} too deep`);
     db.close();
+  }
+
+  // Raw SQL, exactly as a bulk importer writes: four levels, bypassing the transform.
+  console.log('\n== a raw-SQL task tree is flattened at startup (SRV-11)');
+  if (!skip(V1_CHAIN)) {
+    {
+      const db = openDb(seasonFile('auftakt.db'));
+      const ins = db.prepare(
+        `INSERT INTO tasks (title, status, parent_id, created_at, updated_at)
+         VALUES (?, 'new', ?, datetime('now','localtime'), datetime('now','localtime'))`,
+      );
+      /**
+       * The row each level hangs under: `null` for the root, the level before it after that.
+       * @type {number | null}
+       */
+      let parent = null;
+      deepTree = [];
+      for (const level of ['Ebene 1', 'Ebene 2', 'Ebene 3', 'Ebene 4']) {
+        parent = Number(ins.run(level, parent).lastInsertRowid);
+        deepTree.push(parent);
+      }
+      db.close();
+    }
+    await startServer();
+    await stopServer();
+    {
+      const db = openDb(seasonFile('auftakt.db'), { readonly: true });
+      const parentOf = (id) => db.prepare('SELECT parent_id FROM tasks WHERE id = ?').get(id).parent_id;
+      const [root, l2, l3, l4] = deepTree;
+      check('a raw-SQL 4-level tree is flattened at startup', [parentOf(l2), parentOf(l3), parentOf(l4)].every((p) => p === root), `${parentOf(l2)}/${parentOf(l3)}/${parentOf(l4)} vs root ${root}`);
+      check('the root itself keeps no parent', parentOf(root) === null, String(parentOf(root)));
+      const deep = db.prepare(
+        `SELECT COUNT(*) c FROM tasks t JOIN tasks p ON p.id = t.parent_id WHERE p.parent_id IS NOT NULL`,
+      ).get().c;
+      check('no task is deeper than one level anywhere', deep === 0, `${deep} too deep`);
+      db.close();
+    }
   }
 
   // Idempotence: a second boot must lift nothing and change nothing.
   console.log('\n== the flatten migration is idempotent');
-  {
+  if (!skip(V1_CHAIN)) {
     const snapshot = () => {
       const db = openDb(seasonFile('auftakt.db'), { readonly: true });
       const rows = JSON.stringify(db.prepare('SELECT id, parent_id FROM tasks ORDER BY id').all());
@@ -1422,7 +1506,7 @@ try {
   // table from a column list without it — order-dependent, and the wrong order silently drops
   // the column on a database that jumps both versions. Plant a pre-WP-S links table, boot once.
   console.log('\n== a pre-WP-S links table gains section_id *and* notes (WP-26)');
-  {
+  if (!skip(V1_CHAIN)) {
     const db = openDb(seasonFile('auftakt.db'));
     db.exec(`
       DROP TABLE links;
@@ -1467,7 +1551,7 @@ try {
   // WP-25's fallback rests on NULL meaning "never arranged": an upgraded database reads NULL,
   // not '', or every existing page shows an *empty* layout instead of its template.
   console.log('\n== a pre-WP-25 database gains the layout column, reading NULL');
-  {
+  if (!skip(V1_CHAIN)) {
     const db = openDb(seasonFile('auftakt.db'));
     db.exec(`
       ALTER TABLE artists DROP COLUMN layout;
@@ -1492,7 +1576,7 @@ try {
   // keeping every row and every index (DROP TABLE takes them down). idx_links_section lives
   // outside SCHEMA, so only the rebuild can bring it back.
   console.log('\n== legacy parent CHECKs relax to the season scope (WP-47)');
-  {
+  if (!skip(V1_CHAIN)) {
     const db = openDb(seasonFile('auftakt.db'));
     // node:sqlite enforces FKs by default; the drops below need them off, like the migration.
     pragma(db, 'foreign_keys = OFF');
@@ -1585,7 +1669,7 @@ try {
   // The column-scope rebuild (WP-51): a pre-artist-scope row whose `scope` names a parent it
   // lacks is normalised by its FK on the way in, or the CHECK would fail the whole open.
   console.log('\n== a legacy custom_columns gains the artist scope (WP-51)');
-  {
+  if (!skip(V1_CHAIN)) {
     const db = openDb(seasonFile('auftakt.db'));
     pragma(db, 'foreign_keys = OFF');
     db.exec(`
@@ -1652,7 +1736,7 @@ try {
   // (unmigrated) into a target with the CHECK, so a mismatched row would abort the copy between
   // groups — artists but no tasks. Planted in a season file never opened as the active one.
   console.log('\n== a copy from a legacy season normalises instead of aborting (WP-51)');
-  {
+  if (!skip(SEASON_COPY)) {
     await startServer();
     const src = await ok('POST', '/seasons', { label: 'Alt-Quelle' });
     const pin = { 'x-auftakt-season': String(src.id) };
@@ -1765,33 +1849,39 @@ try {
     check('ein Bild der einen Saison ist in der anderen 404', crossSeason.status === 404, String(crossSeason.status));
 
     // …and a copy carries the bytes whatever groups were ticked: the reference lives in Markdown.
-    const copied = await ok('POST', '/seasons', { label: 'Kopie mit Bildern', copyFrom: 1, includeArtists: true });
-    const inCopy = await fetch(`${API}${imgPath}?season=${copied.id}`);
-    check('eine kopierte Saison bringt ihre Bilder mit', inCopy.status === 200, String(inCopy.status));
+    /** @type {any} */
+    let copied = null;
+    if (!skip(SEASON_COPY, 'eine kopierte Saison bringt ihre Bilder mit')) {
+      copied = await ok('POST', '/seasons', { label: 'Kopie mit Bildern', copyFrom: 1, includeArtists: true });
+      const inCopy = await fetch(`${API}${imgPath}?season=${copied.id}`);
+      check('eine kopierte Saison bringt ihre Bilder mit', inCopy.status === 200, String(inCopy.status));
+    }
 
     await stopServer();
 
     const db4 = openDb(seasonFile('auftakt.db'), { readonly: true });
     check('die doppelt hochgeladene Datei liegt einmal auf der Platte', db4.prepare('SELECT COUNT(*) c FROM images').get().c === 1, JSON.stringify(db4.prepare('SELECT COUNT(*) c FROM images').get()));
     db4.close();
-    const db5 = openDb(seasonFile(copied.file), { readonly: true });
-    const copiedRow = db5.prepare('SELECT token, byte_size FROM images').get();
-    check('das Token überlebt die Kopie unverändert', copiedRow?.token === up.token, JSON.stringify(copiedRow));
-    db5.close();
+    if (!skip(SEASON_COPY, 'das Token überlebt die Kopie; eine Saison ohne Bildertabelle lässt sich kopieren')) {
+      const db5 = openDb(seasonFile(copied.file), { readonly: true });
+      const copiedRow = db5.prepare('SELECT token, byte_size FROM images').get();
+      check('das Token überlebt die Kopie unverändert', copiedRow?.token === up.token, JSON.stringify(copiedRow));
+      db5.close();
 
-    // A pre-WP-37 season file has no `images` table — the only thing the copy's try/catch may
-    // swallow, around the read alone. Faked by dropping the table.
-    const db6 = openDb(seasonFile('auftakt.db'));
-    db6.exec('DROP TABLE images');
-    db6.close();
-    await startServer();
-    const fromLegacy = await req('POST', '/seasons', {
-      label: 'Kopie einer Saison ohne Bildertabelle',
-      copyFrom: 1,
-      includeArtists: true,
-    });
-    check('eine Saison ohne Bildertabelle lässt sich kopieren', fromLegacy.status === 201, `${fromLegacy.status} ${JSON.stringify(fromLegacy.body)}`);
-    await stopServer();
+      // A pre-WP-37 season file has no `images` table — the only thing the copy's try/catch may
+      // swallow, around the read alone. Faked by dropping the table.
+      const db6 = openDb(seasonFile('auftakt.db'));
+      db6.exec('DROP TABLE images');
+      db6.close();
+      await startServer();
+      const fromLegacy = await req('POST', '/seasons', {
+        label: 'Kopie einer Saison ohne Bildertabelle',
+        copyFrom: 1,
+        includeArtists: true,
+      });
+      check('eine Saison ohne Bildertabelle lässt sich kopieren', fromLegacy.status === 201, `${fromLegacy.status} ${JSON.stringify(fromLegacy.body)}`);
+      await stopServer();
+    }
   }
 
   // ------------------------------------------------------------- Schema-Version (WP-R5, #8)
@@ -1819,26 +1909,28 @@ try {
     const future = await ok('POST', '/seasons', { label: 'Aus der Zukunft' });
     await stopServer();
     const APP = versionOf(future.file);
-    check('a season this build creates carries a version stamp', APP >= 1, String(APP));
+    check('a season this build creates carries the page-tree generation', APP >= 2, String(APP));
 
-    // 1. The older file — which is what *every* database written before this looks like.
+    // 1. The older stamp. A real older *file* is v1-shaped and converts (check:migrate); a
+    // page-tree file under a lowered stamp is recognised by its shape and only restamped.
     setVersion('auftakt.db', 0);
     await startServer();
-    const migrated = await req('GET', '/artists');
-    check('an unstamped database still opens', migrated.status === 200 && migrated.body.length > 0, `${migrated.status}, ${migrated.body?.length} rows`);
+    const migrated = await req('GET', '/settings');
+    check('an unstamped database still opens', migrated.status === 200 && typeof migrated.body?.saison === 'string', `${migrated.status}`);
     await stopServer();
     check('…and the chain stamps it on the way through', versionOf('auftakt.db') === APP, String(versionOf('auftakt.db')));
+    check('…without converting it again', !readdirSync(dataDir).some((f) => f.includes('pre-core-v2')), readdirSync(dataDir).join(', '));
 
     // 2. The file from a newer build.
     setVersion(future.file, APP + 1);
     await startServer();
-    const refused = await req('GET', '/artists', undefined, { 'x-auftakt-season': String(future.id) });
+    const refused = await req('GET', '/settings', undefined, { 'x-auftakt-season': String(future.id) });
     check('a season from a newer build is refused', refused.status >= 400, String(refused.status));
     check('…with a message naming both versions', new RegExp(`Datenformat ${APP + 1}, diese App: ${APP}`).test(refused.body?.error ?? ''), String(refused.body?.error));
 
     // The refusal belongs to that season: it must not take the others or the server down (the
     // boot warm is guarded, server/src/index.ts).
-    const neighbour = await req('GET', '/artists');
+    const neighbour = await req('GET', '/settings');
     check('…and every other season keeps working', neighbour.status === 200, String(neighbour.status));
 
     // Refusing means not touching it: a half-run migration is the damage the stamp prevents.
@@ -1853,12 +1945,14 @@ try {
     check('…and the Kennzahlen degrade to null for it instead of failing', stats.status === 200 && stats.body?.[future.id] === null, `${stats.status} ${JSON.stringify(stats.body?.[future.id])}`);
 
     // The copy reads a fixed column list, so a newer source would arrive silently shorn.
-    const copyAttempt = await req('POST', '/seasons', {
-      label: 'Kopie aus der Zukunft',
-      copyFrom: future.id,
-      includeArtists: true,
-    });
-    check('a copy from a newer season is refused too', /Datenformat/.test(copyAttempt.body?.copyError ?? ''), String(copyAttempt.body?.copyError));
+    if (!skip(SEASON_COPY, 'a copy from a newer season is refused too')) {
+      const copyAttempt = await req('POST', '/seasons', {
+        label: 'Kopie aus der Zukunft',
+        copyFrom: future.id,
+        includeArtists: true,
+      });
+      check('a copy from a newer season is refused too', /Datenformat/.test(copyAttempt.body?.copyError ?? ''), String(copyAttempt.body?.copyError));
+    }
 
     // 3. The import, checked *before* anything is snapshotted, copied or renamed.
     const candidate = join(dataDir, 'zukunft.db');
@@ -1868,7 +1962,9 @@ try {
       pragma(db, `user_version = ${APP + 1}`);
       db.close();
     }
-    const marker = await ok('POST', '/artists', { name: 'Vor dem Import' });
+    // A settings row as the marker: per-season, and writable without the page routes.
+    const marker = [{ value: 'vor-dem-import', label: 'Vor dem Import', color: '#e2e8f0' }];
+    await ok('PATCH', '/settings', { link_categories: marker });
 
     const checked = await ok('POST', '/backup/import/check', { path: candidate });
     check('the import check refuses a newer file', checked.ok === false, JSON.stringify(checked));
@@ -1883,8 +1979,8 @@ try {
     // The pre-import assertion is the one that catches a check moved below `snapshotDb()`.
     // `includes`, not `startsWith`: without a backup folder the snapshot lands *beside* the live
     // file as `auftakt.db.pre-import-<stamp>.bak` (preImportBackupPath).
-    const alive = await req('GET', `/artists/${marker.id}`);
-    check('the live database is untouched: its rows are still there', alive.status === 200, String(alive.status));
+    const alive = await ok('GET', '/settings');
+    check('the live database is untouched: its rows are still there', alive.link_categories?.[0]?.value === 'vor-dem-import', JSON.stringify(alive.link_categories));
     check('…no pre-import snapshot was written', !readdirSync(dataDir).some((f) => f.includes('pre-import')), readdirSync(dataDir).join(', '));
     check('…and no staged copy was left behind', !existsSync(seasonFile('auftakt.db.import-tmp')));
 
@@ -1931,4 +2027,5 @@ try {
 }
 
 console.log(count.failures === 0 ? '\n✓ alles ok' : `\n✗ ${count.failures} Fehler`);
+if (skipped > 0) console.log(`  ${count.checks} Prüfungen gelaufen, ${skipped} Abschnitte übersprungen (Generation 2, siehe „skip")`);
 process.exit(count.failures === 0 ? 0 : 1);
