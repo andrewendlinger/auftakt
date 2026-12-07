@@ -9,7 +9,10 @@ import { dayCount, formatDate } from '../lib/dates';
 import { pathTo, type PageTree } from '../lib/pageTree';
 import { useArchive, useRetention } from '../hooks';
 
-/** Where a task sits, as its path below the root: the outer pages as links, its own page as a chip (its code, if it has one). */
+/**
+ * Where a task sits, as its path below the root: the outer pages as links, its own page as a chip
+ * (its code, if it has one). The links take the row's done grey; only the chip keeps its colour.
+ */
 function Zuordnung({ tree, pageId }: { tree: PageTree; pageId: ID }) {
   const page = tree.byId.get(pageId);
   if (!page) return null;
@@ -18,7 +21,7 @@ function Zuordnung({ tree, pageId }: { tree: PageTree; pageId: ID }) {
     <div className="flex flex-wrap items-center gap-1 whitespace-nowrap">
       {outer.map((p) => (
         <span key={p.id} className="inline-flex items-center gap-1">
-          <Link to={pageHref(tree, p.id)} className="text-neutral-500 hover:underline">
+          <Link to={pageHref(tree, p.id)} className="hover:underline">
             {p.name}
           </Link>
           <span className="text-neutral-300">›</span>
