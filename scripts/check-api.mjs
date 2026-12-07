@@ -2215,6 +2215,25 @@ try {
     check('a task that becomes done there by its label is stamped done', there2.status === 'zu' && typeof there2.erledigt_am === 'string' && there2.erledigt_am.slice(0, 10) === today, JSON.stringify([there2.status, there2.erledigt_am]));
   }
 
+  // ------------------------------------------- references on a re-homed copy (M3-C1 review)
+  // A page picked without its parent lands under its nearest picked ancestor — which may be the
+  // very page it was also shown under. That reference would show it twice there: it stays behind.
+  console.log('\n== Neue Saison drops a reference the re-homing made redundant (M3-C1 review)');
+  {
+    const x = await artistPage('Ref-X');
+    const p = await projectPage(x.id, 'Ref-P');
+    const a = await projectPage(p.id, 'Ref-A');
+    await ok('POST', `/pages/${a.id}/refs`, { under_id: x.id });
+    const made = await ok('POST', '/seasons', { label: 'Ref-Saison', pages_from: { season: 1, page_ids: [x.id, a.id] } });
+    const db = openDb(seasonFile(made.file), { readonly: true });
+    const aThere = db.prepare("SELECT id, parent_id FROM pages WHERE name = 'Ref-A'").get();
+    const xThere = db.prepare("SELECT id FROM pages WHERE name = 'Ref-X'").get();
+    const refs = db.prepare('SELECT page_id, under_id FROM page_refs').all();
+    db.close();
+    check('the page lands under its picked ancestor', aThere?.parent_id === xThere?.id, JSON.stringify([aThere, xThere]));
+    check('…and is not also shown there by a reference', refs.length === 0, JSON.stringify(refs));
+  }
+
   // ----------------------------------------------------------- per-window season routing
   // A window pins its season and sends it with every request (X-Auftakt-Season, or ?season=);
   // no header means the registry default. Each assertion is one leg of that contract.

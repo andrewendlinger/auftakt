@@ -9,9 +9,11 @@ import {
   appendBereich,
   ensureBereich,
   ensureVisible,
+  getPage,
   holdings,
   layoutOf,
   livePage,
+  refRefusal,
   treeIndex,
   writeLayout,
   type ItemTable,
@@ -207,9 +209,12 @@ function carryPages(
     journal?.created('pages', neu);
     map.set(old, neu);
   }
+  // Re-homing can make a reference what the home tree forbids — a page shown under the parent it
+  // now lands under — so each one passes the same rule as „Erscheint auch hier".
   for (const r of m.src.prepare('SELECT page_id, under_id FROM page_refs ORDER BY page_id, under_id').all() as Array<{ page_id: number; under_id: number }>) {
-    if (map.has(r.page_id) && map.has(r.under_id)) {
-      m.dst.prepare('INSERT INTO page_refs (page_id, under_id) VALUES (?, ?)').run(map.get(r.page_id)!, map.get(r.under_id)!);
+    const page = map.has(r.page_id) && map.has(r.under_id) ? getPage(m.dst, map.get(r.page_id)!) : undefined;
+    if (page && !refRefusal(m.dst, page, map.get(r.under_id)!)) {
+      m.dst.prepare('INSERT INTO page_refs (page_id, under_id) VALUES (?, ?)').run(page.id, map.get(r.under_id)!);
     }
   }
   const carried: Carried = new Map();
