@@ -1,7 +1,6 @@
 /**
- * The grid's layout rules — pure functions, no DOM. Taken over unchanged from the mockup
- * (`proto/gridLayout.ts`); the gesture half (`moveTo`, `insertAt`, `resizeTo`, `shortestFit`) is
- * what the arranging mode builds on.
+ * The grid's layout rules — pure functions, no DOM. The gesture half (`moveTo`, `insertAt`,
+ * `resizeTo`, `shortestFit`) is what the arranging mode builds on.
  *
  * Masonry. Widths snap to 12 columns; heights are whatever the content needs (or a
  * fixed height the user dragged). A layout is an *order* plus columns: boxes are placed one by
