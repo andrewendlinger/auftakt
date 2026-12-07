@@ -43,6 +43,18 @@ export const DEMO_DIR = join(root, BUILT ? `.demo-${PORT}` : '.demo');
 /** Where the built mode builds the client — its own, so a parallel run's build cannot swap it. */
 export const CLIENT_DIST = join(root, `.demo-${PORT}-client`);
 
+/**
+ * `CHECK_BROWSER_TIMEOUT=<ms>` caps Playwright's default action and wait timeout (30 s) in every
+ * context, so a dev run against a surface that has moved fails each step fast instead of waiting
+ * it out. Explicit `timeout`s in a call are left alone. Unset — as in CI — changes nothing.
+ */
+const timeoutEnv = process.env.CHECK_BROWSER_TIMEOUT;
+export const ACTION_TIMEOUT = timeoutEnv === undefined ? null : Number(timeoutEnv);
+if (ACTION_TIMEOUT !== null && !(Number.isInteger(ACTION_TIMEOUT) && ACTION_TIMEOUT >= 500)) {
+  console.error(`FAIL  CHECK_BROWSER_TIMEOUT braucht Millisekunden ab 500, nicht „${timeoutEnv}“`);
+  process.exit(1);
+}
+
 export const RUN = Date.now().toString(36).slice(-5);
 /**
  * The „nothing found" arm of an optional chain used as a needle. A bare `''` would make every

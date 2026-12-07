@@ -6,7 +6,7 @@
  * down there first and encoded here second.
  */
 import { sleep } from '../lib/wait.mjs';
-import { EDITOR_GONE_MS, UI } from './config.mjs';
+import { ACTION_TIMEOUT, EDITOR_GONE_MS, UI } from './config.mjs';
 import { check } from './report.mjs';
 import { chromium } from 'playwright-core';
 
@@ -57,6 +57,16 @@ export const windowContext = (browser, viewport) =>
 
 export async function launch() {
   const browser = await chromium.launch();
+  const cap = ACTION_TIMEOUT;
+  if (cap !== null) {
+    // Every context, the ones a case makes itself included.
+    const newContext = browser.newContext.bind(browser);
+    browser.newContext = async (options) => {
+      const made = await newContext(options);
+      made.setDefaultTimeout(cap);
+      return made;
+    };
+  }
   return { browser, context: await windowContext(browser, WIDE) };
 }
 

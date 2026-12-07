@@ -42,6 +42,9 @@ npm run check:browser -- --only tree,moves` builds the client into `.demo-<n>-cl
 dev-only; CI runs the Vite path. `--only` also runs the files whose helpers the selection reads
 (`needs` in the runner's `SCENARIOS`), and a subset is never held to `EXPECTED_CHECKS`. A thrown
 file is one failed check, `<file>.mjs ran to its end`, and the run goes on to the next file.
+`CHECK_BROWSER_TIMEOUT=<ms>` caps Playwright's 30 s default timeout in every context, so a run
+against a surface that has moved fails each step fast; explicit `timeout`s in a call stay as they
+are. The v1 baseline took 51 minutes uncapped, mostly waiting out those 30 s.
 
 **Where a case letter lives.** Comments across the repo cite the gate's areas as `case A` …
 `case AX`; this table is the index that resolves them. The authoritative range is each file's
