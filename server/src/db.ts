@@ -3,13 +3,16 @@ import {
   copyFileSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
   renameSync,
+  rmSync,
   statSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fileStamp, localStamp } from '../../shared/time';
@@ -1245,12 +1248,45 @@ export function validateImportCandidate(path: string): string | null {
         'und kann nicht importiert werden. Bitte aktualisiere Auftakt.'
       );
     }
+    // Same reasoning one step further: a generation-1 file converts on its first open *after* the
+    // import, so one the conversion refuses would break the season on every request. The open is
+    // rehearsed here, on a throwaway copy.
+    const refused = rehearseOpen(path);
+    if (refused) {
+      return tables.has('pages')
+        ? `Die gewählte Datei lässt sich nicht öffnen und wurde nicht importiert (${refused}).`
+        : `Die gewählte Datei lässt sich nicht in das neue Datenformat umstellen und wurde nicht importiert (${refused}).`;
+    }
     return null;
   } catch (err) {
     // SQLite opens lazily, so a file that is not SQLite at all fails here.
     return `Die gewählte Datei ist keine gültige Auftakt-Datenbank (${(err as Error).message}).`;
   } finally {
     db.close();
+  }
+}
+
+/**
+ * Open a copy of `path` the way getDb() would — conversion included, snapshot excluded — in a
+ * temporary directory that goes with it. The reason it failed, or null.
+ */
+function rehearseOpen(path: string): string | null {
+  const dir = mkdtempSync(join(tmpdir(), 'auftakt-import-check-'));
+  try {
+    const copy = join(dir, 'kandidat.db');
+    copyFileSync(path, copy);
+    const db = openDb(copy);
+    try {
+      initDb(db, false, { snapshotPath: null });
+    } finally {
+      db.close();
+    }
+    return null;
+  } catch (err) {
+    const e = err as Error;
+    return e.cause instanceof Error ? e.cause.message : e.message;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 }
 

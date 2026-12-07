@@ -817,6 +817,31 @@ const snapshotHolds = (path, artists = v1Counts.artists) => {
   check('…and writes its own, dated, holding the file it converted', dated.length === 1 && snapshotHolds(join(tmp, dated[0] ?? ''), v1Counts.artists + 1), dated.join(', '));
 }
 
+/* ---------- 12. the import check ---------- */
+
+// An import replaces the season file before anything converts it: the check has to find out first.
+console.log('\n── 12. The import check');
+{
+  const probes = () => readdirSync(tmpdir()).filter((f) => f.startsWith('auftakt-import-check-')).length;
+  const leftBefore = probes();
+  const bad = freshFile('import-refused.db');
+  {
+    // A column the conversion does not know, holding data: it refuses rather than drop it.
+    const db = lib.openDb(bad);
+    db.exec("ALTER TABLE artists ADD COLUMN geheim TEXT; UPDATE artists SET geheim = 'x' WHERE id = 1;");
+    db.close();
+  }
+  const badBefore = bytes(bad);
+  const refused = db2.validateImportCandidate(bad);
+  check('a generation-1 file the conversion refuses is refused by the import check', /umstellen/.test(refused ?? '') && /geheim/.test(refused ?? ''), String(refused));
+  check('…which leaves the candidate byte-identical', sameBytes(badBefore, bytes(bad)));
+  const good = freshFile('import-ok.db');
+  const goodBefore = bytes(good);
+  check('a convertible generation-1 file passes', db2.validateImportCandidate(good) === null);
+  check('…untouched, the rehearsal ran on a copy', sameBytes(goodBefore, bytes(good)) && !existsSync(db2.preV2SnapshotPath(good)));
+  check('the rehearsal leaves no temporary directory behind', probes() === leftBefore, `${probes()} vs ${leftBefore}`);
+}
+
 rmSync(tmp, { recursive: true, force: true });
 console.log(`\n${count.failures ? `✗ ${count.failures} von ${count.checks} Prüfungen fehlgeschlagen` : `✓ alle ${count.checks} Prüfungen ok`}`);
 process.exit(count.failures ? 1 : 0);

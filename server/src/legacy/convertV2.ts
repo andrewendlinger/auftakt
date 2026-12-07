@@ -127,6 +127,7 @@ export function upgradeToV2(db: Database, snapshotPath: string | null = null): C
     throw new Error(
       'Die Saison-Datenbank konnte nicht in das neue Datenformat umgestellt werden und bleibt unverändert ' +
         `(${(err as Error).message}).`,
+      { cause: err },
     );
   } finally {
     pragma(db, 'foreign_keys = ON');
