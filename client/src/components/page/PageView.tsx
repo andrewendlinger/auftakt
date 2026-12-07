@@ -14,7 +14,7 @@ import { Btn, LoadError, Spinner } from '../ui';
 import { CodeBadge, TypeIcon, useGoToPage } from './atoms';
 import { BereichView } from './Bereiche';
 import { Grid } from './Grid';
-import { DeletePageDialog, type PageNavState } from './PageActions';
+import { DeletePageDialog, PageTools, type PageNavState } from './PageActions';
 
 /**
  * One page of the tree: the sticky bar with the home path, the header (type, name, code, status,
@@ -64,6 +64,7 @@ export function PageView({
       >
         <Breadcrumbs tree={tree} trail={pathTo(tree, page.id)} />
         <div className="ml-auto flex items-center gap-2">
+          <PageTools tree={tree} page={treePage} />
           <Btn
             variant="subtle"
             data-new-subpage

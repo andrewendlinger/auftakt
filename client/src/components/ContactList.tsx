@@ -11,6 +11,7 @@ import { InlineNotes } from './InlineNotes';
 import { ColorSwatchPicker } from './ColorSwatchPicker';
 import { PencilIcon, TrashIcon } from './icons';
 import { useInvalidateAll, useUndoableDelete, useUndoablePatch, resourceUndo } from '../hooks';
+import { SeasonTransferButton } from './season/TransferDialog';
 
 const FIELDS: FieldDef[] = [
   { name: 'name', label: 'Name', required: true },
@@ -124,6 +125,7 @@ export function ContactList({
                 <Btn variant="ghost" title="Bearbeiten" onClick={() => setEditing(c)}>
                   <PencilIcon className="h-4 w-4" />
                 </Btn>
+                <SeasonTransferButton size="md" target={{ kind: 'contact', id: c.id, pageId: c.page_id, label: c.name }} />
                 <Btn
                   variant="danger"
                   title="Löschen"

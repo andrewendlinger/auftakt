@@ -17,6 +17,7 @@ import {
   useUndoablePatch,
   resourceUndo,
 } from '../hooks';
+import { SeasonTransferButton } from './season/TransferDialog';
 
 /**
  * The category picker only exists once categories are configured — an empty one is noise.
@@ -160,6 +161,7 @@ export function LinkList({
           <Btn variant="ghost" title="Bearbeiten" onClick={() => setEditing(l)}>
             <PencilIcon className="h-4 w-4" />
           </Btn>
+          <SeasonTransferButton size="md" target={{ kind: 'link', id: l.id, pageId: l.page_id, label: l.label }} />
           <Btn
             variant="danger"
             title="Löschen"

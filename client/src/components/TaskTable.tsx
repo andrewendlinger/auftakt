@@ -50,6 +50,7 @@ import {
   useUndoablePatch,
   resourceUndo,
 } from '../hooks';
+import { SeasonTransferButton } from './season/TransferDialog';
 
 /** Shared modern inline-edit input style (soft border, focus ring). */
 const INLINE_INPUT =
@@ -871,7 +872,7 @@ function DataCell({ row, columnId }: TaskCellProps) {
   );
 }
 
-/** Trailing row actions: add subtask, colour, delete. Moving to another page is M4-B's „Verschieben". */
+/** Trailing row actions: add subtask, colour, to another season, delete. Moving to another page is M4-B's „Verschieben". */
 function ActionsCell({ row }: TaskCellProps) {
   const api = useTaskTableApi();
   const task = row.original;
@@ -898,6 +899,7 @@ function ActionsCell({ row }: TaskCellProps) {
         value={task.color}
         onChange={(color) => api.commit(task, { color }, 'Farbänderung')}
       />
+      <SeasonTransferButton target={{ kind: 'task', id: task.id, pageId: task.page_id, label: task.title }} />
       <IconButton variant="danger" size="sm" title="Löschen" onClick={() => api.requestDelete(task)}>
         <TrashIcon className="h-4 w-4" />
       </IconButton>

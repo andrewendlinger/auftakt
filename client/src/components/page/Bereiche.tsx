@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from 'react';
+import { createContext, useContext, useMemo, useState, type ReactNode } from 'react';
 import { api } from '../../api/client';
 import type { Bereich, BereichConfig, ContentKind, ID, Page, TreePage } from '../../api/types';
 import { bereichTitle, KIND_META, placementKey, withConfig } from '../../lib/bereiche';
@@ -25,6 +25,7 @@ import { LinkList } from '../LinkList';
 import { TaskStatChips } from '../TaskStatChips';
 import { TaskTable } from '../TaskTable';
 import { CodeBadge, EmptyLine, PageChip, StatusPill, Toggle, useGoToPage, usePageChip } from './atoms';
+import { BereichTransferButton } from '../season/TransferDialog';
 
 /** What every Bereich is handed: where it sits, and the layout it sits in (for placement). */
 export interface BereichProps {
@@ -61,6 +62,9 @@ function useSetConfig(page: Page, layout: Bereich[]): (key: string, config: Bere
     ).then(() => undefined);
 }
 
+/** The page a Bereich renders on, for its header's „nach Saison …" — `Frame` is not handed it. */
+const FramePage = createContext<ID | null>(null);
+
 /** The card around every Bereich — or, inside a Gruppe, just a heading over the content. */
 function Frame({
   b,
@@ -76,12 +80,16 @@ function Frame({
   children: ReactNode;
 }) {
   const fixed = b.h !== undefined;
+  const pageId = useContext(FramePage);
   if (inGroup) {
     return (
-      <div className={`flex min-w-0 flex-1 flex-col ${fixed ? 'min-h-0' : ''}`} data-bereich={b.key}>
+      <div className={`group/frame flex min-w-0 flex-1 flex-col ${fixed ? 'min-h-0' : ''}`} data-bereich={b.key}>
         <div className="mb-2 flex items-center justify-between gap-2">
           <h3 className="truncate text-xs font-semibold uppercase tracking-wide text-neutral-400">{title}</h3>
-          <div className="flex items-center gap-1">{controls}</div>
+          <div className="flex items-center gap-1">
+            <BereichTransferButton pageId={pageId} b={b} title={title} />
+            {controls}
+          </div>
         </div>
         <div className={fixed ? 'min-h-0 flex-1 overflow-y-auto' : ''}>{children}</div>
       </div>
@@ -90,7 +98,7 @@ function Frame({
   return (
     <section
       data-bereich={b.key}
-      className={`flex flex-col rounded-2xl shadow-sm ring-1 ring-black/5 ${b.kind === 'gruppe' ? 'bg-neutral-50' : 'bg-white'} ${
+      className={`group/frame flex flex-col rounded-2xl shadow-sm ring-1 ring-black/5 ${b.kind === 'gruppe' ? 'bg-neutral-50' : 'bg-white'} ${
         fixed ? 'h-full' : ''
       }`}
     >
@@ -103,7 +111,10 @@ function Frame({
             </span>
           )}
         </h2>
-        <div className="flex shrink-0 items-center gap-1">{controls}</div>
+        <div className="flex shrink-0 items-center gap-1">
+          <BereichTransferButton pageId={pageId} b={b} title={title} />
+          {controls}
+        </div>
       </div>
       <div className={`px-4 pb-3 ${fixed ? 'min-h-0 flex-1 overflow-y-auto' : ''}`}>{children}</div>
     </section>
@@ -134,6 +145,14 @@ function AddButton({ label, onClick }: { label: string; onClick: () => void }) {
 }
 
 export function BereichView(props: BereichProps) {
+  return (
+    <FramePage.Provider value={props.page.id}>
+      <BereichBody {...props} />
+    </FramePage.Provider>
+  );
+}
+
+function BereichBody(props: BereichProps) {
   switch (props.b.kind) {
     case 'aufgaben':
       return <Aufgaben {...props} />;

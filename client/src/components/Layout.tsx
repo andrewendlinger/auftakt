@@ -10,6 +10,7 @@ import { useTreeIndex } from './page/atoms';
 import { NewPageMenu } from './page/PageActions';
 import { PageView } from './page/PageView';
 import { Sidebar } from './page/Sidebar';
+import { TransferHost } from './season/TransferDialog';
 
 function navClass({ isActive }: { isActive: boolean }): string {
   return `rounded-lg px-3 py-1.5 text-sm font-medium transition ${
@@ -87,6 +88,7 @@ export function Layout() {
         </main>
       </div>
       {menu && <NewPageMenu tree={tree} parentId={menu.parentId} anchor={menu.anchor} onClose={() => setMenu(null)} />}
+      <TransferHost />
     </div>
   );
 }

@@ -28,6 +28,7 @@ import type {
   WritableSettings,
 } from './api/types';
 import { buildTree, type PageTree } from './lib/pageTree';
+import { planTransfers, type TransferPayload } from './lib/transfer';
 import { postBroadcast } from './lib/broadcast';
 import { retryOnConflict } from './lib/conflict';
 import { errorMessage } from './lib/errors';
@@ -1079,10 +1080,12 @@ export interface TransferRequest {
   to: TransferBody['to'] & { season: ID };
   mode: 'move' | 'copy';
   include?: Partial<TransferInclude>;
-  /** The toast's sentence, from what the server answered. */
-  describe: (results: AcrossResult[]) => string;
+  /** The toast's sentence, from what the server answered — async, to name what the target created. */
+  describe: (results: AcrossResult[]) => string | Promise<string>;
   /** The undo entry's name: „Kopie nach Festival 2027". */
   label: string;
+  /** Query-key prefixes of a moved page that may still be on screen — `useUndoableDelete`'s `gone`. */
+  gone?: readonly unknown[];
 }
 
 export interface TransferOutcome {
@@ -1103,8 +1106,17 @@ export function useTransferRunner(): (req: TransferRequest) => Promise<TransferO
   const { pushWithToast } = useUndo();
   const toast = useToast();
   const invalidate = useInvalidateAll();
+  const qc = useQueryClient();
   return useCallback(
     async (req: TransferRequest) => {
+      // A moved page is not asked for again: its 404 would toast „nicht aktualisiert" (see `useUndoableDelete`).
+      const settle = async () => {
+        const gone = req.gone;
+        if (!gone) return invalidate();
+        const isGone = (key: readonly unknown[]) => gone.every((part, i) => Object.is(key[i], part));
+        await qc.invalidateQueries({ queryKey: [...gone], refetchType: 'none' });
+        await qc.invalidateQueries({ predicate: (q) => !isGone(q.queryKey) });
+      };
       const runAll = async (): Promise<TransferOutcome> => {
         const results: AcrossResult[] = [];
         for (const what of req.whats) {
@@ -1119,7 +1131,7 @@ export function useTransferRunner(): (req: TransferRequest) => Promise<TransferO
         return { results };
       };
       const out = await runAll();
-      await invalidate();
+      await settle();
       let tokens = out.results.flatMap((r) => (r.token ? [r.token] : []));
       if (!tokens.length) return out;
       const entry = {
@@ -1138,15 +1150,61 @@ export function useTransferRunner(): (req: TransferRequest) => Promise<TransferO
         },
         apply: async () => {
           const again = await runAll();
-          await invalidate();
+          await settle();
           tokens = again.results.flatMap((r) => (r.token ? [r.token] : []));
           if (again.error) throw again.error;
           if (again.sourceError) throw new Error(again.sourceError);
         },
       };
-      pushWithToast(entry, req.describe(out.results));
+      pushWithToast(entry, await req.describe(out.results));
       return out;
     },
-    [pushWithToast, toast, invalidate],
+    [pushWithToast, toast, invalidate, qc],
+  );
+}
+
+const PAYLOAD_NOUN: Record<TransferPayload['kind'], [string, string]> = {
+  page: ['Seite', 'Seiten'],
+  bereich: ['Bereich', 'Bereiche'],
+  task: ['Aufgabe', 'Aufgaben'],
+  event: ['Termin', 'Termine'],
+  contact: ['Kontakt', 'Kontakte'],
+  link: ['Dokument', 'Dokumente'],
+};
+
+/**
+ * The two-window drop's whole transfer, without a dialog: a drag payload from another window, the
+ * place it was dropped, copy or move. Unbuilt UI's hook — nothing calls it yet.
+ */
+export function useTransferPayload(): (
+  payload: TransferPayload,
+  to: TransferRequest['to'],
+  mode: 'move' | 'copy',
+  include?: Partial<TransferInclude>,
+) => Promise<TransferOutcome> {
+  const run = useTransferRunner();
+  const { data: registry } = useSeasons();
+  return useCallback(
+    async (payload, to, mode, include) => {
+      const s = payload.source.season;
+      // Nested pages are only told apart with the source's tree.
+      const tree =
+        payload.kind === 'page' && payload.ids.length > 1
+          ? buildTree(await inSeason(s).tree(), await inSeason(s).types())
+          : undefined;
+      const whats = planTransfers(payload, tree);
+      const label = registry?.seasons.find((x) => x.id === to.season)?.label ?? 'die andere Saison';
+      const [one, many] = PAYLOAD_NOUN[payload.kind];
+      return run({
+        source: s,
+        whats,
+        to,
+        mode,
+        include,
+        label: `${mode === 'copy' ? 'Kopieren' : 'Verschieben'} nach ${label}`,
+        describe: (results) => `${results.length === 1 ? one : `${results.length} ${many}`} nach ${label} ${mode === 'copy' ? 'kopiert' : 'verschoben'}`,
+      });
+    },
+    [run, registry],
   );
 }
