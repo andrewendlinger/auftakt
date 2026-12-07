@@ -1000,7 +1000,7 @@ export function initDb(db: Database, isFresh: boolean, opts: InitOptions = { sna
     // Before any write, and kept: the way back to a build that cannot read generation 2 is
     // importing this file. An existing snapshot is the older one and stays.
     if (opts.snapshotPath && !existsSync(opts.snapshotPath)) db.prepare('VACUUM INTO ?').run(opts.snapshotPath);
-    let report: ConversionReport;
+    let report: ConversionReport | null;
     try {
       report = upgradeToV2(db);
     } catch (err) {
@@ -1008,7 +1008,7 @@ export function initDb(db: Database, isFresh: boolean, opts: InitOptions = { sna
       console.error(`Saison-Umstellung fehlgeschlagen: ${(err as Error).message}`);
       throw err;
     }
-    opts.onConverted?.(report);
+    if (report) opts.onConverted?.(report);
   }
   db.exec(SCHEMA_V2);
   ensureDefaultSettings(db);

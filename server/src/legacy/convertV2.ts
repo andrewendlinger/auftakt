@@ -81,7 +81,7 @@ export interface ConversionReport {
 }
 
 /** Named steps a gate can hook to throw (a failing conversion) or to kill the process (a crash). */
-export type ConversionStep = 'v1-chain' | 'converted' | 'verify';
+export type ConversionStep = 'pre-lock' | 'v1-chain' | 'converted' | 'verify';
 let testHook: ((step: ConversionStep, db: Database) => void) | null = null;
 export function setConversionHookForTests(fn: ((step: ConversionStep, db: Database) => void) | null): void {
   testHook = fn;
@@ -89,14 +89,22 @@ export function setConversionHookForTests(fn: ((step: ConversionStep, db: Databa
 
 /**
  * Run the frozen v1 chain and the conversion as one transaction and stamp generation 2. Throws a
- * German message after rolling back; the file is then exactly as it was before the call.
+ * German message after rolling back; the file is then exactly as it was before the call. Returns
+ * null when another connection converted the file between the caller's check and the lock.
  */
-export function upgradeToV2(db: Database): ConversionReport {
-  const generationFound = Number(pragma(db, 'user_version', { simple: true })) || 0;
+export function upgradeToV2(db: Database): ConversionReport | null {
+  testHook?.('pre-lock', db);
   // Outside the transaction, where the pragma takes effect; the chain's own toggles are no-ops inside.
   pragma(db, 'foreign_keys = OFF');
   db.exec('BEGIN IMMEDIATE');
   try {
+    // The caller decided under no lock. A second process (or window) that got here first has
+    // converted already, and the v1 chain must never run over a generation-2 file.
+    if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pages'").get()) {
+      db.exec('ROLLBACK');
+      return null;
+    }
+    const generationFound = Number(pragma(db, 'user_version', { simple: true })) || 0;
     runV1Chain(db, false);
     testHook?.('v1-chain', db);
     const { report, expect } = convert(db, generationFound);

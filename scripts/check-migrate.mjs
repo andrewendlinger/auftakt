@@ -705,6 +705,38 @@ if (RO) {
   O.close();
 }
 
+/* ---------- 10. two openers at once ---------- */
+
+// Two windows (or a window and a backup) opening the same v1 season: both decide to convert
+// before either holds the lock. The hook runs the winner in the loser's gap.
+console.log('\n── 10. Two openers at once');
+{
+  const file = freshFile('race.db');
+  const winner = lib.openDb(file);
+  const loser = lib.openDb(file);
+  let raced = false;
+  /** @type {any} */
+  let err = null;
+  /** @type {any} */
+  let loserReport = null;
+  conv.setConversionHookForTests((step) => {
+    if (step !== 'pre-lock' || raced) return;
+    raced = true;
+    db2.initDb(winner, false, { snapshotPath: db2.preV2SnapshotPath(file) });
+  });
+  try {
+    db2.initDb(loser, false, { snapshotPath: db2.preV2SnapshotPath(file), onConverted: (r) => (loserReport = r) });
+  } catch (e) {
+    err = e;
+  }
+  conv.setConversionHookForTests(null);
+  check('an opener that lost the race returns without converting a second time', raced && err === null && loserReport === null, err?.message ?? json(loserReport?.generationFound));
+  check("…and the winner's conversion stands", n(loser, 'SELECT COUNT(*) AS n FROM pages') === 1 + v1Counts.artists + v1Counts.projects
+    && n(loser, 'SELECT user_version AS n FROM pragma_user_version') === 2 && rows(loser, 'PRAGMA foreign_key_check').length === 0);
+  winner.close();
+  loser.close();
+}
+
 rmSync(tmp, { recursive: true, force: true });
 console.log(`\n${count.failures ? `✗ ${count.failures} von ${count.checks} Prüfungen fehlgeschlagen` : `✓ alle ${count.checks} Prüfungen ok`}`);
 process.exit(count.failures ? 1 : 0);
