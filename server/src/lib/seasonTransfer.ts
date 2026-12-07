@@ -200,7 +200,8 @@ function carryPages(
   for (const [old, neu] of map) {
     for (const t of tables) {
       for (const row of m.src.prepare(`SELECT * FROM ${t} WHERE page_id = ? AND deleted_at IS NULL ORDER BY id`).all(old) as Row[]) {
-        journal?.created(t, carry(m, t, row, { page_id: neu }, !copy));
+        const id = carry(m, t, row, { page_id: neu }, !copy);
+        journal?.created(t, id);
         add(carried, t, [Number(row.id)]);
       }
     }
