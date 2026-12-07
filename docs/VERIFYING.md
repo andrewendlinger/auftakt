@@ -590,14 +590,12 @@ verified by hand, and the gate itself is written from this list.
   the page behind it, so `.first()` silently addresses the wrong field and the dialog looks
   unresponsive. `div.max-h-\[calc\(100vh-5rem\)\]` is `Modal`'s own card; `.last()` of those is
   the topmost dialog.
-- **An event row is `li.group` and its edit button is `[title="Bearbeiten"]` — neither is unique to
-  events.**
-  Contact rows are `li.group` too, and the same `[title="Bearbeiten"]` button sits on every
-  contact, link and document row, so on an artist page an unscoped selector picks whichever card
-  the layout puts first. Scope to the section: `[data-section="termine"] li.group` (the arranger
-  stamps `data-section` outside arrange mode as well). Clicking the title text does nothing — only
-  the button opens the editor. „Neuer Termin" is reached through the `+ Termin` button in the
-  „Wichtige Termine" card, not a global one.
+- **An event row is `[data-event="<id>"]`, but its edit button `[title="Bearbeiten"]` is not unique
+  to events.** The same button sits on every contact and link row, and contact rows are `li.group`
+  too, so an unscoped selector picks whichever Bereich the layout puts first. Scope to the Bereich
+  (`tile(page, 'termine')`, or `[data-bereich="<key>"]` inside a Gruppe) or to the row. A rolled-up
+  row has no edit button at all, and clicking a title does nothing — only the button opens the
+  editor. „+ Termin" sits in the Termine Bereich's header; there is no global one.
 - **A `type="date"` or `type="time"` box is three tab stops, not one** — the native picker tabs
   through its own segments. Getting from Titel to the Notizen text in the event dialog takes 17
   presses, so a fixed-length tab walk silently ends up *inside* a picker and reads as a broken tab
@@ -2583,23 +2581,23 @@ lives on the root page 20. So „task 29 on `#/project/7`" is task 29 on `#/p/7`
 - **„+ Bereich" (`[data-add-bereich]`) exists only in edit mode.** The mode signal is
   `[data-grid][data-editing="true"]` (`editingGrid()`), entered by `editMode()` and left by „Fertig"
   or Escape; the catalog's kinds are `[data-catalog-kind]`.
-- **An undo toast appears a React tick *before* the section unmounts.** The toast's setState and
-  TanStack's cache notification land in different batches, so asserting a `[data-section]` is
-  gone right after `toast.waitFor()` races the second batch and fails against working code. Wait
-  for the node: `locator.waitFor({ state: 'detached' })` — `gone()` in the shared `drive.mjs`.
-- **The removal toast names the section by its label, not its key.** On the artist page the
-  `termine` 🗑 toasts „Bereich „Wichtige Termine“ entfernt." — asserting „Bereich „Termine““
-  matches nothing (and `getByText` substring matching does not save you, the `„` is in the way).
-  Take the expected name from `labels.ts`' default for that page's label key.
-- **`aufmerksamkeit` is never in `nonEmptyKeys`** — the computed Einblicke sections cannot be
-  „filled" — so it is the one built-in whose 🗑 always removes at once, with no confirm to click
-  through. That makes it the target of choice for anything about removal and its undo.
-- **Whether the undo leaves a `layout` behind is the assertion, not whether the section is back.**
-  Undoing a removal on a template-following page (artists 1/3/4) must put `artists.layout` back to
-  `NULL`; on a page with its own layout (artist 2) it must not. Both look identical on screen —
-  the section returns either way — so read the column: `curl -s localhost:4317/api/artists/1`.
-  Removing anything on a template-following page writes a layout *first*, which is what the undo
-  then has to give back.
+- **A Bereich's removal is optimistic: the tile leaves before the server answers, and comes back if
+  it refuses.** Measured: the tile detached about 5 ms before the „… entfernt" toast on pages 4 and
+  20, and removing root 20's `spielstaetten` took the tile out and put it back under „Der Bereich
+  konnte nicht entfernt werden. („Spielstätten“ stünden auf der Übersicht in keiner Liste mehr.)".
+  So a tile gone is not the success signal; the toast or `layoutOf` is.
+- **The removal toast names the Bereich by its title, not its key, and without „Bereich".** It is
+  „„<title>“ entfernt" — the Bereich's own title, else its kind's label (`bereichTitle`): page 4's
+  `links` toasts „„Dokumente“ entfernt", root 20's untitled `aufmerksamkeit` „„Braucht
+  Aufmerksamkeit“ entfernt". An Unterseiten list filtered to one type is named by the type's plural.
+- **A Bereich that holds no rows removes at once, with no dialog** — `aufmerksamkeit` always, a list
+  when it is empty — which makes it the target of choice for anything about removal and its undo.
+  Not an Unterseiten list, though: root 20's `spielstaetten` is refused (above).
+- **Whether the undo leaves a `layout` behind is the assertion, not whether the Bereich is back.**
+  Removing a Bereich on a page that follows its template writes an own layout, and its undo must
+  put `layout` back to NULL; on a page with its own layout it must not. Measured both: page 4's
+  `links` and root 20's `aufmerksamkeit`. They look identical on screen — the tile returns either
+  way — so read `layoutOf` (`GET /api/pages/:id`).
 - **`TextInput` renders a bare `<input>` with no `type` attribute**, so `input[type="text"]`
   matches nothing anywhere in this app — not in the section picker, not in any `RecordFormModal`.
   Scope to the dialog and take `input` (`topDialog(page).locator('input')`).
