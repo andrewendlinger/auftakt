@@ -293,10 +293,11 @@ export interface SeasonStats {
 }
 
 /**
- * Kennzahlen per season for the landing page. Seasons other than the request's are opened
- * raw and read-write (a read-only handle can't create the WAL shared-memory file) and may carry a legacy schema, since migrations only run where
- * getDb() opens — so each season is wrapped in try/catch and reports null instead of
- * failing the whole response.
+ * Kennzahlen per season for the landing page. Seasons other than the request's are opened raw
+ * and read-write (a read-only handle can't create the WAL shared-memory file). A generation-1
+ * file is converted only when getDb/seasonDb opens it, so a season not opened since the update
+ * is still generation 1, and is read in that shape. Each season is wrapped in try/catch and
+ * reports null instead of failing the whole response.
  */
 export function seasonStats(): Record<number, SeasonStats | null> {
   const reg = readRegistry();
