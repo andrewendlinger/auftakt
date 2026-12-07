@@ -177,7 +177,7 @@ export function removedOptions(
 /**
  * The German word for the rows an option list is used by, in both counts — „wird von 1 Termin"
  * vs „wird von 3 Terminen". Dative, because every message that interpolates it is („von …").
- * Same `one`/`many` shape as ArchivePage's `TYPE_LABELS`, and for the same reason.
+ * Same `one`/`many` shape as `TYPE_LABELS`, and for the same reason.
  */
 export interface UsageNoun {
   one: string;

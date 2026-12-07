@@ -185,7 +185,8 @@ export function PrintEvents({
   events,
   showProjectCode = false,
 }: {
-  events: EventItem[];
+  /** `project_code` is the v1 list join; the page-tree print sheets (M4-C) will pass the page's code. */
+  events: Array<EventItem & { project_code?: string | null }>;
   showProjectCode?: boolean;
 }) {
   if (events.length === 0) return <Empty />;

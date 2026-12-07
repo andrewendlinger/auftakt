@@ -15,7 +15,7 @@ import type {
 import { parseColumnOptions } from '../api/types';
 import { arrayMove } from '../lib/arrays';
 import { dayCount } from '../lib/dates';
-import { colId, columnVisible } from '../lib/taskColumns';
+import { columnVisible } from '../lib/taskColumns';
 import { OPTION_PALETTE } from '../lib/selectOptions';
 import { rovingItem, useRovingFocus } from '../lib/rovingFocus';
 import {
@@ -26,16 +26,7 @@ import {
   validateOptions,
 } from './OptionsEditor';
 import { OptionRemovalDialog, type OptionRemoval } from './OptionRemovalDialog';
-import {
-  useArtistNoun,
-  useInvalidateAll,
-  useOptionUsage,
-  useRetention,
-  useUndoableDelete,
-  resourceUndo,
-  type ColumnOwner,
-  type EntityColumnsStore,
-} from '../hooks';
+import { useInvalidateAll, useOptionUsage, useRetention, useUndoableDelete, resourceUndo } from '../hooks';
 
 /**
  * A handful of common symbols; users can also type any emoji into the free field.
@@ -128,33 +119,10 @@ interface ColumnConfirm {
   used: number;
 }
 
-/**
- * The scope group this dialog manages, and the German word for it. `undefined` is the settings
- * page, which manages the global set; an artist or project page manages its own and shows the
- * globals read-only (WP-51).
- */
-function ownerLabel(scope: ColumnOwner['scope'], artistNoun: string): string {
-  return scope === 'artist' ? `${artistNoun}-Spalten` : 'Projekt-Spalten';
-}
-
-export function CustomColumnManager({
-  columns,
-  owner,
-  entityColumns,
-  onClose,
-}: {
-  columns: CustomColumn[];
-  owner?: ColumnOwner;
-  /**
-   * This page's own visibility store (WP-59). Present exactly when `owner` is: the Einstellungen
-   * arm manages the season default itself and has no page to depart from.
-   */
-  entityColumns?: EntityColumnsStore;
-  onClose: () => void;
-}) {
+/** The season's task columns — one set for every Aufgaben Bereich (custom columns have no page scope in v2). */
+export function CustomColumnManager({ columns, onClose }: { columns: CustomColumn[]; onClose: () => void }) {
   const invalidate = useInvalidateAll();
   const del = useUndoableDelete();
-  const artistNoun = useArtistNoun();
   const { usage } = useOptionUsage();
   const { purgeAfterDays } = useRetention();
   const [editing, setEditing] = useState<CustomColumn | null>(null);
@@ -167,27 +135,11 @@ export function CustomColumnManager({
   const listRef = useRef<HTMLUListElement>(null);
   const restoreFocus = useRef<{ id: ID; dir: -1 | 1 } | null>(null);
 
-  // On an entity page only that page's own columns are *configured* here — renamed, reordered,
-  // deleted. The globals below are shown too, and since WP-59 they can be shown or hidden for
-  // this page; everything else about them still belongs to Einstellungen.
-  const managed = useMemo(
-    () =>
-      [...columns]
-        .filter((c) => c.scope === (owner?.scope ?? 'global'))
-        .sort((a, b) => a.sort_order - b.sort_order || a.id - b.id),
-    [columns, owner],
-  );
-  const globals = useMemo(
-    () => (owner ? [...columns].filter((c) => c.scope === 'global').sort((a, b) => a.sort_order - b.sort_order) : []),
-    [columns, owner],
-  );
-  const overrides = entityColumns?.overrides ?? {};
+  const managed = useMemo(() => [...columns].sort((a, b) => a.sort_order - b.sort_order || a.id - b.id), [columns]);
 
   // One transactional renumber rather than two sequential swaps: if the second PATCH failed,
   // both rows kept the same sort_order and the `a.id` tiebreak above silently froze the ▲/▼
-  // buttons for that column. `managed` is a single scope group, so renumbering it from 0 leaves
-  // it sharing ordinals with the other group — every consumer orders through `compareColumns`,
-  // which sorts by scope first, so that overlap can't interleave them (TTU-21).
+  // buttons for that column (TTU-21).
   //
   // Focus then follows the row, as in `OptionsEditor.move` (RTE-14). Rows are keyed by `c.id`, so
   // React moves the DOM node and focus normally travels with it — but the press that lands a
@@ -250,86 +202,29 @@ export function CustomColumnManager({
     setConfirming({ kind: 'hide', col, used: 0 });
   };
 
-  /**
-   * The same toggle for a global column **on this page** (WP-59) — one entry in this entity's
-   * `task_columns` map rather than a write to the column itself.
-   *
-   * No confirmation, unlike `toggleEnabled` above, and the difference is what is at stake: that
-   * one hides a column everywhere in the season, this one changes what one page shows and is
-   * undone by clicking it again. A dialog in front of a view toggle would be noise.
-   */
-  const toggleHere = (col: CustomColumn) => {
-    void entityColumns?.setVisible(col, !columnVisible(col, overrides));
-  };
-
   const remove = (col: CustomColumn) => {
-    // Counted across ALL tasks with no project filter, because that is exactly the set the
-    // delete destroys. The old count filtered a project column's tasks by `project_id`, but
-    // MoveTaskDialog deliberately keeps those values on a task moved elsewhere („bleiben
-    // gespeichert, sind am neuen Ort aber nicht sichtbar"), so it reported 0 uses and showed
-    // the harmless prompt while the retained values became permanently unreachable (TTU-10).
+    // Counted across all tasks, because that is exactly the set the delete destroys (TTU-10).
     const used = Object.values(usage?.custom_columns[String(col.id)] ?? {}).reduce((a, b) => a + b, 0);
     setConfirming({ kind: 'delete', col, used });
   };
 
   const confirmDelete = async (col: CustomColumn) => {
     setConfirming(null);
-    // On the undo path like every other delete in the app: an undo toast now, and the row in
-    // the Archiv trash for 30 days after that. Previously a mis-click here removed a column
-    // used across the whole season with no recovery short of restoring a backup (TTU-25).
+    // On the undo path like every other delete: an undo toast now, the Papierkorb after (TTU-25).
     await del({ label: `Spalte „${col.name}“`, ...resourceUndo(api.customColumns, col.id) });
   };
 
   return (
     <Modal title="Spalten verwalten" onClose={onClose} wide dirty={formDirty}>
       <div className="space-y-5">
-        {globals.length > 0 && (
-          <div>
-            <div className="mb-2 flex items-baseline justify-between gap-3">
-              <div className="text-xs font-semibold uppercase tracking-wide text-neutral-400">
-                Globale Spalten
-              </div>
-              {/* The way back to „diese Seite folgt der Saison-Vorgabe" in one click — the whole
-                  map, not one entry, so it reads as the state it restores rather than as an undo.
-                  Offered only while there is something to reset (`task_columns` is not NULL). */}
-              {entityColumns?.hasOwn && (
-                <button
-                  className="rounded-lg px-2 py-0.5 text-xs text-neutral-500 transition hover:bg-neutral-100 hover:text-neutral-700"
-                  onClick={() => void entityColumns.reset()}
-                >
-                  Auf Saison-Vorgabe zurücksetzen
-                </button>
-              )}
-            </div>
-            <p className="mb-3 text-xs text-neutral-400">
-              Hier nur ein- und ausblenden — für diese Seite. Umbenennen, sortieren und die
-              Vorgabe für alle Seiten bleiben in Einstellungen.
-            </p>
-            <ul className="divide-y divide-neutral-100 overflow-hidden rounded-xl ring-1 ring-neutral-100">
-              {globals.map((c) => (
-                <ColumnRow
-                  key={c.id}
-                  col={c}
-                  visible={columnVisible(c, overrides)}
-                  // „abweichend" rather than a second button: the toggle is already the way back,
-                  // and this is the one thing the row cannot show by itself — that what is on
-                  // screen is this page's decision and not the season's.
-                  overridden={overrides[colId(c)] !== undefined}
-                  onToggle={() => toggleHere(c)}
-                />
-              ))}
-            </ul>
-          </div>
-        )}
-
         <div>
           <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-neutral-400">
-            {owner ? ownerLabel(owner.scope, artistNoun) : 'Spalten'}
+            Spalten
           </div>
           <p className="mb-3 text-xs text-neutral-400">
-            {owner
-              ? 'Diese Spalten gibt es nur auf dieser Seite. Reihenfolge mit ↑ ↓ ändern; aus- und einblenden, umbenennen und löschen ebenfalls hier.'
-              : 'Reihenfolge mit ↑ ↓ ändern. „Status“ und „Aufgabe“ sind fest; andere Spalten lassen sich aus- und einblenden, umbenennen und (eigene) löschen. Einzelne Seiten können davon abweichen.'}
+            Gelten für alle Aufgaben-Bereiche der Saison. Reihenfolge mit ↑ ↓ ändern. „Status“ und
+            „Aufgabe“ sind fest; andere Spalten lassen sich aus- und einblenden, umbenennen und
+            (eigene) löschen.
           </p>
           {managed.length === 0 ? (
             <div className="text-sm text-neutral-400">Noch keine Spalten.</div>
@@ -339,7 +234,7 @@ export function CustomColumnManager({
                 <ColumnRow
                   key={c.id}
                   col={c}
-                  visible={columnVisible(c, overrides)}
+                  visible={columnVisible(c)}
                   first={i === 0}
                   last={i === managed.length - 1}
                   onUp={() => move(c, -1)}
@@ -354,7 +249,6 @@ export function CustomColumnManager({
         </div>
 
         <AddColumnForm
-          owner={owner}
           nextSort={Math.max(-1, ...managed.map((c) => c.sort_order)) + 1}
           onAdded={invalidate}
           onDirtyChange={setFormDirty}
@@ -407,8 +301,8 @@ export function CustomColumnManager({
               : 'Die Spalte enthält noch keine Werte.'}
           </p>
           <p className="mt-2 text-sm text-neutral-500">
-            Gelöschte Spalten liegen {dayCount(purgeAfterDays)} im Papierkorb und lassen sich im
-            Archiv wiederherstellen.
+            Gelöschte Spalten liegen {dayCount(purgeAfterDays)} im Papierkorb und lassen sich von
+            dort wiederherstellen.
           </p>
         </Modal>
       )}
@@ -416,18 +310,9 @@ export function CustomColumnManager({
   );
 }
 
-/**
- * One row of either list. The four callbacks are optional and their absence *is* the read-only
- * arm: on an entity page a global column may be shown or hidden for that page and nothing else,
- * so it arrives with `onToggle` alone and renders no arrows, no ✎ and no 🗑 (WP-59).
- *
- * `visible` is the effective state — the season default or this page's departure from it — and is
- * therefore passed rather than read off `col.enabled`, which is only half the answer now.
- */
 function ColumnRow({
   col,
   visible,
-  overridden,
   first,
   last,
   onUp,
@@ -438,15 +323,13 @@ function ColumnRow({
 }: {
   col: CustomColumn;
   visible: boolean;
-  /** This page departs from the season default for this column — shown as a badge. */
-  overridden?: boolean;
-  first?: boolean;
-  last?: boolean;
-  onUp?: () => void;
-  onDown?: () => void;
+  first: boolean;
+  last: boolean;
+  onUp: () => void;
+  onDown: () => void;
   onToggle: () => void;
-  onEdit?: () => void;
-  onRemove?: () => void;
+  onEdit: () => void;
+  onRemove: () => void;
 }) {
   const isBuiltin = col.kind === 'builtin';
   const locked = isBuiltin && col.deletable === 0; // Status & Aufgabe
@@ -458,9 +341,7 @@ function ColumnRow({
         isBuiltin ? 'bg-sky-50/70 hover:bg-sky-100/60' : 'hover:bg-neutral-50'
       } ${visible ? '' : 'opacity-50'}`}
     >
-      {onUp && onDown && (
-        <ReorderArrows first={first ?? false} last={last ?? false} onUp={onUp} onDown={onDown} />
-      )}
+      <ReorderArrows first={first} last={last} onUp={onUp} onDown={onDown} />
       <div className="min-w-0 flex-1">
         <span className="font-medium text-neutral-800">
           {col.icon && <span className="mr-1">{col.icon}</span>}
@@ -487,14 +368,6 @@ function ColumnRow({
             🔒
           </span>
         )}
-        {overridden && (
-          <span
-            className="ml-2 rounded bg-neutral-100 px-1.5 py-0.5 align-middle text-[10px] font-semibold uppercase tracking-wide text-neutral-500"
-            title="Weicht auf dieser Seite von der Saison-Vorgabe ab"
-          >
-            abweichend
-          </span>
-        )}
       </div>
       {!locked && (
         <button
@@ -505,18 +378,17 @@ function ColumnRow({
           {visible ? '👁 sichtbar' : '🚫 aus'}
         </button>
       )}
-      {onEdit && (
-        <IconButton size="sm" onClick={onEdit} title="Bearbeiten">
-          <PencilIcon className="h-3.5 w-3.5" />
-        </IconButton>
-      )}
-      {onRemove && col.kind === 'custom' ? (
+      <IconButton size="sm" onClick={onEdit} title="Bearbeiten">
+        <PencilIcon className="h-3.5 w-3.5" />
+      </IconButton>
+      {/* A built-in column is never deleted — the server answers 409 — only hidden. */}
+      {col.kind === 'custom' ? (
         <IconButton variant="danger" size="sm" onClick={onRemove} title="Löschen">
           <TrashIcon className="h-4 w-4" />
         </IconButton>
-      ) : onEdit ? (
+      ) : (
         <span className="w-7" />
-      ) : null}
+      )}
     </li>
   );
 }
@@ -715,12 +587,10 @@ function IconPicker({
 /* ---------- add a new custom column ---------- */
 
 function AddColumnForm({
-  owner,
   nextSort,
   onAdded,
   onDirtyChange,
 }: {
-  owner?: ColumnOwner;
   nextSort: number;
   onAdded: () => Promise<void>;
   /**
@@ -761,11 +631,6 @@ function AddColumnForm({
       await api.customColumns.create({
         name: name.trim(),
         type,
-        // The scope and its parent id travel together, because the server rejects one without
-        // the other — in the route and again in the schema CHECK (WP-51).
-        scope: owner?.scope ?? 'global',
-        artist_id: owner?.scope === 'artist' ? owner.id : null,
-        project_id: owner?.scope === 'project' ? owner.id : null,
         icon: icon.trim() || null,
         options: type === 'select' ? normalizeOptions(options) : null,
         sort_order: nextSort,

@@ -20,7 +20,7 @@ export function EditableText({
 }: {
   value: string;
   onSave: (v: string) => void | Promise<void>;
-  /** Extra classes on the edit input — CustomSections passes 'uppercase'. */
+  /** Extra classes on the edit input, e.g. 'uppercase' for a heading. */
   inputClassName?: string;
   /** Clamp the display value to one line with an ellipsis (season card titles). */
   truncate?: boolean;

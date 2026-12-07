@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { TaskSortRule } from '../api/types';
 import { arrayMove } from '../lib/arrays';
 import { SORTABLE_TASK_COLUMNS, describeSortColumn, type SortRuleState } from '../lib/taskSort';
-import { useGlobalColumns } from '../hooks';
+import { useTaskColumns } from '../hooks';
 import { XIcon } from './icons';
 import { Btn, IconButton, ReorderArrows } from './ui';
 
@@ -37,7 +37,7 @@ export function TaskSortEditor({
   onChange: (v: TaskSortRule[]) => void;
 }) {
   const [toAdd, setToAdd] = useState('');
-  const columns = useGlobalColumns();
+  const columns = useTaskColumns();
   // Scopes the `[data-rule-row]` lookup `move` uses to put focus back on the row it moved.
   const listRef = useRef<HTMLOListElement>(null);
   const available = useMemo(

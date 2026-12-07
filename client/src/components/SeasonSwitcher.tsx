@@ -86,7 +86,7 @@ export function SeasonSwitcher() {
               className="w-full rounded-lg px-3 py-1.5 text-left text-sm text-neutral-600 hover:bg-neutral-100"
               onClick={() => {
                 setOpen(false);
-                navigate('/');
+                navigate('/saisons');
               }}
             >
               {`Alle ${term.plural}…`}

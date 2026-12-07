@@ -1,16 +1,15 @@
 import { useState, type ReactNode } from 'react';
-import { SectionTitle, Btn, DocumentRow, DragHandle, EmptyState } from './ui';
+import { Btn, DocumentRow, DragHandle, EmptyState } from './ui';
 import { RecordFormModal, type FieldDef } from './fields';
 import { InlineNotes } from './InlineNotes';
 import { useListReorder } from '../lib/dragReorder';
 import { api } from '../api/client';
-import type { CustomColumnOption, LinkCreate, LinkItem } from '../api/types';
+import type { CustomColumnOption, ID, LinkItem, LinkUpdate } from '../api/types';
+import type { ItemTarget } from './EventEditor';
 import { withAlpha } from '../lib/colors';
 import { normalizeUrl } from '../lib/url';
 import { ColorSwatchPicker } from './ColorSwatchPicker';
 import { PencilIcon, TrashIcon } from './icons';
-import { EditableLabel } from './EditableLabel';
-import type { LabelKey } from '../lib/labels';
 import {
   useInvalidateAll,
   useLinkCategoryOptions,
@@ -49,38 +48,36 @@ function fields(categories: CustomColumnOption[]): FieldDef[] {
  * PATCH leaves the column alone. Defaulting it would clobber a stored category on every edit
  * made in that state.
  */
-function linkPayload(v: Record<string, string | null>): LinkCreate {
+function linkPayload(v: Record<string, string | null>): LinkUpdate & { label: string } {
   return { label: v.label ?? '', url: v.url ? normalizeUrl(v.url) : v.url, category: v.category };
 }
 
 /** Where a new link hangs: exactly one id, or none at all — the empty object is season-level (WP-47). */
-export type LinkParent = {
-  artist_id?: number;
-  project_id?: number;
-  event_id?: number;
-  task_id?: number;
-  section_id?: number;
-};
-
+/**
+ * A Links Bereich's list: `links` are its own rows (editable, draggable inside their category);
+ * `rolledUp` are other pages' rows from „inkl. Unterseiten", read-only and chipped with their
+ * page. „+ Link" lives in the Bereich's header, so `creating` is the caller's state.
+ */
 export function LinkList({
-  titleKey,
-  title,
   links,
-  parent,
+  rolledUp = [],
+  target,
+  creating,
+  onCreatingDone,
+  pageChip,
 }: {
-  /** Heading id — the text itself lives in `lib/labels.ts` and is user-renameable. */
-  titleKey?: LabelKey;
-  /** Rendered instead of the label heading — a custom widget's own (renameable) name. */
-  title?: ReactNode;
   links: LinkItem[];
-  parent: LinkParent;
+  rolledUp?: LinkItem[];
+  target: ItemTarget;
+  creating: boolean;
+  onCreatingDone: () => void;
+  pageChip?: (pageId: ID) => ReactNode;
 }) {
   const invalidate = useInvalidateAll();
   const undoablePatch = useUndoablePatch();
   const del = useUndoableDelete();
   const categories = useLinkCategoryOptions();
   const [editing, setEditing] = useState<LinkItem | null>(null);
-  const [creating, setCreating] = useState(false);
 
   const save = async (values: Record<string, string | null>) => {
     const patch = linkPayload(values);
@@ -88,14 +85,7 @@ export function LinkList({
       await undoablePatch({ res: api.links, row: editing, patch, label: 'Änderung am Link' });
       return;
     }
-    await api.links.create({
-      ...patch,
-      artist_id: parent.artist_id ?? null,
-      project_id: parent.project_id ?? null,
-      event_id: parent.event_id ?? null,
-      task_id: parent.task_id ?? null,
-      section_id: parent.section_id ?? null,
-    });
+    await api.links.create({ ...patch, ...target });
     await invalidate();
   };
 
@@ -185,11 +175,8 @@ export function LinkList({
 
   return (
     <div>
-      <SectionTitle right={<Btn onClick={() => setCreating(true)}>+ Link</Btn>}>
-        {titleKey ? <EditableLabel k={titleKey} /> : title}
-      </SectionTitle>
       {links.length === 0 ? (
-        <EmptyState>Keine Dokumente hinterlegt.</EmptyState>
+        rolledUp.length === 0 && <EmptyState>Keine Dokumente hinterlegt.</EmptyState>
       ) : categories.length === 0 ? (
         <ul className="space-y-1.5">{links.map(row)}</ul>
       ) : (
@@ -217,6 +204,20 @@ export function LinkList({
         </div>
       )}
 
+      {rolledUp.length > 0 && (
+        <ul className={`space-y-1.5 ${links.length > 0 ? 'mt-3' : ''}`}>
+          {rolledUp.map((l) => (
+            <DocumentRow
+              key={l.id}
+              label={l.label}
+              url={l.url}
+              color={l.color}
+              notes={<div className="mt-1">{pageChip?.(l.page_id)}</div>}
+            />
+          ))}
+        </ul>
+      )}
+
       {(creating || editing) && (
         <RecordFormModal
           title={editing ? 'Link bearbeiten' : 'Neuer Link'}
@@ -224,7 +225,7 @@ export function LinkList({
           initial={editing ?? undefined}
           onSubmit={save}
           onClose={() => {
-            setCreating(false);
+            onCreatingDone();
             setEditing(null);
           }}
         />

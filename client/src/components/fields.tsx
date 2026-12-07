@@ -560,8 +560,8 @@ export function RecordFormModal({
   onClose: () => void;
   /**
    * Destructive action for the record being edited, hard left in the footer, away from
-   * Abbrechen/Speichern (WP-34). Only the button: its confirmation is the caller's
-   * (`DeleteRecordAction` in EntityButtons.tsx opens a nested `Modal`).
+   * Abbrechen/Speichern (WP-34). Only the button: its confirmation is the caller's (a nested
+   * `Modal`).
    */
   danger?: ReactNode;
 }) {

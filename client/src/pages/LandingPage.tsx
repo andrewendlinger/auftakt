@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../api/client';
-import type { LayoutEntry, Season, SeasonCopyOptions, SeasonPatch, SeasonStats } from '../api/types';
+import type { LayoutEntry, Season, SeasonCreate, SeasonPatch, SeasonStats } from '../api/types';
 import { Card, Btn, DragHandle, Spinner, EmptyState, ErrorState } from '../components/ui';
 import { EditableText, EditableFallbackText } from '../components/EditableText';
 import {
@@ -106,7 +106,7 @@ export function LandingPage() {
   const open = async (s: Season) => {
     if (switching) return;
     if (s.id === currentId) {
-      navigate('/dashboard');
+      navigate('/');
       return;
     }
     setSwitching(true);
@@ -123,9 +123,9 @@ export function LandingPage() {
     if (patch.label !== undefined) toast.show({ message: `${term.singular} umbenannt.` });
   };
 
-  const create = async (labelText: string, copyFrom: number | undefined, copy: SeasonCopyOptions) => {
+  const create = async (body: SeasonCreate) => {
     try {
-      const season = await api.createSeason(labelText, { copyFrom, ...copy });
+      const season = await api.createSeason(body);
       // A toast would not survive the reload below, so say it in something that blocks.
       if (season.copyError) {
         alert(

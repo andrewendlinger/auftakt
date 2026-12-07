@@ -46,7 +46,7 @@ export function SectionTitle({
     <h2 className="text-sm font-semibold uppercase tracking-wide text-neutral-500">{children}</h2>
   );
   return (
-    // `flex-wrap` (WP-55): a wide `right` (ArchivePage's w-64 search) goes onto its own line in
+    // `flex-wrap` (WP-55): a wide `right` (a search field) goes onto its own line in
     // a narrow window instead of squeezing the heading.
     <div className="section-title mb-3 flex flex-wrap items-center justify-between gap-3">
       {hint == null ? (

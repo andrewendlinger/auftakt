@@ -213,3 +213,23 @@ export function ArrowRightIcon({ className = 'h-4 w-4' }: IconProps) {
     </svg>
   );
 }
+
+/** The page-tree toggle in the top bar. */
+export function SidebarIcon({ className = 'h-4 w-4' }: IconProps) {
+  return (
+    <svg className={className} {...common}>
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <path d="M9 4v16" />
+    </svg>
+  );
+}
+
+/** The macOS alias arrow: a page shown here by reference, not the page's home. */
+export function AliasIcon({ className = 'h-3.5 w-3.5' }: IconProps) {
+  return (
+    <svg className={className} {...common}>
+      <path d="M6 18V13a5 5 0 0 1 5-5h7" />
+      <path d="M14 4l4 4-4 4" />
+    </svg>
+  );
+}

@@ -1,48 +1,65 @@
-import { useState } from 'react';
-import { SectionTitle, Btn, EmptyState } from './ui';
-import { ProjectBadge } from './ProjectBadge';
-import { EventEditor, type EventParent } from './EventEditor';
+import { useState, type ReactNode } from 'react';
+import { Btn, EmptyState } from './ui';
+import { EventEditor, type ItemTarget } from './EventEditor';
 import { api } from '../api/client';
-import type { CustomColumnOption, EventItem } from '../api/types';
+import type { CustomColumnOption, EventItem, ID, UpcomingEvent } from '../api/types';
 import { contrastText } from '../lib/colors';
 import { formatEventWhen, weekdayShort } from '../lib/dates';
 import { Markdown } from './Markdown';
 import { CopyIcon, PencilIcon, TrashIcon } from './icons';
-import { EditableLabel } from './EditableLabel';
-import type { LabelKey } from '../lib/labels';
 import { useErrorToast, useInvalidateAll, useUndoableDelete, resourceUndo } from '../hooks';
 import { useUndo } from './UndoProvider';
 
+/** Rows past this collapse behind „alle N anzeigen" — a roll-up over a whole festival is long. */
+const PREVIEW_ROWS = 8;
+
+/**
+ * A Termine Bereich's list. `events` are this Bereich's own rows — full, editable; `rolledUp` are
+ * other pages' upcoming rows from the roll-up, read-only and chipped with their page (SPEC §5).
+ * „+ Termin" lives in the Bereich's header, so `creating` is the caller's state.
+ */
 export function EventList({
-  titleKey,
   events,
-  parent,
+  rolledUp = [],
+  target,
   eventTypes,
+  creating,
+  onCreatingDone,
+  pageChip,
   emptyLabel = 'Keine Termine.',
-  showProject = false,
 }: {
-  /** Heading id — the text itself lives in `lib/labels.ts` and is user-renameable. */
-  titleKey: LabelKey;
   events: EventItem[];
-  parent: EventParent;
+  rolledUp?: UpcomingEvent[];
+  target: ItemTarget;
   /** Coloured event-type options; the chip colour + label are looked up by `events.type`. */
   eventTypes: CustomColumnOption[];
+  creating: boolean;
+  onCreatingDone: () => void;
+  pageChip?: (pageId: ID) => ReactNode;
   emptyLabel?: string;
-  showProject?: boolean;
 }) {
   const invalidate = useInvalidateAll();
   const del = useUndoableDelete();
   const report = useErrorToast();
   const { pushWithToast } = useUndo();
   const [editing, setEditing] = useState<EventItem | null>(null);
-  const [creating, setCreating] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const typeByValue = new Map(eventTypes.map((o) => [o.value, o]));
+  const own = new Set(events.map((e) => e.id));
+  // The server orders both lists undated first, then by start; merged here the same way.
+  const rows: Array<UpcomingEvent & Partial<EventItem>> = [...events, ...rolledUp.filter((e) => !own.has(e.id))].sort(
+    (a, b) =>
+      (a.start_at ? 1 : 0) - (b.start_at ? 1 : 0) || (a.start_at ?? '').localeCompare(b.start_at ?? '') || a.id - b.id,
+  );
+  const capped = rolledUp.length > 0 && !expanded && rows.length > PREVIEW_ROWS;
+  const shown = capped ? rows.slice(0, PREVIEW_ROWS) : rows;
   // Date-less (TBD) events form their own block on top — they still need scheduling and
   // should not get lost below the chronology.
-  const undated = events.filter((ev) => !ev.start_at);
-  const dated = events.filter((ev) => ev.start_at);
+  const undated = shown.filter((ev) => !ev.start_at);
+  const dated = shown.filter((ev) => ev.start_at);
 
-  const renderEvent = (ev: EventItem) => {
+  const renderEvent = (ev: UpcomingEvent & Partial<EventItem>) => {
+    const mine = own.has(ev.id) ? events.find((e) => e.id === ev.id) : undefined;
     const opt = typeByValue.get(ev.type);
     const bg = opt?.color ?? '#f1f5f9';
     return (
@@ -70,15 +87,7 @@ export function EventList({
             >
               {opt?.label ?? ev.type}
             </span>
-            {showProject && ev.project_id && ev.project_code && (
-              <ProjectBadge
-                code={ev.project_code}
-                projectId={ev.project_id}
-                artistColor={ev.artist_color}
-                projectColor={ev.project_color}
-                to={`/project/${ev.project_id}`}
-              />
-            )}
+            {!mine && pageChip?.(ev.page_id)}
             <span className="font-medium text-neutral-800">{ev.title}</span>
           </div>
           {ev.location && (
@@ -88,69 +97,61 @@ export function EventList({
               full, so a tighter reading view than the editor would reflow the text on save. */}
           {ev.notes && <Markdown roomy className="mt-1 text-sm text-neutral-600">{ev.notes}</Markdown>}
         </div>
-        <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition group-hover:opacity-100">
-          <Btn variant="ghost" title="Bearbeiten" onClick={() => setEditing(ev)}>
-            <PencilIcon className="h-4 w-4" />
-          </Btn>
-          <Btn
-            variant="ghost"
-            title="Duplizieren"
-            onClick={async () => {
-              let copy: EventItem;
-              try {
-                copy = await api.duplicateEvent(ev.id);
-              } catch (err) {
-                report(err, `Termin „${ev.title}“ konnte nicht dupliziert werden.`);
-                return;
-              }
-              await invalidate();
-              // ⧉ sits 40 px from ✎ and ✕, both undoable — a mis-click here used to leave a
-              // copy the user had to spot and delete by hand (SHL-24). Undo soft-deletes that
-              // copy and redo restores the same row, so the entry's id stays valid; duplicating
-              // again would point it at a different row.
-              pushWithToast(
-                {
-                  label: `Duplizieren von Termin „${ev.title}“`,
-                  apply: async () => {
-                    await api.events.restore(copy.id);
-                    await invalidate();
+        {mine && (
+          <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition group-hover:opacity-100">
+            <Btn variant="ghost" title="Bearbeiten" onClick={() => setEditing(mine)}>
+              <PencilIcon className="h-4 w-4" />
+            </Btn>
+            <Btn
+              variant="ghost"
+              title="Duplizieren"
+              onClick={async () => {
+                let copy: EventItem;
+                try {
+                  copy = await api.events.duplicate(ev.id);
+                } catch (err) {
+                  report(err, `Termin „${ev.title}“ konnte nicht dupliziert werden.`);
+                  return;
+                }
+                await invalidate();
+                // ⧉ sits 40 px from ✎ and ✕, both undoable — a mis-click here used to leave a
+                // copy the user had to spot and delete by hand (SHL-24). Undo soft-deletes that
+                // copy and redo restores the same row, so the entry's id stays valid; duplicating
+                // again would point it at a different row.
+                pushWithToast(
+                  {
+                    label: `Duplizieren von Termin „${ev.title}“`,
+                    apply: async () => {
+                      await api.events.restore(copy.id);
+                      await invalidate();
+                    },
+                    revert: async () => {
+                      await api.events.remove(copy.id);
+                      await invalidate();
+                    },
                   },
-                  revert: async () => {
-                    await api.events.remove(copy.id);
-                    await invalidate();
-                  },
-                },
-                `Termin „${ev.title}“ dupliziert`,
-              );
-            }}
-          >
-            <CopyIcon className="h-4 w-4" />
-          </Btn>
-          <Btn
-            variant="danger"
-            title="Löschen"
-            onClick={() => del({ label: `Termin „${ev.title}“`, ...resourceUndo(api.events, ev.id) })}
-          >
-            <TrashIcon className="h-4 w-4" />
-          </Btn>
-        </div>
+                  `Termin „${ev.title}“ dupliziert`,
+                );
+              }}
+            >
+              <CopyIcon className="h-4 w-4" />
+            </Btn>
+            <Btn
+              variant="danger"
+              title="Löschen"
+              onClick={() => del({ label: `Termin „${ev.title}“`, ...resourceUndo(api.events, ev.id) })}
+            >
+              <TrashIcon className="h-4 w-4" />
+            </Btn>
+          </div>
+        )}
       </li>
     );
   };
 
   return (
     <div>
-      <SectionTitle
-        right={
-          <Btn variant="subtle" onClick={() => setCreating(true)}>
-            + Termin
-          </Btn>
-        }
-      >
-        <EditableLabel k={titleKey} />
-      </SectionTitle>
-
-      {events.length === 0 ? (
+      {rows.length === 0 ? (
         <EmptyState>{emptyLabel}</EmptyState>
       ) : (
         <div className="space-y-3">
@@ -163,16 +164,25 @@ export function EventList({
             </div>
           )}
           {dated.length > 0 && <ul className="space-y-2">{dated.map(renderEvent)}</ul>}
+          {(capped || expanded) && rows.length > PREVIEW_ROWS && (
+            <button
+              type="button"
+              onClick={() => setExpanded((x) => !x)}
+              className="px-3 py-1 text-xs font-medium text-neutral-500 transition hover:text-neutral-800"
+            >
+              {expanded ? 'Weniger anzeigen' : `alle ${rows.length} anzeigen`}
+            </button>
+          )}
         </div>
       )}
 
       {(creating || editing) && (
         <EventEditor
           event={editing}
-          parent={parent}
+          target={target}
           eventTypes={eventTypes}
           onClose={() => {
-            setCreating(false);
+            onCreatingDone();
             setEditing(null);
           }}
         />
