@@ -245,6 +245,20 @@ try {
   check('erledigt_am lands on the local calendar day (SDL-07)', done.erledigt_am.slice(0, 10) === localDay(), done.erledigt_am);
   check('the .xlsx "Erledigt am" slice agrees', done.erledigt_am.slice(0, 10) === localDay());
 
+  // The other way into the done status: retiring a status reassigns its tasks in one UPDATE,
+  // which stamps erledigt_am in SQL rather than through localStamp(). Compared to the wall clock,
+  // not the day, so a UTC stamp is red in both zones rather than only in the one off the UTC day.
+  const openValue = JSON.parse(status.options).find((o) => !o.done)?.value;
+  const moved = await api('POST', '/tasks', { title: 'TZ-Umzug', artist_id: artist.id, status: openValue });
+  await api('POST', '/usage/reassign', { field: 'task_status', from: openValue, to: doneValue });
+  const stamped = (await api('GET', `/tasks/${moved.id}`)).erledigt_am;
+  const offMinutes = (() => {
+    if (typeof stamped !== 'string' || !SPACE_STAMP.test(stamped)) return NaN;
+    const [y, mo, d, h, mi, s] = stamped.split(/[- :]/).map(Number);
+    return Math.round(Math.abs(new Date(y, mo - 1, d, h, mi, s).getTime() - Date.now()) / 60000);
+  })();
+  check('erledigt_am from a status reassign is local wall-clock time', offMinutes <= 2, `${stamped} (${offMinutes} min neben der Ortszeit)`);
+
   // the dashboard's upcoming list (SDL-10)
   //
   // The 14-day split is the client's (lib/eventGroups.ts, check:unit). The server owns the *today*
