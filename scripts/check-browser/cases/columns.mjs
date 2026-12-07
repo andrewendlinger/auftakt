@@ -1,6 +1,7 @@
 /**
  * AL–AO · the custom column types — custom columns are season-wide now, managed in Einstellungen →
- * Aufgaben („Verwalten"), and the table under test is page 2's, in a second window.
+ * Aufgaben („Verwalten"), and the table under test is page 2's, in a second window. AL reaches the
+ * manager the way a user on a page does, through the Aufgaben Bereich's „Spalten" door.
  *
  * Retired, because the page-scoped column set is gone: the page's own list starting empty, „Auf
  * Saison-Vorgabe zurücksetzen" (offered or applied), the per-page visibility map hidden in a burst
@@ -17,6 +18,7 @@ import {
   notePopoverReopened,
   open,
   pin,
+  ready,
   scrollSettled,
   shown,
   topDialog,
@@ -78,7 +80,7 @@ export async function runColumns(fixtures) {
   const cc = await open(context, '/');
   await pin(cc, columnsSeason.id, '/p/2');
   const cm = await open(context, '/');
-  await pin(cm, columnsSeason.id, '/einstellungen/aufgaben');
+  await pin(cm, columnsSeason.id, '/p/2');
 
   /** The season's columns — one list, every Aufgaben Bereich. */
   const ccSeasonCols = () => api(CC('/custom-columns'));
@@ -132,7 +134,17 @@ export async function runColumns(fixtures) {
     ccAllCols.map((c) => c.name).join(' | '),
   );
 
-  const { dlg: ccDlg, up: ccManagerUp } = await ccManager();
+  // The door: from page 2's task table to Einstellungen › Aufgaben, the manager already open.
+  const ccDoor = await clickIfThere(cm.locator('[data-bereich] [data-columns-door]').first());
+  await cm.waitForURL(/#\/einstellungen\/aufgaben$/, { timeout: 8000 }).catch(() => {});
+  const ccDlg = topDialog(cm);
+  const ccManagerUp = await shown(ccDlg.getByRole('heading', { name: 'Spalten verwalten' }), 8000);
+  const ccLanded = await cm.evaluate(() => location.hash);
+  check(
+    '„Spalten“ an der Aufgabentabelle führt nach Einstellungen › Aufgaben, den Spalten-Manager schon offen',
+    ccDoor && ccManagerUp && ccLanded === '#/einstellungen/aufgaben',
+    `geklickt ${ccDoor}, ${ccLanded}, Manager ${ccManagerUp ? 'offen' : 'zu'}`,
+  );
   // A count of rows that are *not* there carries `ccManagerUp`: a dialog that never opened has none.
   const ccListed = await ccDlg.locator('[data-column-row]').count();
   check(
@@ -310,6 +322,19 @@ export async function runColumns(fixtures) {
   );
   await cm.keyboard.press('Escape');
   await gone(cm.getByRole('heading', { name: 'Spalten verwalten' }), 5000);
+  // The door opens the manager once: the tab drops the navigation's state on arrival. The
+  // „Verwalten" button is the reading that says the tab really rendered before the manager is
+  // found missing.
+  await cm.reload();
+  await ready(cm);
+  const ccTabBack = await shown(cm.getByRole('button', { name: 'Verwalten' }), 8000);
+  await sleep(500);
+  const ccReopened = await cm.getByRole('heading', { name: 'Spalten verwalten' }).count();
+  check(
+    '…und ein Neuladen dort öffnet ihn nicht noch einmal',
+    ccTabBack && ccReopened === 0,
+    `Tab ${ccTabBack ? 'da' : 'fehlt'}, Manager ${ccReopened ? 'wieder offen' : 'zu'}`,
+  );
 
   // ======================================================================== AM · one value per type
   //

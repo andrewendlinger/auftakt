@@ -88,7 +88,7 @@ const SCENARIOS = [
   { name: 'toolbox', run: runToolbox, checks: 64, needs: ['subtasks'] },
   { name: 'images', run: runImages, checks: 42, needs: ['subtasks', 'toolbox'] },
   { name: 'archive', run: runArchive, checks: 36, needs: ['toolbox'] },
-  { name: 'columns', run: runColumns, checks: 50, needs: ['archive'] },
+  { name: 'columns', run: runColumns, checks: 52, needs: ['archive'] },
   { name: 'landing', run: runLanding, checks: 48 },
   { name: 'reorder', run: runReorder, checks: 42, needs: ['records'] },
   { name: 'routes', run: runRoutes, checks: 10 },

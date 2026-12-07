@@ -845,10 +845,14 @@ verified by hand, and the gate itself is written from this list.
   (`page.screenshot({ path })`, no `fullPage`), or screenshot after the pick. Cost half an hour on
   WP-62.
 - **„Spalten verwalten" lives in Einstellungen → Aufgaben, not on a page.** Custom columns are
-  season-wide — one `[data-column-row]` list, every Aufgaben Bereich — and the only door is
-  `#/einstellungen/aufgaben` → „Verwalten"; there is no ⚙ on a Bereich. So a case that drives a
-  table *and* the manager needs two windows (`columns.mjs`): the table stays mounted across every
-  manager write and picks it up by broadcast, which is also what proves no reload was needed. The
+  season-wide — one `[data-column-row]` list, every Aufgaben Bereich — and the manager is
+  `#/einstellungen/aufgaben` → „Verwalten". An Aufgaben Bereich's header has a door to it,
+  `[data-columns-door]` („Spalten", outside edit mode only): it navigates there with router state
+  `{ columns: true }`, which the tab opens the manager on and then drops — so a reload there must
+  *not* reopen it, and a `goto` with no state never opens it. Either way the window has left the
+  page, so a case that drives a table *and* the manager needs two windows (`columns.mjs`): the
+  table stays mounted across every manager write and picks it up by broadcast, which is also what
+  proves no reload was needed. The
   👁 on a row asks first („Spalte „X“ ausblenden" → „Ausblenden") and then writes the column's
   own `enabled` — assert on `/api/custom-columns`, not on a page. Showing again asks nothing.
 - **A page can hold several task tables** — one per Aufgaben Bereich — and a page note can render a

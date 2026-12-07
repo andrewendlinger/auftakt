@@ -1,4 +1,5 @@
 import { useMemo, useState, type ReactNode } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { api } from '../../api/client';
 import type { Bereich, BereichConfig, ContentKind, ID, Page, TreePage } from '../../api/types';
 import { GROUP_MAX } from '../../lib/arrange';
@@ -18,7 +19,7 @@ import {
   useUndoablePatch,
   type KindRows,
 } from '../../hooks';
-import { AliasIcon, MoreIcon, PencilIcon, PlusIcon } from '../icons';
+import { AliasIcon, MoreIcon, PencilIcon, PlusIcon, SlidersIcon } from '../icons';
 import { Btn } from '../ui';
 import { ContactList } from '../ContactList';
 import { EventList } from '../EventList';
@@ -275,6 +276,25 @@ function useBereichRows<K extends ContentKind>(kind: K, { b, page, layout }: Ber
   }, [rows, loaded, page.id, layout, kind, b.key, rollup]);
 }
 
+/**
+ * The way from a task table to its columns. They are season-wide and managed in Einstellungen, so
+ * this opens the manager there; `state.columns` is what `SettingsTasksTab` opens it on.
+ */
+function ColumnsDoor() {
+  const navigate = useNavigate();
+  return (
+    <Btn
+      variant="subtle"
+      className="px-2! py-0.5! text-xs!"
+      title="Spalten verwalten…"
+      data-columns-door
+      onClick={() => navigate('/einstellungen/aufgaben', { state: { columns: true } })}
+    >
+      <SlidersIcon className="h-3.5 w-3.5" /> Spalten
+    </Btn>
+  );
+}
+
 function Aufgaben(props: BereichProps) {
   const { b, page, tree, inGroup, auto } = props;
   const columns = useTaskColumns();
@@ -283,7 +303,19 @@ function Aufgaben(props: BereichProps) {
   const { own, rolledUp } = useBereichRows('aufgaben', props);
   const tasks = useMemo(() => [...own, ...rolledUp], [own, rolledUp]);
   return (
-    <Frame b={b} inGroup={inGroup} auto={auto} drop={drop} title={bereichTitle(b, [...tree.types.values()])} controls={<RollupToggle {...props} />}>
+    <Frame
+      b={b}
+      inGroup={inGroup}
+      auto={auto}
+      drop={drop}
+      title={bereichTitle(b, [...tree.types.values()])}
+      controls={
+        <>
+          <RollupToggle {...props} />
+          <ColumnsDoor />
+        </>
+      }
+    >
       {/* The table brings its own horizontal padding; the card's would double it. */}
       <div className={inGroup ? '' : '-mx-4'}>
         <TaskTable
