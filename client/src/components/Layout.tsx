@@ -1,6 +1,15 @@
-import { Link, NavLink, Outlet } from 'react-router-dom';
-import { GlobalSearch } from './GlobalSearch';
+import { useCallback, useEffect, useState } from 'react';
+import { Link, NavLink, Navigate, Outlet, useMatch, useOutletContext, useParams } from 'react-router-dom';
+import type { ID } from '../api/types';
+import type { PageTree } from '../lib/pageTree';
+import { isValidId } from '../lib/routeParams';
 import { SeasonSwitcher } from './SeasonSwitcher';
+import { SidebarIcon } from './icons';
+import { ErrorState, Spinner } from './ui';
+import { useTreeIndex } from './page/atoms';
+import { NewPageMenu } from './page/PageActions';
+import { PageView } from './page/PageView';
+import { Sidebar } from './page/Sidebar';
 
 function navClass({ isActive }: { isActive: boolean }): string {
   return `rounded-lg px-3 py-1.5 text-sm font-medium transition ${
@@ -8,44 +17,145 @@ function navClass({ isActive }: { isActive: boolean }): string {
   }`;
 }
 
+const SIDEBAR_KEY = 'auftakt.sidebar.hidden';
+
+/** What every route under the shell can reach: the page tree and the „+ Unterseite" menu. */
+export interface ShellContext {
+  tree: PageTree;
+  treeReady: boolean;
+  openNewPage: (parentId: ID, anchor: DOMRect) => void;
+}
+
+export function useShell(): ShellContext {
+  return useOutletContext<ShellContext>();
+}
+
+/**
+ * The app frame: the dark top bar (sidebar toggle, brand, season switch, Saisons, Einstellungen),
+ * the page tree on the left, and the scrolling content on the right. The tree is read once here
+ * and handed down, so the sidebar and the page view never disagree about it.
+ */
 export function Layout() {
+  const { tree, ready, isError, refetch } = useTreeIndex();
+  const pageMatch = useMatch('/p/:id');
+  const rootMatch = useMatch('/');
+  const highlighted = pageMatch ? Number(pageMatch.params.id) : rootMatch ? tree.root?.id : undefined;
+  const [hidden, setHidden] = useState(() => sessionStorage.getItem(SIDEBAR_KEY) === '1');
+  const [menu, setMenu] = useState<{ parentId: ID; anchor: DOMRect } | null>(null);
+  const openNewPage = useCallback((parentId: ID, anchor: DOMRect) => setMenu({ parentId, anchor }), []);
+  useEffect(() => sessionStorage.setItem(SIDEBAR_KEY, hidden ? '1' : '0'), [hidden]);
+
   return (
-    <div className="min-h-full">
-      <header className="sticky top-0 z-20 bg-neutral-900 text-white shadow-md no-print">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-x-6 gap-y-3 px-6 py-3">
-          <div className="flex items-center gap-3">
-            {/* The brand is the way to the Saison-Übersicht (landing). */}
-            <Link to="/" className="text-lg font-bold tracking-tight transition hover:text-white/80">
-              Auftakt
-            </Link>
-            <SeasonSwitcher />
-          </div>
-          {/* Fixed page names, deliberately not `EditableLabel`: renaming the app's own
-              navigation only obscures where a link leads. */}
-          <nav className="flex items-center gap-1">
-            <NavLink to="/dashboard" className={navClass}>
-              Übersicht
-            </NavLink>
-            <NavLink to="/archiv" className={navClass}>
-              Archiv
-            </NavLink>
-            <NavLink to="/einstellungen" className={navClass}>
-              Einstellungen
-            </NavLink>
-          </nav>
-          {/* `min-w-56` is what makes the header *wrap* instead of crushing this (WP-55). The
-              floor used to start at `md:`, and below it the input's own min-content is about
-              37 px — a percentage width contributes nothing to intrinsic sizing — so between the
-              point where the nav stops fitting and the point where it wraps, the search collapsed
-              to a stub instead of moving to its own line. */}
-          <div className="ml-auto min-w-56 flex-1 md:min-w-72 md:max-w-md">
-            <GlobalSearch />
-          </div>
-        </div>
+    <div className="flex h-full flex-col">
+      <header className="z-40 flex h-12 shrink-0 items-center gap-3 bg-neutral-900 px-3 text-white shadow-md no-print">
+        <button
+          type="button"
+          onClick={() => setHidden((h) => !h)}
+          title={hidden ? 'Seitenbaum einblenden' : 'Seitenbaum ausblenden'}
+          aria-label={hidden ? 'Seitenbaum einblenden' : 'Seitenbaum ausblenden'}
+          aria-pressed={!hidden}
+          className="rounded-lg p-1.5 text-white/70 transition hover:bg-white/10 hover:text-white"
+          data-sidebar-toggle
+        >
+          <SidebarIcon />
+        </button>
+        <Link to="/" className="text-lg font-bold tracking-tight transition hover:text-white/80">
+          Auftakt
+        </Link>
+        <SeasonSwitcher />
+        {/* Fixed page names, deliberately not `EditableLabel`: renaming the app's own
+            navigation only obscures where a link leads. */}
+        <nav className="ml-auto flex items-center gap-1">
+          <NavLink to="/saisons" className={navClass}>
+            Saisons
+          </NavLink>
+          <NavLink to="/einstellungen" className={navClass}>
+            Einstellungen
+          </NavLink>
+        </nav>
       </header>
-      <main className="mx-auto max-w-7xl px-6 py-8">
-        <Outlet />
-      </main>
+      <div className="flex min-h-0 flex-1">
+        {!hidden && <Sidebar tree={tree} currentId={highlighted} onNewPage={openNewPage} />}
+        <main className="min-w-0 flex-1 overflow-y-auto" data-main>
+          {isError && !ready ? (
+            <div className="p-8">
+              <ErrorState title="Die Seiten konnten nicht geladen werden." onRetry={refetch} />
+            </div>
+          ) : (
+            <Outlet context={{ tree, treeReady: ready, openNewPage } satisfies ShellContext} />
+          )}
+        </main>
+      </div>
+      {menu && <NewPageMenu tree={tree} parentId={menu.parentId} anchor={menu.anchor} onClose={() => setMenu(null)} />}
+    </div>
+  );
+}
+
+/** The padded column the non-page routes (Saisons, Einstellungen, placeholders) render in. */
+export function Padded() {
+  const ctx = useShell();
+  return (
+    <div className="mx-auto max-w-7xl px-6 py-8">
+      <Outlet context={ctx} />
+    </div>
+  );
+}
+
+/** `#/` (the root page) and `#/p/:id`. */
+export function PageRoute() {
+  const { tree, treeReady, openNewPage } = useShell();
+  const { id } = useParams();
+  if (!treeReady) return <Spinner />;
+  const pageId = id === undefined ? tree.root?.id : Number(id);
+  if (pageId === undefined) return <ErrorState title="Diese Saison hat keine Startseite." />;
+  // Junk in the hash, or not in the live tree: deleted, or a link from another season.
+  if (!isValidId(pageId) || !tree.byId.has(pageId)) return <MissingPage />;
+  return <PageView key={pageId} tree={tree} pageId={pageId} onNewPage={openNewPage} />;
+}
+
+function HomeLink() {
+  return (
+    <Link
+      to="/"
+      className="mt-4 inline-flex items-center rounded-lg bg-neutral-100 px-3 py-1.5 text-sm font-medium text-neutral-700 transition hover:bg-neutral-200"
+    >
+      Zur Startseite
+    </Link>
+  );
+}
+
+function MissingPage() {
+  return (
+    <div className="py-20 text-center">
+      <p className="text-lg font-semibold text-neutral-800">Seite nicht gefunden</p>
+      <p className="mx-auto mt-2 max-w-md text-sm text-neutral-500">
+        Die Seite wurde vielleicht gelöscht oder gehört zu einer anderen Saison.
+      </p>
+      <HomeLink />
+    </div>
+  );
+}
+
+/**
+ * `#/artist/:id` and `#/project/:id` from before the page tree — bookmarks, desktop shortcuts,
+ * links in notes. Converted pages remember where they came from in `origin`.
+ */
+export function LegacyRedirect({ kind }: { kind: 'artist' | 'project' }) {
+  const { tree, treeReady } = useShell();
+  const { id } = useParams();
+  if (!treeReady) return <Spinner />;
+  const origin = `${kind}:${id}`;
+  const page = [...tree.byId.values()].find((p) => p.origin === origin);
+  return page ? <Navigate to={`/p/${page.id}`} replace /> : <MissingPage />;
+}
+
+/** Archiv, Papierkorb and the print sheets until the new client brings them back (M4-C). */
+export function ComingSoon({ what }: { what: string }) {
+  return (
+    <div className="py-20 text-center" data-coming-soon>
+      <p className="text-lg font-semibold text-neutral-800">{what}</p>
+      <p className="mx-auto mt-2 max-w-md text-sm text-neutral-500">Kommt mit dem neuen Client.</p>
+      <HomeLink />
     </div>
   );
 }
