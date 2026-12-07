@@ -2,7 +2,7 @@ import { parse } from 'csv-parse/sync';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { pragma, transaction, type Database } from './lib/sqlite';
+import { pragma, transaction, type Database, type SqlValue } from './lib/sqlite';
 import {
   getDb,
   setSetting,
@@ -13,6 +13,7 @@ import {
 } from './db';
 import { localStamp } from '../../shared/time';
 import { DELETE_ORDER } from './lib/cascade';
+import { ensureVisible } from './lib/pages';
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -141,28 +142,30 @@ function toIsoLocal(v: string): string {
 }
 
 /**
- * Wipe every seeded data table (settings deliberately survive). The table list is DELETE_ORDER
- * from lib/cascade.ts — the same eight soft-deletable tables the trash and the purge walk — so
- * a table added there can never be forgotten here, which is how custom_sections once came to
- * leave stale widget sections behind on re-used artist/project ids.
+ * Wipe every seeded data table (settings and page types deliberately survive). The table list is
+ * DELETE_ORDER from lib/cascade.ts — the tables the trash and the purge walk — so a table added
+ * there can never be forgotten here. The root page stays: it is the season itself, and its
+ * Übersicht arrangement survives a re-seed the way settings do.
  *
  * Deliberately NOT its own transaction: it must run inside main()'s, under
  * `defer_foreign_keys = ON`. Committing the wipe separately from the insert is what used to
- * leave a real database empty when a single CSV row failed (SDB-01), and the wipe on its own
- * cannot satisfy the FKs anyway — `DELETE FROM tasks` deletes parents and children in one
- * statement, in no defined order.
+ * leave a real database empty when a single CSV row failed (SDB-01).
  */
 function clearTables(db: Database): void {
-  const placeholders = DELETE_ORDER.map(() => '?').join(',');
-  for (const t of DELETE_ORDER) db.prepare(`DELETE FROM ${t}`).run();
-  // Derived from the same list so the AUTOINCREMENT reset can never drift from it.
-  db.prepare(`DELETE FROM sqlite_sequence WHERE name IN (${placeholders})`).run(...DELETE_ORDER);
+  for (const t of DELETE_ORDER) {
+    db.prepare(t === 'pages' ? 'DELETE FROM pages WHERE parent_id IS NOT NULL' : `DELETE FROM ${t}`).run();
+  }
+  // Rows nothing refers to once the content is gone: references, Papierkorb batches, undo tokens.
+  for (const t of ['page_refs', 'trash_batches', 'undo_journal']) db.prepare(`DELETE FROM ${t}`).run();
+  // Pages keep counting: the root holds an id the new pages must not reuse.
+  const reset = [...DELETE_ORDER.filter((t) => t !== 'pages'), 'trash_batches'];
+  db.prepare(`DELETE FROM sqlite_sequence WHERE name IN (${reset.map(() => '?').join(',')})`).run(...reset);
 }
 
 type ArtistIns = {
   id: number;
   name: string;
-  color: string;
+  color: string | null;
   notes: string | null;
   sort_order: number;
 };
@@ -266,7 +269,7 @@ function readSeedData(dir: string): SeedData {
   const artists: ArtistIns[] = rawArtists.map((r, i) => ({
     id: reqId(p, 'artists.csv', i, 'id', r.id),
     name: reqText(p, 'artists.csv', i, 'name', r.name),
-    color: nn(r.color) ?? '#888888',
+    color: nn(r.color), // NULL => the Künstler type's colour
     notes: nn(r.notes),
     sort_order: i,
   }));
@@ -370,50 +373,125 @@ function readSeedData(dir: string): SeedData {
     };
   });
 
+  // Every parent id has to name a row of the CSVs: the pages are built from them, so a dangling one
+  // has no page to land on (in generation 1 the deferred FK check refused it at COMMIT).
+  const known = (rows: Array<{ id: number }>, file: string): Set<number> => {
+    const seen = new Set<number>();
+    rows.forEach((r, i) => {
+      if (seen.has(r.id)) problem(p, file, i, `id ${r.id} appears twice`);
+      seen.add(r.id);
+    });
+    return seen;
+  };
+  const ids: Record<string, Set<number>> = {
+    artist_id: known(artists, 'artists.csv'),
+    project_id: known(projects, 'projects.csv'),
+    event_id: known(events, 'events.csv'),
+    task_id: known(tasks, 'tasks.csv'),
+  };
+  const dangling = (file: string, rows: ReadonlyArray<Partial<Record<string, unknown>>>): void => {
+    rows.forEach((r, i) => {
+      for (const [field, set] of Object.entries(ids)) {
+        const v = r[field];
+        if (typeof v === 'number' && v > 0 && !set.has(v)) problem(p, file, i, `${field} ${v} names no row of its CSV`);
+      }
+    });
+  };
+  dangling('projects.csv', projects);
+  dangling('contacts.csv', contacts);
+  dangling('events.csv', events);
+  dangling('tasks.csv', tasks);
+  dangling('links.csv', links);
+
   throwProblems(p);
   return { artists, projects, contacts, events, tasks, links, eventTypes };
 }
 
 /**
- * Insert pre-validated rows. Must run inside main()'s transaction.
+ * Insert pre-validated rows onto the page tree: each artist a Künstler page under the root, each
+ * project a Projekt page under its artist's, and every contact, event, task and link on the page
+ * of its parent — a task with neither on the root, as a season-wide Festival todo. A link to an
+ * event or a task lands on that row's page (generation 2 has no item-attached links). Items keep
+ * their CSV ids; pages get fresh ones, since the root already holds one. Must run inside main()'s
+ * transaction.
  *
- * Every statement stamps created_at/updated_at rather than leaving them to the column DEFAULT:
- * seeding runs against whatever database is active, and one created before FIX-06 still carries
- * the old UTC `datetime('now')` default that SQLite cannot alter in place.
+ * Every statement stamps created_at/updated_at rather than leaving them to the column DEFAULT, so a
+ * seeded row carries the naive-local stamp whatever the file's history (FIX-06).
  */
 function insertSeedData(db: Database, data: SeedData): void {
   const STAMPS = "datetime('now', 'localtime'), datetime('now', 'localtime')";
-  const insArtist = db.prepare(
-    `INSERT INTO artists (id, name, color, notes, sort_order, created_at, updated_at)
-     VALUES (@id, @name, @color, @notes, @sort_order, ${STAMPS})`,
+  const root = (db.prepare('SELECT id FROM pages WHERE parent_id IS NULL').get() as { id: number }).id;
+  const typeId = (key: string): number =>
+    (db.prepare('SELECT id FROM page_types WHERE key = ?').get(key) as { id: number }).id;
+  const insPage = db.prepare(
+    `INSERT INTO pages (type_id, parent_id, sort_order, name, code, status, color, notes, created_at, updated_at)
+     VALUES (@type_id, @parent_id, @sort_order, @name, @code, @status, @color, @notes, ${STAMPS})`,
   );
-  const insProject = db.prepare(
-    `INSERT INTO projects (id, artist_id, code, name, status, description, color, sort_order, created_at, updated_at)
-     VALUES (@id, @artist_id, @code, @name, @status, @description, @color, @sort_order, ${STAMPS})`,
-  );
+  const page = (row: Record<string, SqlValue>): number => Number(insPage.run(row).lastInsertRowid);
+
+  const artistPage = new Map<number, number>();
+  for (const a of data.artists) {
+    artistPage.set(
+      a.id,
+      page({ type_id: typeId('kuenstler'), parent_id: root, sort_order: a.sort_order, name: a.name, code: null, status: null, color: a.color, notes: a.notes }),
+    );
+  }
+  const projectPage = new Map<number, number>();
+  for (const p of data.projects) {
+    projectPage.set(
+      p.id,
+      page({
+        type_id: typeId('projekt'),
+        parent_id: artistPage.get(p.artist_id)!,
+        sort_order: p.sort_order,
+        name: p.name,
+        code: p.code,
+        status: p.status,
+        color: p.color,
+        notes: p.description,
+      }),
+    );
+  }
+  const owner = (r: { artist_id: number | null; project_id: number | null }): number =>
+    r.project_id !== null ? projectPage.get(r.project_id)! : r.artist_id !== null ? artistPage.get(r.artist_id)! : root;
+
   const insContact = db.prepare(
-    `INSERT INTO contacts (id, artist_id, project_id, role, name, email, phone, notes, sort_order, created_at, updated_at)
-     VALUES (@id, @artist_id, @project_id, @role, @name, @email, @phone, @notes, @sort_order, ${STAMPS})`,
+    `INSERT INTO contacts (id, page_id, role, name, email, phone, notes, sort_order, created_at, updated_at)
+     VALUES (@id, @page_id, @role, @name, @email, @phone, @notes, @sort_order, ${STAMPS})`,
   );
   const insEvent = db.prepare(
-    `INSERT INTO events (id, artist_id, project_id, type, title, start_at, end_at, all_day, location, notes, sort_order, created_at, updated_at)
-     VALUES (@id, @artist_id, @project_id, @type, @title, @start_at, @end_at, @all_day, @location, @notes, @sort_order, ${STAMPS})`,
+    `INSERT INTO events (id, page_id, type, title, start_at, end_at, all_day, location, notes, sort_order, created_at, updated_at)
+     VALUES (@id, @page_id, @type, @title, @start_at, @end_at, @all_day, @location, @notes, @sort_order, ${STAMPS})`,
   );
   const insTask = db.prepare(
-    `INSERT INTO tasks (id, artist_id, project_id, title, status, priority, due_date, comment, custom_values, erledigt_am, sort_order, created_at, updated_at)
-     VALUES (@id, @artist_id, @project_id, @title, @status, @priority, @due_date, @comment, '{}', @erledigt_am, @sort_order, ${STAMPS})`,
+    `INSERT INTO tasks (id, page_id, title, status, priority, due_date, comment, custom_values, erledigt_am, sort_order, created_at, updated_at)
+     VALUES (@id, @page_id, @title, @status, @priority, @due_date, @comment, '{}', @erledigt_am, @sort_order, ${STAMPS})`,
   );
   const insLink = db.prepare(
-    `INSERT INTO links (id, artist_id, project_id, event_id, task_id, label, url, sort_order, created_at, updated_at)
-     VALUES (@id, @artist_id, @project_id, @event_id, @task_id, @label, @url, @sort_order, ${STAMPS})`,
+    `INSERT INTO links (id, page_id, label, url, sort_order, created_at, updated_at)
+     VALUES (@id, @page_id, @label, @url, @sort_order, ${STAMPS})`,
   );
 
-  for (const r of data.artists) insArtist.run(r);
-  for (const r of data.projects) insProject.run(r);
-  for (const r of data.contacts) insContact.run(r);
-  for (const r of data.events) insEvent.run(r);
-  for (const r of data.tasks) insTask.run(r);
-  for (const r of data.links) insLink.run(r);
+  const itemPage = { events: new Map<number, number>(), tasks: new Map<number, number>() };
+  for (const { artist_id, project_id, ...r } of data.contacts) insContact.run({ ...r, page_id: owner({ artist_id, project_id }) });
+  for (const { artist_id, project_id, ...r } of data.events) {
+    const page_id = owner({ artist_id, project_id });
+    itemPage.events.set(r.id, page_id);
+    insEvent.run({ ...r, page_id });
+  }
+  for (const { artist_id, project_id, ...r } of data.tasks) {
+    const page_id = owner({ artist_id, project_id });
+    itemPage.tasks.set(r.id, page_id);
+    insTask.run({ ...r, page_id });
+  }
+  for (const { artist_id, project_id, event_id, task_id, ...r } of data.links) {
+    const page_id =
+      event_id !== null ? itemPage.events.get(event_id)! : task_id !== null ? itemPage.tasks.get(task_id)! : owner({ artist_id, project_id });
+    insLink.run({ ...r, page_id });
+  }
+  // A row of a kind its page's template has no Bereich for (an event on a Künstler page) gets one
+  // appended, as a restore or a move does — nothing seeded lands invisible.
+  for (const id of [root, ...artistPage.values(), ...projectPage.values()]) ensureVisible(db, id);
 
   // Absorb any event types found in the data (e.g. "Probe") into the editable list as
   // coloured options (WP-I): defaults first, then any novel imported type, deduped by value.
@@ -431,18 +509,46 @@ function insertSeedData(db: Database, data: SeedData): void {
 }
 
 /** Minimal sample data when ./files is empty — keeps a fresh install usable. */
-function seedSample(db: Database): void {
-  // Same reason as insertSeedData: never rely on the created_at/updated_at column DEFAULT.
-  const S = "datetime('now', 'localtime'), datetime('now', 'localtime')";
-  const tx = transaction(db, () => {
-    db.prepare(`INSERT INTO artists (id, name, color, notes, created_at, updated_at) VALUES (1, 'Beispiel-Künstlerin', '#4F7CAC', 'Automatisch erzeugte Beispieldaten', ${S})`).run();
-    db.prepare(`INSERT INTO projects (id, artist_id, code, name, status, description, created_at, updated_at) VALUES (1, 1, 'B1', 'Beispielprojekt', 'In Progress', 'Beispielbeschreibung', ${S})`).run();
-    db.prepare(`INSERT INTO contacts (id, project_id, role, name, email, created_at, updated_at) VALUES (1, 1, 'Management', 'Max Mustermann', 'max@example.com', ${S})`).run();
-    db.prepare(`INSERT INTO events (id, project_id, type, title, start_at, end_at, all_day, location, created_at, updated_at) VALUES (1, 1, 'Auftritt', 'Beispielkonzert', '2026-09-01T20:00', '2026-09-01T21:30', 0, 'Konzerthaus', ${S})`).run();
-    db.prepare(`INSERT INTO tasks (id, project_id, title, status, priority, comment, created_at, updated_at) VALUES (1, 1, 'Beispielaufgabe', 'active', 'hoch', 'Notiz mit Link https://example.com', ${S})`).run();
-  });
-  tx();
-}
+const SAMPLE: SeedData = {
+  artists: [{ id: 1, name: 'Beispiel-Künstlerin', color: '#4F7CAC', notes: 'Automatisch erzeugte Beispieldaten', sort_order: 0 }],
+  projects: [
+    { id: 1, artist_id: 1, code: 'B1', name: 'Beispielprojekt', status: 'In Progress', description: 'Beispielbeschreibung', color: null, sort_order: 0 },
+  ],
+  contacts: [
+    { id: 1, artist_id: null, project_id: 1, role: 'Management', name: 'Max Mustermann', email: 'max@example.com', phone: null, notes: null, sort_order: 0 },
+  ],
+  events: [
+    {
+      id: 1,
+      artist_id: null,
+      project_id: 1,
+      type: 'Auftritt',
+      title: 'Beispielkonzert',
+      start_at: '2026-09-01T20:00',
+      end_at: '2026-09-01T21:30',
+      all_day: 0,
+      location: 'Konzerthaus',
+      notes: null,
+      sort_order: 0,
+    },
+  ],
+  tasks: [
+    {
+      id: 1,
+      artist_id: null,
+      project_id: 1,
+      title: 'Beispielaufgabe',
+      status: 'active',
+      priority: 'hoch',
+      due_date: null,
+      comment: 'Notiz mit Link https://example.com',
+      erledigt_am: null,
+      sort_order: 0,
+    },
+  ],
+  links: [],
+  eventTypes: new Set(),
+};
 
 function count(db: Database, table: string): number {
   return (db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n;
@@ -468,12 +574,6 @@ function hasImportCsvs(dir: string): boolean {
 }
 
 function main(): void {
-  // The importer still writes artists and projects; generation 2 has neither. Refused before
-  // getDb(), which would otherwise convert the target on the way to failing.
-  throw new Error(
-    'The CSV seed has not been ported to the page tree (schema generation 2) yet. ' +
-      'Use `npm run demo` for sample data.',
-  );
   const db = getDb();
   const dir = importDir();
   const hasCsv = hasImportCsvs(dir);
@@ -481,7 +581,12 @@ function main(): void {
   console.log(hasCsv ? `Seeding from CSVs in ${dir}` : `No CSVs found in ${dir} — generating sample data`);
 
   // Read and validate everything first: a malformed CSV must fail with the database untouched.
-  const data = hasCsv ? readSeedData(dir) : null;
+  const data = hasCsv ? readSeedData(dir) : SAMPLE;
+
+  // Destructive by decision (docs/DECISIONS.md „Pre-seed snapshot — declined"): say so before the
+  // wipe, naming the file, since that is the one thing the command never asks.
+  const file = (db.prepare("SELECT file FROM pragma_database_list WHERE name = 'main'").get() as { file: string }).file;
+  console.log(`Replacing every page and entry in ${file}`);
 
   // One transaction over the wipe AND the insert. Anything that throws — a constraint on a
   // malformed row, a dangling FK the deferred check catches at COMMIT — takes the wipe with
@@ -493,26 +598,33 @@ function main(): void {
     pragma(db, 'defer_foreign_keys = ON');
     clearTables(db);
     // Settings survive clearTables, so re-seeding an existing DB keeps stale defaults. Reset
-    // both option lists to the current defaults before seeding: the project-status list for
-    // the label/default migration, the event-type list because the sample event's 'Auftritt'
-    // has to match a surviving option (SDB-09). insertSeedData() then merges the types found
-    // in the CSVs back into that list.
+    // both option lists to the current defaults before seeding: the page-status list for the
+    // label/default migration, the event-type list because the sample event's 'Auftritt' has
+    // to match a surviving option (SDB-09). insertSeedData() then merges the types found in
+    // the CSVs back into that list.
     setSetting(db, 'event_types', JSON.stringify(DEFAULT_EVENT_TYPES));
     setSetting(db, 'page_statuses', JSON.stringify(DEFAULT_PAGE_STATUSES));
-    if (data) insertSeedData(db, data);
-    else seedSample(db);
+    insertSeedData(db, data);
     // clearTables wipes custom_columns, so re-create the built-in task columns.
     ensureBuiltinColumns(db);
   });
   seed();
 
   console.log('\nSeed complete. Row counts:');
-  for (const t of ['artists', 'projects', 'contacts', 'events', 'tasks', 'links']) {
+  const pages = db
+    .prepare(
+      `SELECT t.plural AS label, COUNT(p.id) AS n FROM page_types t
+         LEFT JOIN pages p ON p.type_id = t.id AND p.parent_id IS NOT NULL AND p.deleted_at IS NULL
+        GROUP BY t.id ORDER BY t.sort_order, t.id`,
+    )
+    .all() as Array<{ label: string; n: number }>;
+  for (const r of pages) if (r.n > 0) console.log(`  ${r.label.padEnd(10)} ${r.n}`);
+  for (const t of ['contacts', 'events', 'tasks', 'links']) {
     console.log(`  ${t.padEnd(10)} ${count(db, t)}`);
   }
   console.log(`\n  Saison             ${getSetting(db, 'saison')}`);
   console.log(`  event_types        ${getSetting(db, 'event_types')}`);
-  console.log(`  project_statuses   ${getSetting(db, 'project_statuses')}`);
+  console.log(`  page_statuses      ${getSetting(db, 'page_statuses')}`);
 }
 
 try {
