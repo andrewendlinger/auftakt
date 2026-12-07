@@ -1,8 +1,17 @@
-/** AT–AX · the reorderable surfaces */
+/**
+ * AT–AW · the reorderable surfaces — page 5's task table, the season cards and the two document
+ * lists on `#/saisons`, and the arranger, which survives only there (anchor `saisons`).
+ *
+ * Changed: under a header sort the task ⠿ still carries a row out of the table and only the
+ * in-table drop is refused (TTU-04), and the orphan is F1's, which the clone carries. Retired: AU's
+ * project cards (page cards are drop targets only; sibling order is the sidebar's, case J) and AX,
+ * the arranger's append of unseen keys — a page shows exactly its layout or its template (SPEC §5),
+ * the v1 cut-over is `check:migrate`'s, and BH asserts the template half.
+ */
 
 import { sleep } from '../../lib/wait.mjs';
 import { stubElectron } from '../bridge.mjs';
-import { clickIfThere, dragHandleOnto, dragOver, grabHandle, moveTo, open, pin, ready, seasonPin, until } from '../browser.mjs';
+import { MOVE_HANDLE, clickIfThere, dragHandleOnto, dragOver, grabHandle, moveTo, open, pin, ready, seasonPin, until } from '../browser.mjs';
 import { NO_MATCH, RUN } from '../config.mjs';
 import { handedOver } from '../fixtures.mjs';
 import { check } from '../report.mjs';
@@ -10,7 +19,7 @@ import { api, send } from '../stack.mjs';
 
 /** @param {import('../fixtures.mjs').Fixtures} fixtures */
 export async function runReorder(fixtures) {
-  const { HOME, context, sorted } = fixtures;
+  const { context, sorted } = fixtures;
   /** `S` — the sorted season's query scope — comes from `records`, twelve files earlier. */
   const { S } = handedOver(fixtures, ['S']);
   // ======================================================================== AT · the task table
@@ -23,22 +32,22 @@ export async function runReorder(fixtures) {
   //    one status, a fifth of another, all with the same (hidden, therefore inert) Priorität.
   //  * **The same *effective* parent** — the promotion a row whose parent is in the Papierkorb
   //    gets, not the raw `parent_id`. It renders among the top-level rows, and comparing
-  //    `parent_id` made it a sibling of nobody: no drop target ever lit up (TTU-14). The demo has
-  //    such a row; a *copy* does not, so this case builds its own — see there.
+  //    `parent_id` made it a sibling of nobody: no drop target ever lit up (TTU-14). Task 12 is
+  //    that row (F1), and the clone carries it.
   //  * **No header-click sort in force.** A header click is a temporary *view*: dragging under it
   //    renumbered `sort_order` to match an order the user never configured, with no undo (TTU-04).
-  //    The ⠿ stays where it is, disabled, and says why.
+  //    The ⠿ still carries a row out to another Bereich or page; inside the table it lands nowhere.
   //
   // Every refusal is paired with the acceptance that proves the gesture arrived at all, and the
   // mid-flight readings are taken while the pointer is still held (case K's pattern). All of it in
-  // the `sorted` copy, whose tasks are the demo's own — `copyRows` carries ids.
+  // the `sorted` clone, whose tasks are the demo's own, ids included.
   console.log('\nAT · Aufgabenzeilen: gleicher Rang, gleicher Elternteil');
-  // `S` is case J's binding for this same copy — one season, one scope helper.
-  const tt = await open(context, '/project/5');
-  await pin(tt, sorted.id, '/project/5');
+  // `S` is case J's binding for this same clone — one season, one scope helper.
+  const tt = await open(context, '/');
+  await pin(tt, sorted.id, '/p/5');
 
-  /** Project 5's tasks as the server has them, in `sort_order` — children included. */
-  const ttApi = () => api(S('/tasks?project_id=5'));
+  /** Page 5's tasks as the server has them, in `sort_order` — children included. */
+  const ttApi = () => api(S('/tasks?page_id=5'));
   const ttOf = (rows, id) => rows.find((t) => t.id === id);
   const ttStamp = (rows) => rows.map((t) => `${t.id}:${t.sort_order}`).join(' ');
   /**
@@ -213,40 +222,20 @@ export async function runReorder(fixtures) {
     `Kinder ${ttStamp(ttKids(ttAfter4))} / oben ${ttStamp(ttTop(ttAfter4))}`,
   );
 
-  // The orphan TTU-14 is about — **built rather than borrowed**. `copySeasonData` re-roots a
-  // subtask whose parent stayed behind (`parent_id = null`, db.ts), so the demo's own task 12
-  // arrives in this copy as an ordinary top-level row and the fixture is simply not in it. Two
-  // rows and a soft delete put it back: `DELETE` stamps one row, so the child stays live under a
-  // trashed parent, which is that state exactly. The status is the host row's, so the pair ties
-  // under the rank rule and only the parent rule is left to decide.
-  const ttHost = ttOf(ttAfter4, 13);
-  const ttGhost = (
-    await send('POST', S('/tasks'), {
-      project_id: 5,
-      title: `Elternzeile ${RUN}`,
-      status: ttHost?.status,
-    })
-  ).body;
-  const ttOrphan = (
-    await send('POST', S('/tasks'), {
-      project_id: 5,
-      parent_id: ttGhost?.id,
-      title: `Verwaiste Zeile ${RUN}`,
-      status: ttHost?.status,
-    })
-  ).body;
-  await send('DELETE', S(`/tasks/${ttGhost?.id}`));
-  // A write straight to the API broadcasts nothing, so the page has to be told to look again.
-  await tt.reload();
-  await ready(tt);
+  // The orphan TTU-14 is about: task 12, whose parent 11 is alone in the Papierkorb (F1). Its
+  // status is the host row's, so the pair ties under the rank rule and only the parent rule is left
+  // to decide.
+  const ttOrphan = { id: 12 };
+  const ttGhost = { id: 11 };
   const ttWithOrphan = await ttApi();
-  const ttDomOrphan = await until(ttDom, (d) => d.some((r) => r.startsWith(`${ttOrphan?.id}:`)), 8000);
+  const ttDomOrphan = await until(ttDom, (d) => d.some((r) => r.startsWith(`${ttOrphan.id}:`)), 8000);
   check(
     'Vorbedingung: eine Zeile, deren Elternzeile im Papierkorb liegt — sie trägt weiter deren id und steht trotzdem oben (TTU-14)',
-    ttOf(ttWithOrphan, ttOrphan?.id)?.parent_id === ttGhost?.id &&
-      !ttOf(ttWithOrphan, ttGhost?.id) &&
-      ttDomOrphan.includes(`${ttOrphan?.id}:0`),
-    `Waise ${ttOrphan?.id} → Elter ${ttOf(ttWithOrphan, ttOrphan?.id)?.parent_id} (${ttOf(ttWithOrphan, ttGhost?.id) ? 'lebt' : 'gelöscht'}), Tiefe ${ttDomOrphan.find((r) => r.startsWith(`${ttOrphan?.id}:`))}`,
+    ttOf(ttWithOrphan, ttOrphan.id)?.parent_id === ttGhost.id &&
+      !ttOf(ttWithOrphan, ttGhost.id) &&
+      ttOf(ttWithOrphan, ttOrphan.id)?.status === ttOf(ttWithOrphan, 13)?.status &&
+      ttDomOrphan.includes(`${ttOrphan.id}:0`),
+    `Waise ${ttOrphan.id} → Elter ${ttOf(ttWithOrphan, ttOrphan.id)?.parent_id} (${ttOf(ttWithOrphan, ttGhost.id) ? 'lebt' : 'gelöscht'}), Tiefe ${ttDomOrphan.find((r) => r.startsWith(`${ttOrphan.id}:`))}`,
   );
   const ttWant5 = moveTo(ttLevel0(ttDomOrphan), ttOrphan?.id, 13);
   const ttGrab5 = await dragHandleOnto(tt, ttRow(ttOrphan?.id), ttRow(13));
@@ -272,20 +261,24 @@ export async function runReorder(fixtures) {
   const ttHandles = () =>
     tt.evaluate(() => ({
       live: document.querySelectorAll('tr[data-task-id] [title^="Zum Verschieben ziehen"]').length,
+      carry: document.querySelectorAll('tr[data-task-id] [title^="Ziehen: in einen anderen"]').length,
       dead: document.querySelectorAll('tr[data-task-id] [title^="Spaltensortierung"]').length,
       rows: document.querySelectorAll('tr[data-task-id]').length,
     }));
   const ttHead = tt.locator('table thead th').filter({ hasText: 'Aufgabe' }).first();
   const ttFree = await ttHandles();
   const ttSorted = await clickIfThere(ttHead);
-  const ttLocked = await until(ttHandles, (h) => h.dead > 0, 5000);
+  const ttLocked = await until(ttHandles, (h) => h.carry > 0, 5000);
+  // A page has other places to move a row to, so the ⠿ is never dead here — it changes what it
+  // promises (the disabled one is for a table with no move target at all).
   check(
-    'ein Klick auf den Spaltenkopf nimmt jeder Zeile den Griff — und lässt ihn stehen, damit die Zeile sagen kann, warum (TTU-04)',
+    'ein Klick auf den Spaltenkopf ändert jeden Griff: er trägt die Zeile nur noch hinaus (TTU-04)',
     ttSorted &&
       ttFree.live === ttFree.rows &&
-      ttFree.dead === 0 &&
-      ttLocked.dead === ttLocked.rows &&
-      ttLocked.live === 0,
+      ttFree.carry === 0 &&
+      ttLocked.carry === ttLocked.rows &&
+      ttLocked.live === 0 &&
+      ttLocked.dead === 0,
     `geklickt ${ttSorted}, frei ${JSON.stringify(ttFree)}, sortiert ${JSON.stringify(ttLocked)}`,
   );
   // Both bounded and swallowed. A build that stops rendering the disabled ⠿ leaves this locator
@@ -296,15 +289,16 @@ export async function runReorder(fixtures) {
       .first()
       .getAttribute(name, { timeout: 5000 })
       .catch(() => null);
-  const ttWhy = await attr(tt.locator('tr[data-task-id] [title^="Spaltensortierung"]'), 'title');
+  const ttWhy = await attr(tt.locator('tr[data-task-id] [title^="Ziehen: in einen anderen"]'), 'title');
   const ttCycle = await attr(ttHead, 'title');
   check(
     '…und beide Tooltips nennen denselben Weg zurück: den Spaltenkopf noch einmal',
-    ttWhy === 'Spaltensortierung aktiv — zum Verschieben die Sortierung zurücksetzen (Spaltenkopf erneut klicken)' &&
+    ttWhy === 'Ziehen: in einen anderen Bereich oder auf eine Seite — umsortieren erst ohne Spaltensortierung (Spaltenkopf erneut klicken)' &&
       ttCycle === 'Sortieren: aufsteigend → absteigend → Standard',
     `${ttWhy} / ${ttCycle}`,
   );
-  const ttGrab6 = await grabHandle(tt, ttRow(44), '[title^="Spaltensortierung"]');
+  // The row is picked up — that is the carry — but no sibling may take it while the sort holds.
+  const ttGrab6 = await grabHandle(tt, ttRow(44), MOVE_HANDLE);
   const ttCarry6 = await dragOver(tt, ttRow(42));
   await sleep(500);
   const ttUnderSort = await ttHeld();
@@ -312,10 +306,10 @@ export async function runReorder(fixtures) {
   await sleep(800);
   const ttAfter6 = await ttApi();
   check(
-    'derselbe Zug am stumpfen Griff schärft keine Zeile, hebt keine hervor und schreibt nichts',
+    'derselbe Zug in der Tabelle hebt die Zeile auf, aber keine Schwester hervor, und schreibt nichts',
     ttGrab6 &&
       ttCarry6 &&
-      idsWith(ttUnderSort, 'armed') === 'keine' &&
+      idsWith(ttUnderSort, 'armed') === '44' &&
       idsWith(ttUnderSort, 'target') === 'keine' &&
       ttStamp(ttAfter6) === ttStamp(ttAfter5),
     `gegriffen ${ttGrab6}, getragen ${ttCarry6}, scharf ${idsWith(ttUnderSort, 'armed')}, Ziel ${idsWith(ttUnderSort, 'target')}, ${ttStamp(ttTop(ttAfter6))}`,
@@ -324,7 +318,7 @@ export async function runReorder(fixtures) {
   const ttBack = await until(ttHandles, (h) => h.live > 0, 5000);
   check(
     'der dritte Klick auf denselben Kopf gibt die Griffe zurück (TTU-18)',
-    ttTwice && ttBack.live === ttBack.rows && ttBack.dead === 0,
+    ttTwice && ttBack.live === ttBack.rows && ttBack.carry === 0 && ttBack.dead === 0,
     `geklickt ${ttTwice}, ${JSON.stringify(ttBack)}`,
   );
 
@@ -332,103 +326,15 @@ export async function runReorder(fixtures) {
   // every later blanket `invalidate()`, against one Express process — the storm's own supply line.
   await tt.close().catch(() => {});
 
-  // ======================================================================== AU · the two card grids
+  // ======================================================================== AU · the season cards
   //
-  // Both are `useListReorder` over a flat list, and neither has a `canDrop` — what they have that
-  // the row lists do not is a card that *does something when clicked*. The ⠿ sits inside it (in
-  // the project card's `<Link>`, beside the season card's `role="button"`), and `DragHandle`
-  // swallows the click for exactly that reason, so „the drag did not navigate" is half the case.
-  //
-  // The season grid is also the one list whose order is not a column: `reorderSeasons` rewrites
-  // the registry array itself, and the cards on `#/` are that array.
-  console.log('\nAU · Projekt- und Saisonkarten');
-  const pcApi = (artistId) => api(S(`/projects?artist_id=${artistId}`));
-  const pcStamp = (rows) => rows.map((p) => `${p.id}:${p.sort_order}`).join(' ');
-  // The demo gives every Künstler exactly two live projects, and on a two-card grid „everything
-  // else kept its relative order" is a statement about nothing. So this case adds the third card
-  // itself, over the API and into its own copy, before the page is ever opened.
-  const pcBefore = await pcApi(1);
-  const pcThird = (
-    await send('POST', S('/projects'), { artist_id: 1, code: 'NQ3', name: `Drittes Projekt ${RUN}` })
-  ).body;
-  const pcForeign = await pcApi(2);
-  check(
-    'Vorbedingung: Künstler 1 hat die zwei Projekte der Demo — die dritte Karte legt dieser Fall selbst an',
-    pcBefore.length === 2 && Number(pcThird?.id) > 0,
-    `${pcBefore.length} Projekte, neu ${pcThird?.id ?? 'keins'}`,
-  );
-
-  const pc = await open(context, '/artist/1');
-  await pin(pc, sorted.id, '/artist/1');
-  const pcCard = (id) => pc.locator(`[data-project-card="${id}"]`);
-  const pcDom = () =>
-    pc.locator('[data-project-card]').evaluateAll((els) =>
-      els.map((el) => Number(el.getAttribute('data-project-card'))),
-    );
-  /** The cards' mid-flight cues: the drop target's `ring-2` (a box shadow) and `opacity-40`. */
-  const pcHeld = () =>
-    pc.locator('[data-project-card]').evaluateAll((els) =>
-      els.map((el) => {
-        const s = getComputedStyle(el);
-        return {
-          id: Number(el.getAttribute('data-project-card')),
-          target: s.boxShadow !== 'none',
-          faded: Number(s.opacity) < 0.6,
-        };
-      }),
-    );
-
-  const pcOrder = await until(pcDom, (d) => d.length === 3, 8000);
-  const pcWant = moveTo(pcOrder, pcOrder[2], pcOrder[0]);
-  const pcGrab = await grabHandle(pc, pcCard(pcOrder[2]));
-  const pcCarry = await dragOver(pc, pcCard(pcOrder[0]));
-  // The ring and the fade are two properties of one `transition`, and they do not arrive in the
-  // same frame: the first run of this case polled for the ring alone and read the carried card at
-  // full opacity — „blass keine" against a card that was on its way to 0.4.
-  const pcFlight = await until(
-    pcHeld,
-    (rows) => rows.some((r) => r.target) && rows.some((r) => r.faded),
-    5000,
-  );
-  check(
-    'mitten im Zug trägt die Zielkarte den Ring und die gezogene wird blass',
-    pcGrab &&
-      pcCarry &&
-      idsWith(pcFlight, 'target') === String(pcOrder[0]) &&
-      idsWith(pcFlight, 'faded') === String(pcOrder[2]),
-    `gegriffen ${pcGrab}, Ziel ${idsWith(pcFlight, 'target')}, blass ${idsWith(pcFlight, 'faded')}`,
-  );
-  await pc.mouse.up();
-  const pcAfter = await until(
-    () => pcApi(1).then((r) => r.map((p) => p.id)),
-    (ids) => ids.join(' ') === pcWant.join(' '),
-    8000,
-  );
-  check(
-    'die letzte Projektkarte steht danach vorn, die beiden anderen in ihrer alten Reihenfolge dahinter',
-    aMove(pcOrder, pcWant) && pcAfter.join(' ') === pcWant.join(' '),
-    `${pcAfter.join(' ')} statt ${pcWant.join(' ')}`,
-  );
-  const pcRows = await pcApi(1);
-  // One read for the verdict *and* the detail: two fetches can sample different moments, and the
-  // log would then contradict its own verdict on exactly the run that needs reading.
-  const pcForeignAfter = await pcApi(2);
-  check(
-    '…und die Karten dieses Künstlers sind 0..n-1 durchnummeriert, die eines anderen unberührt',
-    pcStamp(pcRows) === pcWant.map((id, i) => `${id}:${i}`).join(' ') &&
-      pcStamp(pcForeignAfter) === pcStamp(pcForeign),
-    `${pcStamp(pcRows)} | fremd ${pcStamp(pcForeignAfter)} (vorher ${pcStamp(pcForeign)})`,
-  );
-  // The whole reason `DragHandle` swallows its own click: the handle sits inside the card's
-  // `<Link>`, so a press that did not become a drag would otherwise open the project.
-  check(
-    '…und der Zug hat nicht navigiert: die Seite ist noch die des Künstlers',
-    pc.url().endsWith('#/artist/1'),
-    pc.url(),
-  );
-
-  // The season grid, on the page whose content belongs to no season at all.
-  const ld = await open(context, '/', (page) => stubElectron(page));
+  // `useListReorder` over a flat list, without a `canDrop` — what it has that the row lists do not
+  // is a card that *does something when clicked*. The ⠿ sits beside the card's `role="button"`,
+  // and `DragHandle` swallows the click for exactly that reason, so „the drag did not navigate" is
+  // half the case. The order is no column either: `reorderSeasons` rewrites the registry array
+  // itself, and the cards on `#/saisons` are that array.
+  console.log('\nAU · Saisonkarten');
+  const ld = await open(context, '/saisons', (page) => stubElectron(page));
   const scRegistry = () => api('/seasons');
   const scCardOf = (label) =>
     ld.locator(`[data-section="saisons"] div.group.relative:has([aria-label$="„${label}“ öffnen"])`);
@@ -455,7 +361,7 @@ export async function runReorder(fixtures) {
   const scPinAfter = await seasonPin(ld);
   check(
     '…und das Fenster hat dabei keine Saison gewechselt: derselbe Pin, dieselbe voreingestellte Saison, dieselbe Seite',
-    scPinAfter === scPinBefore && scReg.activeId === scStart.activeId && ld.url().endsWith('#/'),
+    scPinAfter === scPinBefore && scReg.activeId === scStart.activeId && ld.url().endsWith('#/saisons'),
     `Pin ${scPinBefore} → ${scPinAfter}, aktiv ${scStart.activeId} → ${scReg.activeId}, ${ld.url()}`,
   );
   await ld.reload();
@@ -477,8 +383,6 @@ export async function runReorder(fixtures) {
       scShown.every((aria, i) => aria.endsWith(`„${scWantLabels[i]}“ öffnen`)),
     scShown.slice(0, 3).join(' | '),
   );
-
-  await pc.close().catch(() => {});
 
   // ======================================================================== AV · the landing lists
   //
@@ -649,16 +553,20 @@ export async function runReorder(fixtures) {
   // Before that rule, ▲ on the section below „Künstler" swapped it above the grid and rendered
   // „✓ Fertig" — the only way out of the mode — halfway down the page (SHL-17).
   //
-  // #136 asserted the anchor through the strip's two buttons on `#/`. This is the other half: the
-  // gaps either side of it are illegal *drops*, which is a different code path (`canDrop`) and the
-  // one a user reaches with the mouse. Driven on the Übersicht, whose arrangement is a per-season
-  // setting and therefore isolated in the copy.
+  // #136 asserted the anchor through the strip's two buttons. This is the other half: the gaps
+  // either side of it are illegal *drops*, which is a different code path (`canDrop`) and the one a
+  // user reaches with the mouse. The season list is the arranger's only host, and its arrangement
+  // is the registry's — no season isolates it, and nothing after this case reads it.
   console.log('\nAW · „Bereiche bearbeiten“: der feste Anker und seine Nachbarlücken');
-  const ar = await open(context, '/dashboard');
-  await pin(ar, sorted.id, '/dashboard');
+  const ar = await open(context, '/saisons');
   const arSec = (key) => ar.locator(`[data-section="${key}"]`);
+  /**
+   * A section's arrange strip, to grab it by. The season grid is taller than the window, and a
+   * grab aimed at the whole section scrolls to its middle and presses a ⠿ that is off screen.
+   */
+  const arStrip = (key) => arSec(key).locator(':scope > div').first();
   const arStored = () =>
-    api(S('/settings')).then((s) => (s.dashboard_layout ?? []).map((e) => `${e.key}:${e.width}`).join(' '));
+    api('/landing').then((b) => (b.layout ?? []).map((e) => `${e.key}:${e.width}`).join(' '));
   /** Every section with its arrange-mode furniture, in one reading. */
   const arShape = () =>
     ar.locator('[data-section]').evaluateAll((els) =>
@@ -696,12 +604,12 @@ export async function runReorder(fixtures) {
 
   const arRest = await until(
     arShape,
-    (s) => s.length > 5 && !s.some((x) => x.drag) && !s.some((x) => x.strip),
+    (s) => s.length >= 5 && !s.some((x) => x.drag) && !s.some((x) => x.strip),
     8000,
   );
   check(
     'außerhalb von „Bereiche bearbeiten“ ist kein Bereich ziehbar und keine Leiste da',
-    arRest.length > 5 && !arRest.some((s) => s.drag) && !arRest.some((s) => s.strip),
+    arRest.length >= 5 && !arRest.some((s) => s.drag) && !arRest.some((s) => s.strip),
     `${arRest.length} Bereiche, ziehbar ${arRest.filter((s) => s.drag).length}, Leisten ${arRest.filter((s) => s.strip).length}`,
   );
   const arEntered = await clickIfThere(ar.getByRole('button', { name: '✎ Bereiche bearbeiten' }));
@@ -730,19 +638,19 @@ export async function runReorder(fixtures) {
   const arGrid0 = await arGrid();
   const arAnchor = arGrid0[arGrid0.indexOf('werkzeuge') - 1] ?? NO_MATCH;
   check(
-    'die Werkzeugleiste sitzt im Raster selbst, hinter dem ersten Bereich — der ist der Anker',
-    arGrid0.indexOf('werkzeuge') === 1 && arAnchor === arOn[0]?.key,
+    'die Werkzeugleiste sitzt im Raster selbst, hinter dem ersten Bereich — den Saisons, dem Anker',
+    arGrid0.indexOf('werkzeuge') === 1 && arAnchor === arOn[0]?.key && arAnchor === 'saisons',
     arGrid0.join(' '),
   );
 
   // The accepted move first, and with it the reading that says the highlight can be read at all.
   const arBefore = arKeys(arOn);
-  // Two of the season sections the demo's `dashboard_layout` opts in, both short enough to be on
-  // screen together and both *behind* the anchor, so this move is the legal one.
-  const arSource = 'stats';
-  const arTargetKey = 'termine';
+  // The two half-width built-ins, side by side and both *behind* the anchor, so this move is the
+  // legal one.
+  const arSource = 'dokumente';
+  const arTargetKey = 'notizen';
   await arSec(arTargetKey).evaluate((el) => el.scrollIntoView({ block: 'center' })).catch(() => {});
-  const arGrabA = await grabHandle(ar, arSec(arSource));
+  const arGrabA = await grabHandle(ar, arStrip(arSource));
   const arCarryA = await dragOver(ar, arSec(arTargetKey));
   const arFlight = await until(
     arShape,
@@ -778,7 +686,7 @@ export async function runReorder(fixtures) {
   // from the mouse: the gap in front of the anchor is not a drop target either.
   await ar.evaluate(() => window.scrollTo(0, 0));
   const arNeighbour = arAfter[1]?.key ?? NO_MATCH;
-  const arGrabB = await grabHandle(ar, arSec(arNeighbour));
+  const arGrabB = await grabHandle(ar, arStrip(arNeighbour));
   const arCarryB = await dragOver(ar, arSec(arAnchor));
   await sleep(500);
   const arOverAnchor = await arShape();
@@ -800,7 +708,7 @@ export async function runReorder(fixtures) {
   );
 
   await ar.evaluate(() => window.scrollTo(0, 0));
-  const arGrabC = await grabHandle(ar, arSec(arAnchor));
+  const arGrabC = await grabHandle(ar, arStrip(arAnchor));
   const arCarryC = await dragOver(ar, arSec(arNeighbour));
   await sleep(500);
   const arCarryAnchor = await arShape();
@@ -830,148 +738,4 @@ export async function runReorder(fixtures) {
     `geklickt ${arLeft}, ziehbar ${arOff.filter((s) => s.drag).length}, Leisten ${arOff.filter((s) => s.strip).length}`,
   );
   await ar.close().catch(() => {});
-
-  // ======================================================================== AX · the appended section
-  //
-  // The arranger's other half, and the only one that runs on *every* load: the merge that gives a
-  // stored layout the keys it has never seen (`SectionArranger.tsx:705-713`). It appends them at
-  // the **end**, which is right for a genuinely new section and wrong for one split out of an
-  // existing one — WP-48 split the welded `kontakte` into `kontakte` and `links`, and "Dokumente
-  // und Links" has been sitting at the bottom of the customer's pages ever since (the WP-70
-  // audit's F1; `docs/DECISIONS.md`, "The project page's Kontakte and Links are two sections").
-  //
-  // WP-78 put both damaged states on the demo and until now they were prose. Three shapes, and the
-  // pair in the middle is the point:
-  //
-  //   * **project 1 / artist 1** carry no layout at all and follow the spec order — the healthy
-  //     state, in which „Dokumente“ sits next to „Kontakte“.
-  //   * **project 3** — a stored layout that predates the split and has no `links` entry at all,
-  //     so the merge appends it on every load and nothing is ever written down.
-  //   * **project 10 / artist 5** have `links` *in* the layout, at the end, where an earlier merge
-  //     put it and the next touch of the arranger froze it.
-  //
-  // The last two are nearly indistinguishable on the page, which is exactly why the complaint could
-  // not be diagnosed from a screenshot: only the width and the database tell them apart. That is
-  // what makes this the net for the day F1 gets a product-side answer — a merge taught to insert
-  // `links` beside `kontakte` moves the first shape and leaves the second, and these four readings
-  // are what says which pages the customer would see move on the next start.
-  //
-  // Read-only against the demo's own season: those four rows *are* the fixtures, and a case that
-  // arranged them would be rewriting what it is here to read. The one write is the last check, and
-  // it happens in the `sorted` copy.
-  console.log('\nAX · Was ein gespeichertes Layout nicht kennt');
-
-  /** Every `[data-section]` cell with the width the arranger gave it — case AP's reading. */
-  const axShape = (page) =>
-    page
-      .locator('[data-section]')
-      .evaluateAll((els) =>
-        els.map((el) => `${el.getAttribute('data-section')}:${el.getAttribute('data-width')}`),
-      );
-  /**
-   * The same list as the *database* holds it. `layout` is JSON text and NULL is the sentinel for
-   * "never arranged, follow the template" — so a page with no layout of its own answers `null`
-   * here and the reading stays a reading rather than becoming an empty array that looks like one.
-   * Tombstones are spelled out, because the last check below is about entries a write puts down
-   * that nobody touched.
-   */
-  const axStored = async (path) => {
-    const row = await api(path);
-    if (typeof row?.layout !== 'string') return null;
-    return JSON.parse(row.layout).map(
-      (e) => `${e.key}:${e.width}${e.hidden ? '·versteckt' : ''}`,
-    );
-  };
-  /**
-   * One page of the demo's own season, read once it is laid out and closed again.
-   *
-   * `n` is what the fixture's layout comes to, and waiting for it is not decoration: the arranger
-   * renders its whole grid in one pass, so the list is 0 and then complete — a one-shot read on a
-   * loaded runner is an empty array, which would satisfy "`links` is not in the middle" perfectly.
-   */
-  const axRead = async (path, n) => {
-    const page = await open(context, path);
-    await pin(page, HOME, path);
-    const shape = await until(() => axShape(page), (s) => s.length >= n, 8000);
-    await page.close().catch(() => {});
-    return shape;
-  };
-
-  const axP1 = await axRead('/project/1', 5);
-  const axP3 = await axRead('/project/3', 4);
-  const axP10 = await axRead('/project/10', 16);
-  const axP3Db = await axStored('/projects/3');
-  const axP10Db = await axStored('/projects/10');
-
-  check(
-    'ohne eigenes Layout stehen „Kontakte“ und „Dokumente“ nebeneinander, beide halbbreit — die Form, die WP-48 gemeint hat',
-    axP1.join(' ').includes('kontakte:half links:half'),
-    axP1.join(' ') || 'keine Bereiche',
-  );
-  check(
-    'ein gespeichertes Layout ohne „Dokumente“ bekommt den Bereich bei jedem Laden hinten angehängt — und nichts davon wird geschrieben',
-    axP3.join(' ') === 'aufgaben:full termine:half kontakte:half links:half' &&
-      axP3Db !== null &&
-      axP3Db.join(' ') === 'aufgaben:full termine:half kontakte:half',
-    `Seite ${axP3.join(' ')} | Datenbank ${axP3Db === null ? 'kein eigenes Layout' : axP3Db.join(' ')}`,
-  );
-  check(
-    '…steht „Dokumente“ dagegen im Layout, sieht die Seite fast genauso aus: derselbe letzte Platz, und nur die Breite und die Datenbank unterscheiden die beiden Zustände',
-    axP3.at(-1) === 'links:half' &&
-      axP10.at(-1) === 'links:full' &&
-      axP10Db !== null &&
-      axP10Db.length === 16 &&
-      axP10Db.at(-1) === 'links:full',
-    `Projekt 3 …${axP3.slice(-2).join(' ')} | Projekt 10 …${axP10.slice(-2).join(' ')} | Datenbank ${axP10Db?.length ?? 0} Einträge, zuletzt ${axP10Db?.at(-1) ?? '—'}`,
-  );
-
-  // The artist page is where five of the customer's six unrepaired pages are, and the contrast is
-  // sharper there: nothing on it defaults to half width, so the healthy state is not "side by
-  // side" but "directly after Kontakte" — and the damaged one puts „Dokumente“ behind the task
-  // table, which is the bottom of a long page.
-  const axA1 = await axRead('/artist/1', 7);
-  const axA5 = await axRead('/artist/5', 7);
-  check(
-    'auf der Künstlerseite dasselbe Paar: ohne Layout folgt „Dokumente“ den Kontakten, mit gespeichertem Layout steht es hinter allem, der Aufgabentabelle eingeschlossen',
-    axA1.join(' ').includes('kontakte:full links:full') &&
-      axA1.indexOf('links:full') < axA1.indexOf('aufgaben:full') &&
-      axA5.at(-1) === 'links:full' &&
-      // `includes` first: `indexOf` answers -1 for a section that is not on the page at all, and
-      // -1 is below every index — so „behind the task table" would stay true of a build that had
-      // stopped rendering the task table. The `axA1` arm above needs no such guard: it compares
-      // two indices, and a missing one takes that comparison red on its own.
-      axA5.includes('aufgaben:full') &&
-      axA5.indexOf('aufgaben:full') < axA5.length - 1,
-    `Künstler 1: ${axA1.join(' ')} | Künstler 5: ${axA5.join(' ')}`,
-  );
-
-  // And the gesture that turns the first shape into the second, which is the whole mechanism in one
-  // click. `move()` persists `full` — the *merged* array — so one ▲ on „Kontakte“ writes down
-  // „Dokumente“ at the end and the two hidden Einblicke with it, although the user touched
-  // none of the three. In the `sorted` copy, because it writes; `copySeasonData` carries `layout`
-  // and preserves ids, so project 3 is the same shape there as it is on the demo.
-  const axF = await open(context, '/project/3');
-  await pin(axF, sorted.id, '/project/3');
-  const axFBefore = await axStored(S('/projects/3'));
-  const axFOn = await clickIfThere(axF.getByRole('button', { name: '✎ Bereiche bearbeiten' }));
-  const axFUp = await clickIfThere(
-    axF.locator('[data-section="kontakte"] [aria-label="Nach oben"]').first(),
-  );
-  const axFAfter = await until(
-    () => axStored(S('/projects/3')),
-    (v) => (v?.length ?? 0) > 3,
-    8000,
-  );
-  check(
-    'eine einzige Bewegung schreibt die ganze zusammengeführte Liste fest — „Dokumente“ hinten und die zwei ausgeblendeten Einblicke dazu, obwohl keiner der drei angefasst wurde',
-    axFOn &&
-      axFUp &&
-      axFBefore !== null &&
-      axFBefore.join(' ') === 'aufgaben:full termine:half kontakte:half' &&
-      axFAfter !== null &&
-      axFAfter.join(' ') ===
-        'aufgaben:full kontakte:half termine:half links:half stats:full·versteckt aufmerksamkeit:full·versteckt',
-    `Modus ${axFOn}, ▲ ${axFUp} | vorher ${axFBefore?.join(' ') ?? 'kein eigenes Layout'} | nachher ${axFAfter?.join(' ') ?? 'kein eigenes Layout'}`,
-  );
-  await axF.close().catch(() => {});
 }
