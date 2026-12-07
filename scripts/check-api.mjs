@@ -2176,9 +2176,8 @@ try {
 
   // ------------------------------------------- cross-season type filters (M3-C1 review)
   // Unterseiten lists name types by key. Across seasons a key can be dead in the target — held by
-  // a type in its Papierkorb, so the arriving type gets a fresh one — or name a type that never
-  // comes along. Every carried page's type is settled before any layout or template is written,
-  // and a key no live target type answers to is dropped.
+  // a type in its Papierkorb, so the arriving type gets a fresh one — or name a type no carried
+  // page has, which comes along for the list's sake.
   console.log('\n== type filters follow the target’s live types across seasons (M3-C1 review)');
   {
     const club = await ok('POST', '/types', { name: 'Club3', plural: 'Club3s', color: '#be123c' });
@@ -2201,7 +2200,7 @@ try {
     const vThere = await ok('GET', `/pages/${copied.id}`, undefined, WH);
     check('the copied page’s own list follows its subpage to that key', JSON.stringify(filterOf(vThere.layout)) === JSON.stringify([fresh?.key]), String(vThere.layout));
     const halleThere = wTypes.find((t) => t.key === halle.key);
-    check('a created type’s template does too, and drops a type that never came along', JSON.stringify(filterOf(halleThere?.template ?? '[]')) === JSON.stringify([fresh?.key]), String(halleThere?.template));
+    check('a created type’s template does too, and a type it lists comes along', JSON.stringify(filterOf(halleThere?.template ?? '[]')) === JSON.stringify([fresh?.key, saal.key]) && wTypes.some((t) => t.key === saal.key), String(halleThere?.template));
   }
 
   // ------------------------------------------- done ⇔ erledigt_am across seasons (M3-C1 review)
@@ -2410,6 +2409,34 @@ try {
     check('moving the root’s only Künstler list away is refused (409)', refused.status === 409, `${refused.status} ${JSON.stringify(refused.body)}`);
     check('…before the target is written', (await effective(kRoot.id, KH)).map((b) => b.key).join() === keysBefore);
     check('…and the source keeps it', (await effective(ROOT)).some((b) => b.key === list.key));
+  }
+
+  // ------------------------------------------- a list of a type nobody carried (full review)
+  // An Unterseiten list keeps meaning the same types across seasons: a type it lists that the
+  // target lacks is created there — never a filter emptied into „every type".
+  console.log('\n== a carried list keeps its type filter, creating the type it lists (full review)');
+  {
+    const ort = await ok('POST', '/types', { name: 'Ort', plural: 'Orte', color: '#123456' });
+    const holder = await projectPage((await artistPage('Orte-Künstler')).id, 'Orte-Projekt');
+    const template = JSON.parse((await ok('GET', `/types/${TYPE.projekt}`)).template);
+    const ortList = { key: 'orte', kind: 'unterseiten', x: 0, w: 12, y: 99, title: 'Orte', config: { typeFilter: [ort.key] } };
+    await ok('PATCH', `/pages/${holder.id}`, { layout: [...template, ortList] });
+    const filterIn = (layout, key) => JSON.parse(layout ?? '[]').find((b) => b.key === key)?.config?.typeFilter;
+
+    const O = await ok('POST', '/seasons', { label: 'Orte-Ziel' });
+    const OH = { 'x-auftakt-season': String(O.id) };
+    const oRoot = (await ok('GET', '/pages', undefined, OH)).find((p) => p.parent_id === null);
+    const copied = await ok('POST', '/transfer', { what: { kind: 'bereich', page_id: holder.id, key: 'orte' }, to: { season: O.id, page_id: oRoot.id }, mode: 'copy' });
+    const there = filterIn((await ok('GET', `/pages/${oRoot.id}`, undefined, OH)).layout, copied.key);
+    check('a copied list keeps filtering on its type', JSON.stringify(there) === JSON.stringify([ort.key]), JSON.stringify(there));
+    check('…which the target gets', copied.created_types.length === 1 && (await ok('GET', '/types', undefined, OH)).some((t) => t.key === ort.key), JSON.stringify(copied.created_types));
+    await ok('POST', `/transfer/${copied.token}/undo`);
+    check('…and loses again with the undo while nothing uses it', !(await ok('GET', '/types', undefined, OH)).some((t) => t.key === ort.key));
+
+    const fresh = await ok('POST', '/seasons', { label: 'Orte-Saison', pages_from: { season: 1, page_ids: [holder.id] } });
+    const FH = { 'x-auftakt-season': String(fresh.id) };
+    const copiedPage = (await ok('GET', '/pages', undefined, FH)).find((p) => p.name === 'Orte-Projekt');
+    check('Neue Saison without the setup keeps a picked page’s list on a type it did not pick', JSON.stringify(filterIn(copiedPage?.layout, 'orte')) === JSON.stringify([ort.key]) && (await ok('GET', '/types', undefined, FH)).some((t) => t.key === ort.key), String(copiedPage?.layout));
   }
 
   // ----------------------------------------------------------- per-window season routing
