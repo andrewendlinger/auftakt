@@ -438,12 +438,9 @@ export function TaskTable({
   );
   const drag = useDragReorder<number>({
     mode: 'armed',
-    // `sort_order` may only ever be renumbered against an ordering the user actually configured.
-    // A header click is a temporary *view*: dragging under it renumbered every top-level task to
-    // match the peeked-at order, so clicking „Titel" to eyeball the list alphabetically and then
-    // nudging one row permanently replaced a hand-curated order with the alphabetical one — no
-    // undo entry, unrecoverable (TTU-04). The third header click (TTU-18) is the way back.
-    enabled: override === null,
+    // Under a header-click sort a row may still be carried away (no order involved) — only the
+    // in-table reorder is off, in `canDrop` (TTU-04). Without a target there is nowhere to carry it.
+    enabled: override === null || !!target,
     // The same grab also carries the row onto another Bereich or page (`components/page/dropTargets.ts`).
     payload: target
       ? (id) => {
@@ -461,6 +458,12 @@ export function TaskTable({
         }
       : undefined,
     canDrop: (fromId, toId) => {
+      // `sort_order` may only ever be renumbered against an ordering the user actually configured.
+      // A header click is a temporary *view*: dragging under it renumbered every top-level task to
+      // match the peeked-at order, so clicking „Titel" to eyeball the list alphabetically and then
+      // nudging one row permanently replaced a hand-curated order with the alphabetical one — no
+      // undo entry, unrecoverable (TTU-04). The third header click (TTU-18) is the way back.
+      if (override) return false;
       const from = byId.get(fromId);
       const to = byId.get(toId);
       if (!from || !to) return false;
@@ -741,10 +744,15 @@ export function TaskTable({
                           // longer orders anything, so a handle explaining itself with „Spalten-
                           // sortierung aktiv" would point at a header that is not on screen to
                           // click a third time.
-                          override ? (
+                          override && !target ? (
                             <DragHandle
                               disabled
                               title="Spaltensortierung aktiv — zum Verschieben die Sortierung zurücksetzen (Spaltenkopf erneut klicken)"
+                            />
+                          ) : override ? (
+                            <DragHandle
+                              title="Ziehen: in einen anderen Bereich oder auf eine Seite — umsortieren erst ohne Spaltensortierung (Spaltenkopf erneut klicken)"
+                              {...drag.handleProps(row.original.id)}
                             />
                           ) : (
                             <DragHandle {...drag.handleProps(row.original.id)} />
