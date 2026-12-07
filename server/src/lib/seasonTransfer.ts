@@ -259,7 +259,8 @@ export interface AcrossTo {
   index: number | null;
 }
 
-export type AcrossResult = Outcome & { token: string };
+/** `token` is null, and `sourceError` says why, when the target took the content but the source failed. */
+export type AcrossResult = Outcome & { token: string | null; sourceError?: string };
 
 function rootOf(db: Database): number {
   return (db.prepare('SELECT id FROM pages WHERE parent_id IS NULL').get() as { id: number }).id;
@@ -392,6 +393,32 @@ export function transferAcross(src: Database, srcSeason: Season, what: What, to:
     return { out, carried, source, targetId };
   })();
 
+  // The target has committed. A source that fails now leaves the content in both seasons: said so
+  // in the answer rather than thrown, since a retry would put a second one in the target. Without
+  // the source's half of the journal there is no undo; the target's half goes too.
+  try {
+    transferSource(src, what, to, copy, written, token);
+  } catch (err) {
+    console.error('Übertragen: die Quell-Saison ließ sich nicht schreiben:', err);
+    try {
+      dst.prepare('DELETE FROM undo_journal WHERE token = ?').run(token);
+    } catch {
+      /* the row stays unusable without its source half */
+    }
+    return { ...written.out, created_types: m.createdTypes, created_columns: m.createdColumns, token: null, sourceError: (err as Error).message };
+  }
+  return { ...written.out, created_types: m.createdTypes, created_columns: m.createdColumns, token };
+}
+
+/** The source's half of a transfer: a move's `moved-out` batch, and the journal either way. */
+function transferSource(
+  src: Database,
+  what: What,
+  to: AcrossTo,
+  copy: boolean,
+  written: { carried: Carried; source: { table: string; id: number; note: Record<string, unknown> }; targetId: number },
+  token: string,
+): void {
   transaction(src, () => {
     const journal = new Journal(src);
     if (!copy) {
@@ -408,8 +435,6 @@ export function transferAcross(src: Database, srcSeason: Season, what: What, to:
     journal.peer(to.season.id, 'source');
     journal.save(token);
   })();
-
-  return { ...written.out, created_types: m.createdTypes, created_columns: m.createdColumns, token };
 }
 
 /* ---------- „Neue Saison" ---------- */
@@ -433,18 +458,37 @@ function needSeason(id: number): Season {
  * transfer. One transaction per step in the new file; a source still at generation 1 is converted
  * first, with its snapshot (`seasonDb`). Returns how many pages came.
  */
+/** A „Neue Saison" copy that failed, and at which step — the season exists either way, with the setup if only the pages failed. */
+export class SeasonCopyError extends Error {
+  constructor(
+    readonly step: 'setup' | 'pages',
+    cause: unknown,
+  ) {
+    super(cause instanceof Error ? cause.message : String(cause));
+  }
+}
+
 export function copySeasonData(targetId: number, opts: SeasonCopyOptions): { pages: number; created_types: number[] } {
   const dst = seasonDb(needSeason(targetId));
+  const step = <T>(name: 'setup' | 'pages', fn: () => T): T => {
+    try {
+      return fn();
+    } catch (err) {
+      throw new SeasonCopyError(name, err);
+    }
+  };
   if (opts.setupFrom !== null) {
-    const src = seasonDb(needSeason(opts.setupFrom));
-    transaction(dst, () => new SeasonMatcher(src, dst).copySetup())();
+    const src = step('setup', () => seasonDb(needSeason(opts.setupFrom!)));
+    step('setup', () => transaction(dst, () => new SeasonMatcher(src, dst).copySetup())());
   }
-  if (!opts.pagesFrom) return { pages: 0, created_types: [] };
-  const src = seasonDb(needSeason(opts.pagesFrom.season));
-  const picked = new Set(opts.pagesFrom.pageIds);
-  const ids = readingOrder(src, rootOf(src)).filter((id) => picked.has(id) && id !== rootOf(src));
-  const m = new SeasonMatcher(src, dst);
-  const include = opts.pagesFrom.include;
-  transaction(dst, () => carryPages(m, null, ids, rootOf(dst), true, include))();
-  return { pages: ids.length, created_types: m.createdTypes };
+  const from = opts.pagesFrom;
+  if (!from) return { pages: 0, created_types: [] };
+  return step('pages', () => {
+    const src = seasonDb(needSeason(from.season));
+    const picked = new Set(from.pageIds);
+    const ids = readingOrder(src, rootOf(src)).filter((id) => picked.has(id) && id !== rootOf(src));
+    const m = new SeasonMatcher(src, dst);
+    transaction(dst, () => carryPages(m, null, ids, rootOf(dst), true, from.include))();
+    return { pages: ids.length, created_types: m.createdTypes };
+  });
 }

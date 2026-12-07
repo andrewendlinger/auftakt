@@ -2318,6 +2318,28 @@ try {
     check('…and leaves the source as it was', (await ok('GET', '/deleted')).some((b) => b.reason === 'moved-out' && b.root.id === orphan.id) && (await req('GET', `/pages/${orphan.id}`)).status === 404);
   }
 
+  // ------------------------------------------- a move whose source side fails (M3-C1 review)
+  // The target commits first; if the source then fails, the content is in both seasons and the
+  // answer says so (201, `sourceError`, no token) rather than failing — a retry would make a
+  // second copy. Forced by a trigger planted in the source file, not by anything in the server.
+  console.log('\n== a move whose source side fails answers with sourceError (M3-C1 review)');
+  {
+    const F = await ok('POST', '/seasons', { label: 'Halb-verschoben' });
+    const FH = { 'x-auftakt-season': String(F.id) };
+    const half = await artistPage('Halb-Seite');
+    const plant = openDb(seasonFile('auftakt.db'));
+    plant.exec(`CREATE TRIGGER force_moved_out_failure BEFORE INSERT ON trash_batches WHEN NEW.reason = 'moved-out'
+                BEGIN SELECT RAISE(ABORT, 'erzwungener Fehler'); END`);
+    plant.close();
+    const r = await req('POST', '/transfer', { what: { kind: 'page', id: half.id }, to: { season: F.id }, mode: 'move' });
+    const unplant = openDb(seasonFile('auftakt.db'));
+    unplant.exec('DROP TRIGGER force_moved_out_failure');
+    unplant.close();
+    check('a move whose source side fails still answers 201, with sourceError and no token', r.status === 201 && /erzwungener Fehler/.test(r.body?.sourceError ?? '') && r.body?.token === null, `${r.status} ${JSON.stringify(r.body)}`);
+    check('…the target has the page', (await ok('GET', '/pages', undefined, FH)).some((p) => p.id === r.body?.id && p.name === 'Halb-Seite'));
+    check('…and the source still has it, live', (await ok('GET', `/pages/${half.id}`)).deleted_at === null && !(await ok('GET', '/deleted')).some((b) => b.reason === 'moved-out' && b.root.id === half.id));
+  }
+
   // ----------------------------------------------------------- per-window season routing
   // A window pins its season and sends it with every request (X-Auftakt-Season, or ?season=);
   // no header means the registry default. Each assertion is one leg of that contract.
@@ -2786,10 +2808,13 @@ try {
     const stats = await req('GET', '/seasons/stats', undefined, pinned);
     check('…and the Kennzahlen degrade to null for it instead of failing', stats.status === 200 && stats.body?.[future.id] === null, `${stats.status} ${JSON.stringify(stats.body?.[future.id])}`);
 
-    // The copy reads a fixed column list, so a newer source would arrive silently shorn.
-    // The copy opens its source through the same refusal, so a newer one is never read shorn.
+    // The copy opens its source through the same refusal, so a newer one is never read shorn —
+    // and says which step failed, since the season exists either way.
     const copyAttempt = await req('POST', '/seasons', { label: 'Kopie aus der Zukunft', setup_from: future.id });
     check('a copy from a newer season is refused too', /Datenformat/.test(copyAttempt.body?.copyError ?? ''), String(copyAttempt.body?.copyError));
+    check('…at the setup step', copyAttempt.status === 201 && copyAttempt.body?.copyStep === 'setup', JSON.stringify(copyAttempt.body));
+    const pagesAttempt = await req('POST', '/seasons', { label: 'Seiten aus der Zukunft', pages_from: { season: future.id, page_ids: [] } });
+    check('…or at the pages step', /Datenformat/.test(pagesAttempt.body?.copyError ?? '') && pagesAttempt.body?.copyStep === 'pages', JSON.stringify(pagesAttempt.body));
 
     // 3. The import, checked *before* anything is snapshotted, copied or renamed.
     const candidate = join(dataDir, 'zukunft.db');

@@ -11,7 +11,7 @@ import {
   updateSeason,
   type SeasonPatch,
 } from '../db';
-import { DEFAULT_INCLUDE, copySeasonData, type Include, type SeasonCopyOptions } from '../lib/seasonTransfer';
+import { DEFAULT_INCLUDE, SeasonCopyError, copySeasonData, type Include, type SeasonCopyOptions } from '../lib/seasonTransfer';
 
 export const seasonsRouter = Router();
 
@@ -30,8 +30,8 @@ seasonsRouter.get('/stats', (_req, res) => {
  * `setup_from` names the season whose setup the new one takes (absent: the built-in setup);
  * `pages_from` the pages picked there, with what comes along (`include`, the mockup's
  * DEFAULT_INCLUDE where not said). Both are checked before the season exists, so a refusal leaves
- * no orphan season; a copy that fails after that answers 201 with `copyError` — the season is
- * there, and deleting it would be worse than saying so.
+ * no orphan season; a copy that fails after that answers 201 with `copyError` and `copyStep`
+ * ('setup' | 'pages') — the season is there, and deleting it would be worse than saying so.
  */
 seasonsRouter.post('/', (req, res) => {
   const body = (req.body ?? {}) as Record<string, unknown>;
@@ -68,7 +68,7 @@ seasonsRouter.post('/', (req, res) => {
     res.status(201).json({ ...seasonById(season.id), pages: copied.pages, created_types: copied.created_types });
   } catch (err) {
     console.error('Saison-Kopie fehlgeschlagen:', err);
-    res.status(201).json({ ...seasonById(season.id), copyError: (err as Error).message });
+    res.status(201).json({ ...seasonById(season.id), copyError: (err as Error).message, copyStep: err instanceof SeasonCopyError ? err.step : null });
   }
 });
 
