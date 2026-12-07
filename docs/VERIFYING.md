@@ -1232,6 +1232,39 @@ in `scripts/check-browser/browser.mjs`; call the helper rather than re-deriving 
   `openPageMenu(page, id)` (a right-click on the tree row); the Bereich ⋯ is
   `openBereichMenu(page, key)`, which enters edit mode first.
 
+### Across seasons, and the Papierkorb (BO–BT)
+
+- **„Anlegen & wechseln" moves the registry's default.** `switchSeason` activates the new season
+  as well as repinning the window, so a case that creates one through the dialog must
+  `POST /seasons/<HOME>/activate` straight after — the runner and every later file read HOME as
+  the default, and the closing sweep never deletes the active season.
+- **A copy that fails after „Neue Saison" made the season cannot be caused from the screen.** Let
+  the real `POST /api/seasons` through (`route.fetch()`) and add `copyError`/`copyStep` to its
+  answer: the season then really exists, which is what „Hier bleiben" has to leave alone. A wholly
+  invented answer hands `[data-switch-new-season]` an id the server has never seen.
+- **„Dokument" is in both halves of „Neue Saison"'s summary** — the setup clause names
+  „Dokument-Kategorien". Read the pages clause, the last one after ` · `.
+- **Quelle and Ziel are clones, so the target already has a twin of everything** — page 1's
+  „Werbematerial" Bereich, task 29, „Eröffnungskonzert" under 21. An arrival is the id or the count
+  that was not there before; a `includes('Werbematerial')` on Ziel is true before anything moved.
+- **409 and `sourceError` are fulfilled, the 404 is real.** A 409 needs a state the menus never
+  offer (the root page) or one the demo does not hold (a Bereich whose leaving would hide rows),
+  and a source that fails after the target committed is not reachable from outside: both are the
+  server's own shapes, fulfilled on `POST /api/transfer`. The 404 is a
+  row trashed over the API while its dialog is open. A page move answers either refusal by taking
+  the window back to the page it left for the parent.
+- **The source half of a page drag needs two stand-ins.** Chromium ignores `dropEffect` writes on a
+  constructed `DataTransfer`, so the `dragend` the OS would send is given one defined on the
+  instance. And in a real drag that `dragend` lands while the target's transfer is still on its
+  way; unheld, the driver's round trip decides. Measured: with the drop's `POST /api/transfer` not
+  held, the source window asked for `/api/pages/6` 187 ms after the drop and raised „Daten konnten
+  nicht aktualisiert werden" — against working code. Hold the target's transfer until the
+  source's `dragend` has run.
+- **A Papierkorb entry's title and its count are two spans a margin apart** — `innerText` reads
+  „Duo Morgenrot“mit 1 Unterseite…, with no space. Match with `\s*`.
+- **The undo of a move is the toast's, and the toast has six seconds** (`toast` in
+  `browser.mjs`): between the toast appearing and its „Rückgängig", read only the server.
+
 ### The announcement overlay (WP-63)
 
 - **It is invisible until you install a payload, and that is deliberate.** There is no fixture in
@@ -2866,12 +2899,15 @@ only. See `CLAUDE.md` on what the ignored data paths protect.
 
 ## What is not verified this way
 
-The page tree leaves five things no headless run can reach:
+The page tree leaves these to a person:
 
 | what | why headless cannot |
 |---|---|
-| a real OS drag between two Electron windows (BR's source half) | Playwright pages share no drag session; BR proves the target half only |
-| Option-drag cursor feedback on macOS | an OS cursor |
+| a drag's custom data (`application/x-auftakt-move` and its type names) surviving from one Electron window into another | Playwright pages share no drag session; BR records the payload in one window and dispatches it in the other |
+| Alt read live in the *other* window while the drag crosses into it | BR's Alt is set on the dispatched events, not pressed on a keyboard the OS routes |
+| the source window learning its page drag was a move — the `dropEffect` the OS puts on its `dragend` | BR stands that `dragend` in, with the transfer held until it has run |
+| Esc mid-drag between two windows: nothing transferred, both windows unchanged | no drag session to cancel |
+| macOS Option-copy: the copy cursor, and the drop copying | an OS cursor and an OS modifier |
 | wobble smoothness and its compositing cost | a trace on real hardware, like WP-61b |
 | the Ein-Pager saved by `printToPDF` into a real file | N4 asserts the bridge call only |
 | how converted real seasons look | an upgrade rehearsal at cut-over |
