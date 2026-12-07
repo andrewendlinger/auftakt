@@ -1,4 +1,7 @@
-/** AP–AS · the landing page and its two conflicting blobs */
+/**
+ * AP–AS · the season list and its two conflicting blobs — `#/saisons`, which kept what `#/` was
+ * in v1 (`#/` is the root page now). All four carried; nothing retired.
+ */
 
 import { sleep } from '../../lib/wait.mjs';
 import { stubElectron } from '../bridge.mjs';
@@ -12,8 +15,8 @@ export async function runLanding(fixtures) {
   const { context, heldRoutes, landingSeason } = fixtures;
   // ======================================================================== AP · the landing page
   //
-  // `#/` is not `#/dashboard`: no task tiles and no „Nächste Termine", but a card per registry
-  // entry and, under them, the content that belongs to no season at all — Notizen, Dokumente and
+  // `#/saisons` is no page of the tree: no Bereiche of a season, but a card per registry entry
+  // and, under them, the content that belongs to no season at all — Notizen, Dokumente and
   // the user's own Bereiche, one blob in `seasons.json`. Case D lands here after a season death
   // and asserts the toast and the dropped pin; this is the page itself.
   //
@@ -22,7 +25,7 @@ export async function runLanding(fixtures) {
   // real tab, from whoever runs this. The recorder is also the only instrument that can watch
   // `normalizeUrl` run on the way *out* (CCL-09).
   console.log('\nAP · Die Startseite: Karten, Kennzahlen und die zwei Dokumentenlisten');
-  const lp = await open(context, '/', (page) => stubElectron(page));
+  const lp = await open(context, '/saisons', (page) => stubElectron(page));
 
   /** The landing blob as the server has it. Every expectation below is computed from this. */
   const lpBlob = () => api('/landing');
@@ -158,7 +161,7 @@ export async function runLanding(fixtures) {
   const lpRegistry = await api('/seasons');
   const lpStats = await api('/seasons/stats');
   // The predicate carries the tiles as well as the count: `Stat` renders „–" until `seasonStats`
-  // has answered, and a card read in that state reports three dashes for a season that has rows.
+  // has answered, and a card read in that state reports a dash for a season that has rows.
   const lpAllCards = await until(
     () => lpCards(lp),
     (c) => c.length === lpRegistry.seasons.length && c.every((x) => !x.stats.includes('–')),
@@ -214,19 +217,18 @@ export async function runLanding(fixtures) {
     lpTrio.every(
       (s, i) =>
         lpTrioCards[i]?.stats.join('/') ===
-        `${lpStats[s?.id]?.artists}/${lpStats[s?.id]?.projects}/${lpStats[s?.id]?.openTasks}`,
+        [...(lpStats[s?.id]?.types ?? []).map((t) => t.n), lpStats[s?.id]?.openTasks].join('/'),
     ),
     lpTrio.map((s, i) => `${s?.label}: ${lpTrioCards[i]?.stats.join('/')}`).join(' | '),
   );
-  // The discriminator: 2027 was copied from 2026 *without* tasks, so the two cards agree on the
-  // first two numbers and differ on the third. A check against 2028 alone — where all three are 0
-  // — would also pass on a build that renders one season's numbers on every card.
+  // The discriminator: a build that renders one season's numbers on every card passes the line
+  // above wherever the seasons agree. 2027 is seeded *without* tasks (and without the page-tree
+  // fixtures 2026 has), so the three cards are three different rows — and the copy's last is 0.
   check(
-    'die kopierte Saison zeigt dieselben Künstler und Projekte und keine einzige offene Aufgabe',
-    lpC1?.stats[0] === lpC2?.stats[0] &&
-      lpC1?.stats[1] === lpC2?.stats[1] &&
-      lpC1?.stats[2] !== '0' &&
-      lpC2?.stats[2] === '0',
+    'die kopierte Saison zeigt keine einzige offene Aufgabe, die volle schon — keine zwei Karten zeigen dieselben Zahlen',
+    lpC1?.stats.at(-1) !== '0' &&
+      lpC2?.stats.at(-1) === '0' &&
+      new Set(lpTrioCards.map((c) => c?.stats.join('/'))).size === 3,
     `${lpC1?.stats.join('/')} gegen ${lpC2?.stats.join('/')} gegen ${lpC3?.stats.join('/')}`,
   );
   check(
@@ -236,17 +238,17 @@ export async function runLanding(fixtures) {
       lpC3?.subtitle === `Angelegt am ${lpDay(lpS3?.createdAt)}`,
     `${lpC1?.subtitle} | ${lpC2?.subtitle} | ${lpC3?.subtitle}`,
   );
-  // The pair that makes „der eingetragene schlägt den automatischen" mean something: 2027's copied
-  // events give it *exactly* 2026's range, so the two cards would read alike if the override were
-  // ignored. Against 2028, which has no events at all, the same line passes either way.
+  // The pair that makes „der eingetragene schlägt den automatischen" mean something: 2027 has
+  // copied events, so an automatic range exists for it and would show if the override were
+  // ignored — against 2028, which has no events at all, the same line passes either way. 2026, with
+  // no override, shows its own range: the automatic text is really there to be beaten.
   check(
     'der eingetragene Zeitraum schlägt den automatischen, obwohl es einen gäbe',
     lpC2?.period === lpS2?.period &&
-      lpStats[lpS1?.id]?.firstEvent === lpStats[lpS2?.id]?.firstEvent &&
-      lpStats[lpS1?.id]?.lastEvent === lpStats[lpS2?.id]?.lastEvent &&
+      !!lpStats[lpS2?.id]?.firstEvent &&
       lpC1?.period === `${lpDay(lpStats[lpS1?.id]?.firstEvent)} – ${lpDay(lpStats[lpS1?.id]?.lastEvent)}` &&
       lpC1?.period !== lpC2?.period,
-    `${lpC1?.period} gegen ${lpC2?.period} (beide ${lpStats[lpS1?.id]?.firstEvent}–${lpStats[lpS1?.id]?.lastEvent})`,
+    `${lpC1?.period} gegen ${lpC2?.period} (automatisch wäre ${lpStats[lpS2?.id]?.firstEvent}–${lpStats[lpS2?.id]?.lastEvent})`,
   );
   check(
     '…und ohne einen einzigen Termin steht dort „Noch keine Termine“, nicht ein leerer Zeitraum',
@@ -378,7 +380,7 @@ export async function runLanding(fixtures) {
     'die leere Saison dieses Laufs startet auf beiden Ersatztexten',
     lpOwnBefore?.subtitle === `Angelegt am ${lpDay(lpOwnSeason?.createdAt)}` &&
       lpOwnBefore?.period === 'Noch keine Termine' &&
-      lpOwnBefore?.stats.join('/') === '0/0/0',
+      lpOwnBefore?.stats.join('/') === '0',
     `${lpOwnBefore?.subtitle} · ${lpOwnBefore?.period} · ${lpOwnBefore?.stats.join('/')}`,
   );
   const lpCardEl = lp
@@ -421,14 +423,14 @@ export async function runLanding(fixtures) {
   );
   // The editors stop the click from reaching the card, which is a `role="button"` that opens the
   // season — and opening one is `switchSeason`: a repin to *this* card's season plus a document
-  // reload onto `#/dashboard`. So the pair is the hash and the pin, and the pin discriminates.
+  // reload onto `#/`. So the pair is the hash and the pin, and the pin discriminates.
   // An invariant guard (nothing may start propagating), but not a theoretical one: the first draft
   // of this case asserted the pin was `null` and this line is what found `pinFromResponse`.
   const lpHashAfter = await lp.evaluate(() => location.hash);
   const lpPinAfter = await seasonPin(lp);
   check(
     '…ohne dass die Karte darunter die Saison geöffnet hätte',
-    lpHashAfter === '#/' && lpPinAfter === lpPinBefore && lpPinAfter !== String(landingSeason.id),
+    lpHashAfter === '#/saisons' && lpPinAfter === lpPinBefore && lpPinAfter !== String(landingSeason.id),
     `${lpHashAfter}, Pin ${JSON.stringify(lpPinBefore)} → ${JSON.stringify(lpPinAfter)} (Karte ${landingSeason.id})`,
   );
   const lpClear = await lpPeriodEdit(lpTyped, '');
@@ -445,7 +447,7 @@ export async function runLanding(fixtures) {
   );
 
   // Closed here, and the same at the foot of AQ, AR and AS. Every open page refetches on every
-  // broadcast, and a page on `#/` refetches `seasonStats`, which opens **all sixteen** season
+  // broadcast, and a page on `#/saisons` refetches `seasonStats`, which opens **all sixteen** season
   // files — so a landing window left behind makes the next landing case's writes slower for no
   // reason. Nothing below reads `lp` again.
   await lp.close().catch(() => {});
@@ -465,7 +467,7 @@ export async function runLanding(fixtures) {
   // measures zero conflicts). And hold it with a gate rather than a sleep, so the winner's write is
   // *known* to have landed — and only the first attempt, or the retry pays the hold too.
   console.log('\nAQ · Zwei Fenster, eine Ablage: der Konflikt wird nachgerechnet (WP-53)');
-  const [lq1, lq2] = await windows(context, 2, '/');
+  const [lq1, lq2] = await windows(context, 2, '/saisons');
 
   /** @type {Array<{ rev?: number, body?: string, status?: number }>} */
   const lqLog = [];
@@ -661,7 +663,7 @@ export async function runLanding(fixtures) {
   // path and, for the write, inside `useGuardedAction`'s catch — neither reaches `window.onerror`.
   // Written down rather than assumed, so a future teardown flake finds its diagnosis here.
   for (const page of [lq1, lq2]) await page.close().catch(() => {});
-  const [lq3, lq4] = await windows(context, 2, '/');
+  const [lq3, lq4] = await windows(context, 2, '/saisons');
   /** @type {Array<{ rev?: number, body?: string, status?: number }>} */
   const lqLog2 = [];
   lq3.on('request', (r) => {
@@ -793,7 +795,7 @@ export async function runLanding(fixtures) {
   // awaiting, but only when every row already carries an id — a new document is id-less, so only a
   // rename can show that the published value does not outlive a refused write.
   console.log('\nAR · Drei Versuche, dann sagt es die App');
-  const lr = await open(context, '/');
+  const lr = await open(context, '/saisons');
   // The GETs go into the same list, in order, and this is the one case where they can be read:
   // the writes that steal the generation come from *outside* the browser, so they broadcast no
   // invalidate and this window issues no landing GET of its own except the ones the write path
@@ -944,9 +946,9 @@ export async function runLanding(fixtures) {
   // Both windows pinned to the *same* season: `labels` is per season, so two windows on two
   // seasons write two files and never collide, however hard the case tries.
   console.log('\nAS · Dieselbe Mechanik, andere Ablage: die zwei Überschriften (WP-R5)');
-  const [ls1, ls2] = await windows(context, 2, '/');
-  await pin(ls1, landingSeason.id, '/');
-  await pin(ls2, landingSeason.id, '/');
+  const [ls1, ls2] = await windows(context, 2, '/saisons');
+  await pin(ls1, landingSeason.id, '/saisons');
+  await pin(ls2, landingSeason.id, '/saisons');
   const lsQ = scoped(landingSeason.id);
   const lsSettings = () => api(lsQ('/settings'));
 
@@ -985,7 +987,7 @@ export async function runLanding(fixtures) {
   );
   const lsNotes = `Merkzettel ${RUN}`;
   const lsDocs = `Ablage ${RUN}`;
-  // `#/` issues no other settings write at all, so the first PATCH out of this window is the
+  // `#/saisons` issues no other settings write at all, so the first PATCH out of this window is the
   // rename — nothing else can be caught by the hold.
   const lsHold = await lqHoldPatch(ls1, '**/api/settings');
   const lsAOpened = await lpRename(ls1, 'landing.notizen', 'Notizen', lsNotes);

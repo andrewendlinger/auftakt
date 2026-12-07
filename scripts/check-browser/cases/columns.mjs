@@ -1,4 +1,14 @@
-/** AL–AO · the custom column types */
+/**
+ * AL–AO · the custom column types — custom columns are season-wide now, managed in Einstellungen →
+ * Aufgaben („Verwalten"), and the table under test is page 2's, in a second window. AL reaches the
+ * manager the way a user on a page does, through the Aufgaben Bereich's „Spalten" door.
+ *
+ * Retired, because the page-scoped column set is gone: the page's own list starting empty, „Auf
+ * Saison-Vorgabe zurücksetzen" (offered or applied), the per-page visibility map hidden in a burst
+ * (SHL-10), its „abweichend" badges and the neighbour page that kept the hidden columns. AL's
+ * „one per type, at this page only" became „one per type, season-wide"; AO's hide writes the
+ * column's `enabled`, and under a header sort the ⠿ carries rows out instead of going dead (TTU-04).
+ */
 
 import { sleep } from '../../lib/wait.mjs';
 import {
@@ -14,7 +24,7 @@ import {
   topDialog,
   until,
 } from '../browser.mjs';
-import { SETTLED_MS, UI } from '../config.mjs';
+import { SETTLED_MS } from '../config.mjs';
 import { handedOver } from '../fixtures.mjs';
 import { check } from '../report.mjs';
 import { api, scoped, send } from '../stack.mjs';
@@ -30,17 +40,15 @@ export async function runColumns(fixtures) {
   // *types* are not data-driven at all. `CustomCell` is four hardcoded branches, each with its own
   // way of taking a value in (an `InlineInput`, a native date picker, a checkbox, a `PillSelect`)
   // and its own way of putting it back on screen. The demo plants three of the four with values
-  // (select · checkbox · date) plus one artist-scoped select; `text` has no fixture at all — it is
-  // the branch `CustomCell` reaches by falling through — and nothing drove any of them.
+  // (select · checkbox · date); `text` has no fixture at all — it is the branch `CustomCell`
+  // reaches by falling through.
   //
-  // `npm run check:api` owns the server half: the `writable` allowlist, the `custom_values` merge,
-  // the scope/parent CHECK. What only a browser can see is a type that renders but silently
-  // refuses input, or accepts it and drops it.
+  // `npm run check:api` owns the server half: the `writable` allowlist, the `custom_values` merge.
+  // What only a browser can see is a type that renders but silently refuses input, or accepts it
+  // and drops it — and what hiding a column does to a sort that is running on it (AO).
   //
-  // Case G owns the per-page hide/show *write shape* — one global built-in on an artist page,
-  // `{"due":false}`, the override pruned again on re-show. AO's ground is the interplay: three
-  // columns of three types hidden in one burst, the two different stores the same 👁 writes to,
-  // and what hiding a column does to a sort that is running on it.
+  // Two windows: the manager lives in Einstellungen, the table on page 2, and the table has to
+  // stay mounted across every manager write — so each change reaches it by broadcast, not reload.
 
   /** One column per type, created below. None of these names exists on the demo — asserted. */
   const CC_NAMES = ['Zuständig', 'Zusage bis', 'Vertrag', 'Phase'];
@@ -67,21 +75,28 @@ export async function runColumns(fixtures) {
   };
 
   // ======================================================================== AL · one column per type
-  console.log('\nAL · Eine Spalte je Typ, über „⚙ Spalten“ angelegt');
+  console.log('\nAL · Eine Spalte je Typ, über „Spalten verwalten“ angelegt');
   const CC = scoped(columnsSeason.id);
-  const cc = await open(context, '/dashboard');
-  await pin(cc, columnsSeason.id, '/project/2');
+  const cc = await open(context, '/');
+  await pin(cc, columnsSeason.id, '/p/2');
+  const cm = await open(context, '/');
+  await pin(cm, columnsSeason.id, '/p/2');
 
-  /** This page's own columns. A scoped list has to name its parent, or the route answers 400. */
-  const ccOwnCols = () => api(CC('/custom-columns?scope=project&project_id=2'));
-  const ccProject = () => api(CC('/projects/2'));
+  /** The season's columns — one list, every Aufgaben Bereich. */
+  const ccSeasonCols = () => api(CC('/custom-columns'));
+  /** Open „Spalten verwalten" in the settings window; the dialog, or the topmost layer if it did not. */
+  const ccManager = async () => {
+    await clickIfThere(cm.getByRole('button', { name: 'Verwalten' }));
+    const dlg = topDialog(cm);
+    return { dlg, up: await shown(dlg.getByRole('heading', { name: 'Spalten verwalten' }), 8000) };
+  };
 
   /**
    * The task table's header row as plain text.
    *
-   * Found by „Aufgabe" rather than as `document.querySelector('table')`: a project description can
-   * hold a Markdown table of its own. Every cell position below is counted off this list rather
-   * than written down — the demo's column set is a fixture and this slice adds four more to it.
+   * Found by „Aufgabe" rather than as `document.querySelector('table')`: a page note can hold a
+   * Markdown table of its own. Every cell position below is counted off this list rather than
+   * written down — the demo's column set is a fixture and this slice adds four more to it.
    */
   const ccHeads = () =>
     cc.evaluate(() => {
@@ -110,33 +125,32 @@ export async function runColumns(fixtures) {
     return cc.locator(`tr[data-task-id="${taskId}"] td:nth-child(${i > 0 ? i : 9999})`);
   };
 
-  const ccBefore = await ccOwnCols();
-  const ccAllCols = await api(CC('/custom-columns'));
-  check(
-    'die Kopie startet ohne eigene Spalten auf dieser Seite …',
-    ccBefore.length === 0,
-    ccBefore.map((c) => c.name).join(' | ') || 'keine',
-  );
+  const ccAllCols = await ccSeasonCols();
   // The precondition every poll below leans on: nothing this case waits for can be satisfied by a
   // column or a value the demo already planted.
   check(
-    '…und keiner der vier Namen ist in der Saison vergeben',
+    'keiner der vier Namen ist in der Saison vergeben',
     !ccAllCols.some((c) => CC_NAMES.includes(c.name)),
     ccAllCols.map((c) => c.name).join(' | '),
   );
 
-  await clickIfThere(cc.getByRole('button', { name: '⚙ Spalten' }).first());
-  const ccDlg = topDialog(cc);
+  // The door: from page 2's task table to Einstellungen › Aufgaben, the manager already open.
+  const ccDoor = await clickIfThere(cm.locator('[data-bereich] [data-columns-door]').first());
+  await cm.waitForURL(/#\/einstellungen\/aufgaben$/, { timeout: 8000 }).catch(() => {});
+  const ccDlg = topDialog(cm);
   const ccManagerUp = await shown(ccDlg.getByRole('heading', { name: 'Spalten verwalten' }), 8000);
+  const ccLanded = await cm.evaluate(() => location.hash);
   check(
-    '„Spalten verwalten“ ist offen und die Liste dieser Seite ist leer',
-    ccManagerUp && (await shown(ccDlg.getByText('Noch keine Spalten.'), 4000)),
+    '„Spalten“ an der Aufgabentabelle führt nach Einstellungen › Aufgaben, den Spalten-Manager schon offen',
+    ccDoor && ccManagerUp && ccLanded === '#/einstellungen/aufgaben',
+    `geklickt ${ccDoor}, ${ccLanded}, Manager ${ccManagerUp ? 'offen' : 'zu'}`,
   );
-  // Both of these are counts of something that is *not* there, so both carry `ccManagerUp`: a
-  // dialog that never opened has no reset button and no category rows either.
+  // A count of rows that are *not* there carries `ccManagerUp`: a dialog that never opened has none.
+  const ccListed = await ccDlg.locator('[data-column-row]').count();
   check(
-    '…und „Auf Saison-Vorgabe zurücksetzen“ wird nicht angeboten, solange nichts abweicht',
-    ccManagerUp && (await ccDlg.getByRole('button', { name: /Saison-Vorgabe/ }).count()) === 0,
+    '„Spalten verwalten“ ist offen: eine Liste für die ganze Saison, mit jeder vorhandenen Spalte',
+    ccManagerUp && ccListed === ccAllCols.length,
+    `${ccManagerUp ? 'offen' : 'zu'}, ${ccListed} Zeilen für ${ccAllCols.length} Spalten`,
   );
 
   const ccTypeSelect = ccDlg.locator('select');
@@ -181,11 +195,11 @@ export async function runColumns(fixtures) {
   // the state the switcher-chip defect above left the run in — no manager, no button, no column.
   const ccNamelessClicked = await clickIfThere(ccDlg.getByRole('button', { name: '+ Spalte hinzufügen' }));
   await sleep(700);
-  const ccNameless = await ccOwnCols();
+  const ccNameless = await ccSeasonCols();
   check(
     'ohne Namen wird keine Spalte angelegt',
-    ccManagerUp && ccNamelessClicked && ccNameless.length === 0,
-    `geklickt ${ccNamelessClicked}, ${ccNameless.map((c) => c.name).join(' | ') || 'keine Spalte'}`,
+    ccManagerUp && ccNamelessClicked && ccNameless.length === ccAllCols.length,
+    `geklickt ${ccNamelessClicked}, ${ccNameless.length} statt ${ccAllCols.length} Spalten`,
   );
 
   /**
@@ -223,11 +237,8 @@ export async function runColumns(fixtures) {
       (v) => v === '',
       8000,
     );
-    // Polled on the season's **whole** column list rather than on this page's own group. Whether
-    // the create really put the column in this page's scope is what the assertion below is about,
-    // and a wait that presupposed it would turn that assertion into a bare timeout.
     const all = await until(
-      () => api(CC('/custom-columns')),
+      ccSeasonCols,
       (cols) => cols.some((c) => c.name === name),
       8000,
     );
@@ -240,20 +251,18 @@ export async function runColumns(fixtures) {
   const ccSel = await ccAdd('Phase', 'select');
   const ccFour = [ccText, ccDate, ccBox, ccSel];
   check(
-    'vier Spalten, eine je Typ — jede an dieser Seite und an keiner anderen',
+    'vier Spalten, eine je Typ — eigene, sichtbare Spalten der Saison',
     ccFour.every(
       (c, i) =>
         !!c &&
         c.type === ['text', 'date', 'checkbox', 'select'][i] &&
-        c.scope === 'project' &&
-        c.project_id === 2 &&
-        c.artist_id === null &&
+        c.enabled === 1 &&
         // `kind` and `key` are not client-writable, so a create is always a custom column bound to
-        // the blob rather than to a `tasks` field (CCL-24).
+        // the blob under a generated key rather than to a `tasks` field (CCL-24).
         c.kind === 'custom' &&
-        c.key === null,
+        /^c[0-9a-f]{10}$/.test(String(c.key)),
     ),
-    ccFour.map((c) => `${c?.name}:${c?.type}:${c?.scope}/${c?.project_id}:${c?.kind}`).join(' | '),
+    ccFour.map((c) => `${c?.name}:${c?.type}:${c?.kind}/${c?.key}:${c?.enabled}`).join(' | '),
   );
   check(
     '…und nur die „Auswahl“ trägt Kategorien, in der eingestellten Reihenfolge',
@@ -264,7 +273,7 @@ export async function runColumns(fixtures) {
     `${ccSel?.options} / ${[ccText, ccDate, ccBox].map((c) => String(c?.options)).join(', ')}`,
   );
 
-  /** One manager row, addressed by the column's name — `[data-column-row]` matches both lists. */
+  /** One manager row, addressed by the column's name. */
   const ccRowText = (name) =>
     ccDlg
       .locator('[data-column-row]')
@@ -275,7 +284,7 @@ export async function runColumns(fixtures) {
   const ccRowTexts = [];
   for (const name of CC_NAMES) ccRowTexts.push(await ccRowText(name));
   check(
-    'die Liste dieser Seite nennt jeden Typ mit seinem deutschen Namen',
+    'die Liste nennt jeden Typ mit seinem deutschen Namen',
     ['Text', 'Datum', 'Checkbox', 'Auswahl · 3'].every((label, i) => ccRowTexts[i]?.includes(label)),
     ccRowTexts.join(' | '),
   );
@@ -291,14 +300,14 @@ export async function runColumns(fixtures) {
     `${ccSwatches} Punkte`,
   );
 
-  // Read while the manager is still open: creating a column invalidates, so it reaches the table
-  // without a reload — and a case that reloads first cannot tell that apart from a build that only
-  // picks a new column up on the next load.
-  ccHeadRow = await until(ccHeads, (h) => h.some((x) => x.includes('Phase')), 8000);
-  // The last `th` is the actions column and carries no text, so the four own ones are the four
-  // before it — which is also the assertion: `compareColumns` puts every global first (TTU-21).
+  // Read while the manager is still open: creating a column invalidates and broadcasts, so it
+  // reaches the other window's table without a reload — and a case that reloads first cannot tell
+  // that apart from a build that only picks a new column up on the next load.
+  ccHeadRow = await until(ccHeads, (h) => h.some((x) => x.includes('Phase')), SETTLED_MS);
+  // The last `th` is the actions column and carries no text, so the four new ones are the four
+  // before it — appended in the order they were made, behind every existing one.
   check(
-    'die vier Köpfe stehen in der Tabelle, ohne Neuladen und hinter den globalen',
+    'die vier Köpfe stehen in der Tabelle des anderen Fensters, ohne Neuladen und hinter den vorhandenen',
     ccHeadRow.slice(-5, -1).join(' | ') === '👤 Zuständig | Zusage bis | Vertrag | Phase',
     ccHeadRow.join(' | '),
   );
@@ -311,15 +320,28 @@ export async function runColumns(fixtures) {
     ccText?.icon === '👤' && ccBox?.icon === null && ccHeadRow.includes('Vertrag'),
     `${ccText?.icon} / ${ccBox?.icon}`,
   );
-  await cc.keyboard.press('Escape');
-  await gone(cc.getByRole('heading', { name: 'Spalten verwalten' }), 5000);
+  await cm.keyboard.press('Escape');
+  await gone(cm.getByRole('heading', { name: 'Spalten verwalten' }), 5000);
+  // The door opens the manager once: the tab drops the navigation's state on arrival. The
+  // „Verwalten" button is the reading that says the tab really rendered before the manager is
+  // found missing.
+  await cm.reload();
+  await ready(cm);
+  const ccTabBack = await shown(cm.getByRole('button', { name: 'Verwalten' }), 8000);
+  await sleep(500);
+  const ccReopened = await cm.getByRole('heading', { name: 'Spalten verwalten' }).count();
+  check(
+    '…und ein Neuladen dort öffnet ihn nicht noch einmal',
+    ccTabBack && ccReopened === 0,
+    `Tab ${ccTabBack ? 'da' : 'fehlt'}, Manager ${ccReopened ? 'wieder offen' : 'zu'}`,
+  );
 
   // ======================================================================== AM · one value per type
   //
-  // Four widgets, four ways in, one blob. The row starts empty — a fixture fact of project 2 — so
+  // Four widgets, four ways in, one blob. The row starts empty — a fixture fact of page 2 — so
   // every poll below can only be satisfied by what this case types into it.
   console.log('\nAM · Ein Wert je Typ: eingegeben, gespeichert, angezeigt');
-  const CC_TASK = 34; // „Schulen kontaktieren", the one project-2 row that carries a Fällig date
+  const CC_TASK = 34; // „Schulen kontaktieren", the one page-2 row that carries a Fällig date
   const CC_OTHER = 35; // „Material für Workshop drucken" — no dates at all, the empty control
   const ccValues = (id) => api(CC(`/tasks/${id}`)).then((t) => JSON.parse(t.custom_values || '{}'));
   const ccKey = (col) => String(col?.id ?? 0);
@@ -733,13 +755,16 @@ export async function runColumns(fixtures) {
       }
       return { left: Math.round(w.scrollLeft), sw: Math.round(w.scrollWidth) };
     }, mode);
-  /** Where the pill sits on screen — the reference the hook's own guard decides against. */
+  /**
+   * Where the pill sits on screen — the reference the hook's own guard decides against, unrounded:
+   * the clamp can leave it a fraction of a pixel off, which rounding turns into a whole one.
+   */
   const ccPillBox = () =>
     ccPillIn(CC_TASK, 'Phase')
       .first()
       .evaluate((el) => {
         const r = el.getBoundingClientRect();
-        return { x: Math.round(r.left), y: Math.round(r.top) };
+        return { x: Math.round(r.left * 100) / 100, y: Math.round(r.top * 100) / 100 };
       })
       .catch(() => null);
   /** Park the next task PATCH's answer until `release()`. Same shape as the landing case's. */
@@ -798,11 +823,15 @@ export async function runColumns(fixtures) {
     `Editor ${ccEditorUp}, Menü ${ccMenuUp}, ${ccWrapBefore?.sw}→${ccWrapAfter?.sw} breit, links ${ccWrapBefore?.left}→${ccWrapAfter?.left}`,
   );
   // And the finding. The pill's own position is in the detail because it is the reason: the table
-  // loses exactly what the clamp takes back, so the trigger never moves and the menu was never
-  // out of place — a scroll that moves nothing may not take a menu away mid-Auswahl.
+  // loses what the clamp takes back, to under a pixel, so the trigger does not move and the menu
+  // was never out of place — a scroll that moves nothing may not take a menu away mid-Auswahl.
   check(
     '…und das offene Menü bleibt trotzdem stehen, weil die Pille sich dabei nicht bewegt hat',
-    ccMenuSurvived && !!ccPillBefore && !!ccPillAfter && ccPillBefore.x === ccPillAfter.x && ccPillBefore.y === ccPillAfter.y,
+    ccMenuSurvived &&
+      !!ccPillBefore &&
+      !!ccPillAfter &&
+      Math.abs(ccPillBefore.x - ccPillAfter.x) < 1 &&
+      Math.abs(ccPillBefore.y - ccPillAfter.y) < 1,
     `${ccMenuSurvived ? 'Menü steht' : 'Menü zu'}, Pille ${JSON.stringify(ccPillBefore)} → ${JSON.stringify(ccPillAfter)}`,
   );
   await cc.keyboard.press('Escape');
@@ -912,11 +941,10 @@ export async function runColumns(fixtures) {
 
   // ======================================================================== AO · hiding across the types
   //
-  // Case G asserts the write shape for one global built-in on an artist page. Here: what the same
-  // 👁 does in the *other* list, three types hidden in one burst, and what hiding a column does to
-  // a sort that is running on it — which is only reachable from a page's own scope group, because
-  // the manager sits on the page and the table therefore stays mounted across the write.
-  console.log('\nAO · Ein- und Ausblenden quer über die Typen');
+  // What hiding a column does to a sort that is running on it. The 👁 writes the column's own
+  // `enabled`, season-wide, behind a confirmation; the table in the other window stays mounted
+  // across the write, so the sort's state survives to be read.
+  console.log('\nAO · Ein- und Ausblenden und eine laufende Sortierung');
 
   // One category per task, chosen so all three candidate orders differ: the season default is
   // 35 40 34, the configured category order 34 40 35, and a plain string compare over the stored
@@ -929,9 +957,7 @@ export async function runColumns(fixtures) {
   const ccConfigured = CC_PHASES.map((p) => Object.keys(CC_ORDER).find((id) => CC_ORDER[id] === p));
   const ccAlphabetical = Object.keys(CC_ORDER).sort((a, b) => (CC_ORDER[a] < CC_ORDER[b] ? -1 : 1));
 
-  await cc.goto(`${UI}/#/project/2`);
-  await cc.reload();
-  await ready(cc);
+  await pin(cc, columnsSeason.id, '/p/2');
   ccHeadRow = await until(ccHeads, (h) => h.some((x) => x.includes('Phase')), 8000);
   const ccDefaultOrder = await until(() => rowIds(cc), (r) => r.length === 3, 8000);
   check(
@@ -941,9 +967,9 @@ export async function runColumns(fixtures) {
   );
 
   /**
-   * A header cell of the **task** table. Anchored the way `ccHeads` is: a project description can
-   * render a Markdown table of its own, and a page-wide `table thead th` would let a heading in
-   * one of those answer for a column.
+   * A header cell of the **task** table. Anchored the way `ccHeads` is: a page note can render a
+   * Markdown table of its own, and a page-wide `table thead th` would let a heading in one of
+   * those answer for a column.
    */
   const ccTh = (name) =>
     cc
@@ -953,7 +979,7 @@ export async function runColumns(fixtures) {
       .locator('thead th')
       .filter({ hasText: new RegExp(name, 'i') })
       .first();
-  /** The ⠿'s tooltip: the bare sentence, or the one naming the sort that has disabled it. */
+  /** The ⠿'s tooltip: the bare sentence, or the one naming the sort that limits it. */
   const ccHandleTitle = () =>
     cc
       .locator('tr[data-task-id] td:first-child span[title]')
@@ -979,20 +1005,20 @@ export async function runColumns(fixtures) {
       ccSorted.join(' ') !== ccAlphabetical.join(' '),
     `konfiguriert ${ccConfigured.join(' ')}, alphabetisch ${ccAlphabetical.join(' ')}, Vorgabe ${ccDefaultOrder.join(' ')}`,
   );
+  // A table with a move target keeps its ⠿ under a sort, but only to carry a row out (TTU-04).
   const ccMarker = await ccTh('Phase').innerText().catch(() => '');
+  const ccTitleSorted = await ccHandleTitle();
   check(
-    '…der Kopf zeigt die Richtung, und der ⠿ sagt, warum er gerade nicht zieht',
-    ccMarker.includes('▲') && (await ccHandleTitle())?.startsWith('Spaltensortierung aktiv'),
-    `${ccMarker.replace(/\n/g, ' ')} / ${await ccHandleTitle()}`,
+    '…der Kopf zeigt die Richtung, und der ⠿ sagt, dass er gerade nur hinausträgt',
+    ccMarker.includes('▲') && !!ccTitleSorted?.startsWith('Ziehen: in einen anderen Bereich oder auf eine Seite'),
+    `${ccMarker.replace(/\n/g, ' ')} / ${ccTitleSorted}`,
   );
 
-  await clickIfThere(cc.getByRole('button', { name: '⚙ Spalten' }).first());
-  const ccMgr2 = topDialog(cc);
-  const ccMgr2Up = await shown(ccMgr2.getByRole('heading', { name: 'Spalten verwalten' }), 8000);
+  const { dlg: ccMgr2, up: ccMgr2Up } = await ccManager();
   await clickIfThere(
     ccMgr2.locator('[data-column-row]').filter({ hasText: 'Phase' }).first().locator('button[title="Ausblenden"]'),
   );
-  const ccConfirm = topDialog(cc);
+  const ccConfirm = topDialog(cm);
   // Truncated for the *detail* only: when this dialog fails to appear, `topDialog` is the manager
   // behind it and its whole text — every column row, every emoji preset — would be the line.
   const ccConfirmText = (
@@ -1000,38 +1026,24 @@ export async function runColumns(fixtures) {
   ).replace(/\s+/g, ' ');
   const ccConfirmSeen = ccConfirmText.slice(0, 140) || 'kein Dialog';
   check(
-    'die eigene Spalte auszublenden fragt erst nach — und sagt, dass die Werte bleiben',
+    'eine Spalte auszublenden fragt erst nach — und sagt, dass die Werte bleiben',
     ccMgr2Up &&
       ccConfirmText.includes('Spalte „Phase“ ausblenden') &&
       ccConfirmText.includes('Die vorhandenen Werte bleiben erhalten'),
     ccConfirmSeen,
   );
   await clickIfThere(ccConfirm.getByRole('button', { name: 'Ausblenden' }));
-  const ccHiddenFlag = await until(
-    () => ccOwnCols().then((cols) => cols.find((c) => c.id === ccSel?.id)?.enabled),
-    (v) => v === 0,
-    8000,
-  );
-  // The discriminator against case G: the same 👁, one list further down, writes the column's
-  // season default and leaves this page's own map alone.
-  //
-  // The map half is „nothing was written", and that cannot be waited *for* — a poll on `=== null`
-  // is satisfied by its first read, so a build that wrote both stores would slip past whenever its
-  // entity PATCH had not landed yet at the moment `enabled` flipped. It is a beat and then a read,
-  // the same shape as the nameless-column refusal above; 700 ms is two orders of magnitude past a
-  // localhost round trip, and the page issues no `PATCH /projects` at all until case AO's burst.
-  await sleep(700);
-  const ccPageMap = (await ccProject()).task_columns;
+  const ccEnabledOf = () => ccSeasonCols().then((cols) => cols.find((c) => c.id === ccSel?.id)?.enabled);
+  const ccHiddenFlag = await until(ccEnabledOf, (v) => v === 0, 8000);
+  const ccValuesKept = (await ccValues(34))[ccKey(ccSel)];
   check(
-    '…und schreibt dann die Saison-Vorgabe der Spalte, nicht die Karte der Seite',
-    ccHiddenFlag === 0 && ccPageMap === null,
-    `enabled ${ccHiddenFlag}, task_columns ${JSON.stringify(ccPageMap)}`,
+    '…und schreibt dann `enabled` der Spalte, für die ganze Saison — die Werte darin bleiben',
+    ccHiddenFlag === 0 && ccValuesKept === CC_ORDER[34],
+    `enabled ${ccHiddenFlag}, Wert ${JSON.stringify(ccValuesKept)}`,
   );
 
-  await cc.keyboard.press('Escape');
-  await gone(cc.getByRole('heading', { name: 'Spalten verwalten' }), 5000);
-  ccHeadRow = await until(ccHeads, (h) => !h.some((x) => x.includes('Phase')), 8000);
-  check('der Kopf ist damit weg', !ccHeadRow.some((x) => x.includes('Phase')), ccHeadRow.join(' | '));
+  ccHeadRow = await until(ccHeads, (h) => !h.some((x) => x.includes('Phase')), SETTLED_MS);
+  check('der Kopf ist damit auch im anderen Fenster weg', !ccHeadRow.some((x) => x.includes('Phase')), ccHeadRow.join(' | '));
   const ccBackToDefault = await until(
     () => rowIds(cc),
     (r) => r.join(' ') === ccDefaultOrder.join(' '),
@@ -1048,18 +1060,11 @@ export async function runColumns(fixtures) {
     `${await ccHandleTitle()} (vorher ${ccTitleBefore})`,
   );
 
-  await clickIfThere(cc.getByRole('button', { name: '⚙ Spalten' }).first());
-  const ccMgr3 = topDialog(cc);
-  await shown(ccMgr3.getByRole('heading', { name: 'Spalten verwalten' }), 8000);
   await clickIfThere(
-    ccMgr3.locator('[data-column-row]').filter({ hasText: 'Phase' }).first().locator('button[title="Einblenden"]'),
+    ccMgr2.locator('[data-column-row]').filter({ hasText: 'Phase' }).first().locator('button[title="Einblenden"]'),
   );
-  const ccShownFlag = await until(
-    () => ccOwnCols().then((cols) => cols.find((c) => c.id === ccSel?.id)?.enabled),
-    (v) => v === 1,
-    8000,
-  );
-  const ccResorted = await until(() => rowIds(cc), (r) => r.join(' ') === ccConfigured.join(' '), 8000);
+  const ccShownFlag = await until(ccEnabledOf, (v) => v === 1, 8000);
+  const ccResorted = await until(() => rowIds(cc), (r) => r.join(' ') === ccConfigured.join(' '), SETTLED_MS);
   // Showing asks nothing — `toggleEnabled` writes straight through — which is also why the flag
   // above can only be 1 if no confirmation was waiting for a click.
   check(
@@ -1067,138 +1072,8 @@ export async function runColumns(fixtures) {
     ccShownFlag === 1 && ccResorted.join(' ') === ccConfigured.join(' '),
     `enabled ${ccShownFlag}, ${ccResorted.join(' ')}`,
   );
-
-  // Three types in one burst — the case the per-page map exists to survive (SHL-10): every write
-  // persists the whole map, so a toggle computed from the pre-first-toggle value undoes its
-  // predecessor. Against localhost the writes settle between two clicks, so the entity PATCH is
-  // held back and the burst really is one.
-  await cc.route('**/api/projects/*', async (route) => {
-    if (route.request().method() === 'PATCH') await sleep(400);
-    await route.continue().catch(() => {}); // see the guard above
-  });
-  for (const name of CC_GLOBALS) {
-    await clickIfThere(
-      ccMgr3.locator('[data-column-row]').filter({ hasText: name }).first().locator('button[title="Ausblenden"]'),
-    );
-  }
-  const ccMap = await until(
-    () => ccProject().then((p) => JSON.parse(p.task_columns ?? 'null')),
-    (v) => !!v && Object.keys(v).length === 3,
-    12_000,
-  );
-  await cc.unroute('**/api/projects/*');
-  // Stated rather than assumed: an id that came back `undefined` would turn the check below into
-  // „`custom:undefined` is not in the map", which names the map and not the column that is missing.
-  const ccGlobalIds = CC_GLOBALS.map((n) => ccAllCols.find((c) => c.name === n)?.id);
-  check(
-    'die drei globalen Spalten der Demo sind je eine Zeile mit eigener id',
-    ccGlobalIds.every((id) => typeof id === 'number'),
-    CC_GLOBALS.map((n, i) => `${n}:${ccGlobalIds[i]}`).join(' | '),
-  );
-  check(
-    'drei Spalten dreier Typen nacheinander ausgeblendet: alle drei stehen in der Karte der Seite (SHL-10)',
-    Object.keys(ccMap ?? {}).length === 3 && ccGlobalIds.every((id) => ccMap?.[`custom:${id}`] === false),
-    JSON.stringify(ccMap),
-  );
-  // Polled, not read once. The map above is the *server's* state; the badge is the row's own,
-  // rendered from the entity cache — and canary 9a caught the two disagreeing for a moment, with
-  // three keys stored and one badge on screen.
-  //
-  // The predicate carries both halves of what the assertion reads — three flagged rows *and* those
-  // three being these three — because a count on its own is satisfied by the wrong three: „Phase"
-  // was re-shown fifty lines up and gives its own badge back a render later, so „three flagged" is
-  // briefly true of a set holding „Phase" and not „Abgabe". And the budget is `SETTLED_MS`, like
-  // everything else in this file that reads a screen: WP-82 put `invalidate()` inside the queued
-  // write, so the burst is published a rung at a time — 3 → 1 → 2 → 3 — and the client is one
-  // write behind the server for the whole of it. Eight seconds is under that on a loaded machine,
-  // which is what two of this file's CI reds were.
-  const ccBadges = await until(
-    () =>
-      ccMgr3
-        .locator('[data-column-row]')
-        .evaluateAll((els) =>
-          els.map((el) => [
-            (el.textContent ?? '').replace(/\s+/g, ' ').trim(),
-            (el.textContent ?? '').includes('abweichend'),
-          ]),
-        ),
-    (rows) =>
-      rows.filter(([, flagged]) => flagged).length === 3 &&
-      CC_GLOBALS.every((n) => rows.some(([text, flagged]) => flagged && text.includes(n))),
-    SETTLED_MS,
-  );
-  check(
-    '…und genau diese drei Zeilen tragen „abweichend“',
-    ccBadges.filter(([, flagged]) => flagged).length === 3 &&
-      CC_GLOBALS.every((n) => ccBadges.some(([text, flagged]) => flagged && text.includes(n))),
-    ccBadges.filter(([, f]) => f).map(([t]) => t).join(' | ') || 'keine',
-  );
-  check(
-    '„Auf Saison-Vorgabe zurücksetzen“ wird jetzt angeboten',
-    (await ccMgr3.getByRole('button', { name: /Saison-Vorgabe/ }).count()) === 1,
-  );
-  await cc.keyboard.press('Escape');
-  await gone(cc.getByRole('heading', { name: 'Spalten verwalten' }), 5000);
-  // The predicate carries everything the assertion below reads — the three globals gone *and* the
-  // four own columns still standing — and not just the first half of either. A canary that hid one
-  // of the three satisfied a poll keyed on „Bereich" while the other two were still on screen; and
-  // a head that has not yet brought „Phase" back satisfies „the three are gone" while the check
-  // still fails on `CC_NAMES`. Both are the assertion passing or failing on a coin toss. Budgeted
-  // at `SETTLED_MS` for the reason given at `ccBadges` above.
-  ccHeadRow = await until(
-    ccHeads,
-    (h) =>
-      CC_GLOBALS.every((n) => !h.some((x) => x.includes(n))) &&
-      CC_NAMES.every((n) => h.some((x) => x.includes(n))),
-    SETTLED_MS,
-  );
-  check(
-    'die drei Köpfe sind von dieser Seite weg, die vier eigenen stehen weiter da',
-    CC_GLOBALS.every((n) => !ccHeadRow.some((h) => h.includes(n))) &&
-      CC_NAMES.every((n) => ccHeadRow.some((h) => h.includes(n))),
-    ccHeadRow.join(' | '),
-  );
-
-  // The other page of the same season: the departure belongs to project 2 and to nothing else —
-  // and project 2's own four columns are not there either, which is the scope half (WP-51).
-  await cc.goto(`${UI}/#/project/3`);
-  await cc.reload();
-  await ready(cc);
-  const ccNeighbour = await until(
-    ccHeads,
-    (h) => h.includes('Aufgabe') && CC_GLOBALS.every((n) => h.some((x) => x.includes(n))),
-    8000,
-  );
-  check(
-    'die Nachbarseite zeigt alle drei weiterhin — und keine der vier fremden',
-    CC_GLOBALS.every((n) => ccNeighbour.some((h) => h.includes(n))) &&
-      CC_NAMES.every((n) => !ccNeighbour.some((h) => h.includes(n))),
-    ccNeighbour.join(' | '),
-  );
-
-  await cc.goto(`${UI}/#/project/2`);
-  await cc.reload();
-  await ready(cc);
-  await clickIfThere(cc.getByRole('button', { name: '⚙ Spalten' }).first());
-  const ccMgr4 = topDialog(cc);
-  await shown(ccMgr4.getByRole('heading', { name: 'Spalten verwalten' }), 8000);
-  await clickIfThere(ccMgr4.getByRole('button', { name: /Saison-Vorgabe/ }));
-  const ccReset = await until(() => ccProject().then((p) => p.task_columns), (v) => v === null, 8000);
-  check(
-    '„Auf Saison-Vorgabe zurücksetzen“ nimmt die ganze Karte zurück, nicht einen Eintrag',
-    ccReset === null,
-    JSON.stringify(ccReset),
-  );
-  await cc.keyboard.press('Escape');
-  await gone(cc.getByRole('heading', { name: 'Spalten verwalten' }), 5000);
-  ccHeadRow = await until(
-    ccHeads,
-    (h) => CC_GLOBALS.every((n) => h.some((x) => x.includes(n))),
-    8000,
-  );
-  check(
-    '…und alle drei Köpfe stehen wieder da',
-    CC_GLOBALS.every((n) => ccHeadRow.some((h) => h.includes(n))),
-    ccHeadRow.join(' | '),
-  );
+  await cm.keyboard.press('Escape');
+  await gone(cm.getByRole('heading', { name: 'Spalten verwalten' }), 5000);
+  await cm.close().catch(() => {});
+  await cc.close().catch(() => {});
 }

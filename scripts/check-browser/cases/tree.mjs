@@ -1,0 +1,183 @@
+/**
+ * AZ–BA · the sidebar's page tree. AZ reads it on HOME (depth, references, the current row,
+ * collapse); BA writes to it in `treeSeason` (new pages, the page menu, the toggle, the broadcast).
+ */
+
+import { RUN, UI } from '../config.mjs';
+import { clickIfThere, gone, gotoPage, open, openPageMenu, pageView, pin, refRow, rowAction, shown, treeRow, until, windows } from '../browser.mjs';
+import { check } from '../report.mjs';
+import { api, scoped } from '../stack.mjs';
+
+/** Every `/api/` request a window sends from now on, for „this sent nothing". */
+function recordApi(page) {
+  /** @type {string[]} */
+  const seen = [];
+  const on = (r) => {
+    if (r.url().includes('/api/')) seen.push(`${r.method()} ${r.url().replace(/^.*\/api/, '')}`);
+  };
+  page.on('request', on);
+  return { seen, stop: () => page.off('request', on) };
+}
+
+/** @param {import('../fixtures.mjs').Fixtures} fixtures */
+export async function runTree(fixtures) {
+  const { HOME, context, treeSeason } = fixtures;
+
+  // ======================================================================== AZ · reading the tree
+  console.log('\nAZ · Seitenbaum lesen');
+  const H = scoped(HOME);
+  const live = (await api(H('/pages'))).map((p) => p.id).sort((a, b) => a - b);
+  const w = await open(context, '/p/24');
+  await shown(pageView(w, 24));
+  const rowIds = () => w.locator('[data-tree-row]').evaluateAll((els) => els.map((e) => Number(e.getAttribute('data-tree-row'))));
+  const shownIds = await rowIds();
+  check(
+    'every live page has exactly one tree row',
+    [...shownIds].sort((a, b) => a - b).join() === live.join(),
+    `Baum ${shownIds.length}, API ${live.length}`,
+  );
+  check('the trashed page 9 has none', (await treeRow(w, 9).count()) === 0);
+  const depths = await Promise.all([20, 12, 26, 13].map((id) => treeRow(w, id).getAttribute('data-depth')));
+  check('the chain 20 › 12 › 26 › 13 is depth 0–3', depths.join() === '0,1,2,3', depths.join());
+
+  const ref = refRow(w, 24, 12);
+  check(
+    'page 24 also shows under 12 as an italic reference row with the alias badge',
+    (await ref.count()) === 1 && (await ref.locator('span.italic').innerText().catch(() => '')) === 'Jonas Wehrmann' && (await ref.locator('svg').count()) > 0,
+  );
+  const row12 = await treeRow(w, 12).innerText();
+  check('a row carries its type icon and code badge (KA1)', /📋/.test(row12) && /KA1/.test(row12), row12.replace(/\n/g, ' '));
+
+  const selected = () => w.locator('[role="treeitem"][aria-selected="true"]').evaluateAll((els) => els.map((e) => e.getAttribute('data-tree-row')));
+  check('the current page is the one selected row', (await selected()).join() === '24', (await selected()).join());
+  await gotoPage(w, 20);
+  await clickIfThere(ref);
+  const viaRef = await w
+    .waitForURL((u) => u.hash === '#/p/24', { timeout: 8000 })
+    .then(() => true)
+    .catch(() => false);
+  check('the reference row opens the page itself', viaRef && (await shown(pageView(w, 24))));
+  await gotoPage(w, 20);
+  await clickIfThere(w.locator('[data-subpage-card="21"]'));
+  const viaCard = await until(selected, (s) => s.join() === '21', 8000);
+  check('…and after an Unterseiten card click the selection follows the route', viaCard.join() === '21', viaCard.join());
+
+  // Collapse on another branch: navigating re-opens the current page's ancestors (trap 17).
+  await gotoPage(w, 24);
+  const net = recordApi(w);
+  await clickIfThere(treeRow(w, 21).locator('button[aria-label="Zuklappen"]'));
+  const folded = await gone(treeRow(w, 1), 5000);
+  await w.waitForTimeout(300);
+  net.stop();
+  check(
+    'collapsing 21 takes its children out of the DOM and sends nothing',
+    folded && (await treeRow(w, 21).getAttribute('aria-expanded')) === 'false' && net.seen.length === 0,
+    net.seen.join(', ') || 'keine Anfrage',
+  );
+  await w.reload();
+  await shown(pageView(w, 24));
+  check(
+    '…and survives a reload of that window',
+    (await treeRow(w, 21).getAttribute('aria-expanded')) === 'false' && (await treeRow(w, 1).count()) === 0,
+    String(await w.evaluate(() => sessionStorage.getItem('auftakt.tree.collapsed'))),
+  );
+  const fresh = await open(context, '/p/24');
+  check('a fresh window starts expanded', await shown(treeRow(fresh, 1)));
+  await fresh.close();
+  await gotoPage(w, 1);
+  check(
+    'navigating to a hidden page re-opens its ancestors',
+    (await shown(treeRow(w, 1))) && (await treeRow(w, 21).getAttribute('aria-expanded')) === 'true',
+  );
+  await w.close();
+
+  // ======================================================================== BA · writing to the tree
+  console.log('\nBA · Seitenbaum schreiben');
+  const T = scoped(treeSeason.id);
+  const venue = (await api(T('/types'))).find?.((x) => x.key === 'spielstaette')?.id;
+  const [a, b] = await windows(context, 2);
+  await pin(a, treeSeason.id, '/');
+  await pin(b, treeSeason.id, '/');
+  await shown(pageView(a, 20));
+  await shown(pageView(b, 20));
+
+  const name = `Probebühne ${RUN}`;
+  await clickIfThere(a.locator('[data-new-page]'));
+  await clickIfThere(a.locator('[data-new-page-type="spielstaette"]'));
+  const landed = await a
+    .waitForURL((u) => /^#\/p\/\d+$/.test(u.hash) && u.hash !== '#/p/20', { timeout: 10_000 })
+    .then(() => true)
+    .catch(() => false);
+  const nameField = a.locator('[data-page-header] input');
+  const focused = landed && (await shown(nameField, 5000)) && (await nameField.evaluate((el) => el === document.activeElement).catch(() => false));
+  check('„+ Seite“ → Spielstätte creates the page and lands on it with the name focused', focused, await a.evaluate(() => location.hash));
+  await nameField.fill(name);
+  await nameField.press('Enter');
+  const made = await until(
+    async () => (await api(T('/pages'))).find?.((p) => p.name === name),
+    (p) => !!p,
+    8000,
+  );
+  check(
+    '…Enter names it, under the page it was made from, as a Spielstätte',
+    !!made && made.parent_id === 20 && made.type_id === venue && (await shown(treeRow(a, made.id).filter({ hasText: name }))),
+    made ? `parent ${made.parent_id}, Typ ${made.type_id}` : 'keine Seite',
+  );
+  check('the page made in window A appears in window B’s tree without a reload', !!made && (await shown(treeRow(b, made?.id ?? -1).filter({ hasText: name }))));
+
+  await gotoPage(a, 12);
+  await clickIfThere(a.locator('[data-new-subpage]'));
+  await clickIfThere(a.locator('[data-new-page-type="projekt"]'));
+  const sub = await a
+    .waitForURL((u) => /^#\/p\/\d+$/.test(u.hash) && u.hash !== '#/p/12', { timeout: 10_000 })
+    .then(() => Number(new URL(a.url()).hash.split('/').pop()))
+    .catch(() => null);
+  const subPage = sub ? await api(T(`/pages/${sub}`)) : null;
+  check(
+    '„+ Unterseite“ on 12 makes a Projekt under it, a depth-2 row',
+    subPage?.parent_id === 12 && (await treeRow(a, sub ?? -1).getAttribute('data-depth').catch(() => null)) === '2',
+    `${sub} unter ${subPage?.parent_id}`,
+  );
+  await a.keyboard.press('Escape'); // the name field stays as it is
+
+  /** The page a „+" lands on after its type is picked, or null. */
+  const madeFrom = async (from) => {
+    await a
+      .waitForURL((u) => /^#\/p\/\d+$/.test(u.hash) && u.hash !== from, { timeout: 10_000 })
+      .catch(() => {});
+    const id = Number(new URL(a.url()).hash.match(/^#\/p\/(\d+)$/)?.[1] ?? NaN);
+    await a.keyboard.press('Escape');
+    return Number.isNaN(id) || `#/p/${id}` === from ? null : api(T(`/pages/${id}`));
+  };
+  await gotoPage(a, 22);
+  await rowAction(treeRow(a, 27), '[data-new-subpage-of="27"]');
+  await clickIfThere(a.locator('[data-new-page-type="projekt"]'));
+  const underRow = await madeFrom('#/p/22');
+  check(
+    'a tree row’s hover „+“ makes the page under that row, not under the open one',
+    underRow?.parent_id === 27 && (await treeRow(a, underRow.id).getAttribute('data-depth').catch(() => null)) === '2',
+    `${underRow?.id} unter ${underRow?.parent_id}`,
+  );
+  await refRow(a, 24, 12).hover();
+  check('…and a reference row has none', (await refRow(a, 24, 12).locator('[data-new-subpage-of]').count()) === 0);
+
+  await a.goto(`${UI}/#/einstellungen`);
+  await clickIfThere(a.locator('[data-new-page]'));
+  await clickIfThere(a.locator('[data-new-page-type="kuenstler"]'));
+  const offPage = await madeFrom('#/einstellungen');
+  check('off the page routes „+ Seite“ is still there and makes the page under the root', offPage?.parent_id === 20, `${offPage?.id} unter ${offPage?.parent_id}`);
+
+  const menu = await openPageMenu(a, 22);
+  check('right-click on a row opens its page menu', !!menu && (await menu.locator('[data-menu-item="move-to"]').count()) === 1);
+  await a.keyboard.press('Escape');
+  check('…and Escape closes it', await gone(a.locator('[data-panel="page-menu"]'), 3000));
+
+  const toggle = a.locator('[data-sidebar-toggle]');
+  await clickIfThere(toggle);
+  const hidden = await gone(a.locator('[data-sidebar]'), 3000);
+  check('the sidebar toggle hides the tree', hidden && (await toggle.getAttribute('aria-pressed')) === 'false');
+  await clickIfThere(toggle);
+  check('…and brings it back', (await shown(a.locator('[data-sidebar]'), 3000)) && (await toggle.getAttribute('aria-pressed')) === 'true');
+  await a.close();
+  await b.close();
+}

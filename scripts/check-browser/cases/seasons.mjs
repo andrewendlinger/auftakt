@@ -1,15 +1,15 @@
 /** A–E · the season matrix in two windows, and the export that carries it */
 
 import { sleep } from '../../lib/wait.mjs';
-import { chip, open, pin, ready, seasonPin, toast, windows } from '../browser.mjs';
+import { chip, clickIfThere, open, pin, ready, seasonPin, shown, tile, toast, windows } from '../browser.mjs';
 import { RUN } from '../config.mjs';
 import { STALE_MS } from '../probes.mjs';
 import { check } from '../report.mjs';
-import { api, send } from '../stack.mjs';
+import { api, scoped, send } from '../stack.mjs';
 
 /** @param {import('../fixtures.mjs').Fixtures} fixtures */
 export async function runSeasons(fixtures) {
-  const { HOME, context, data, makeSeason } = fixtures;
+  const { HOME, cloneSeason, context, data, emptySeason } = fixtures;
   // ======================================================================== A · the #54 canary
   //
   // The focus listener behind `refetchOnWindowFocus` is the backstop under the cross-window
@@ -58,10 +58,15 @@ export async function runSeasons(fixtures) {
   console.log('\nB · Broadcast zwischen zwei Fenstern');
   await pin(a, data.id);
   await pin(b, data.id);
+  const D = scoped(data.id);
+  const root = (await api(D('/pages'))).find?.((p) => p.parent_id === null);
 
+  // The root page's own Aufgaben Bereich; the page holds one composer per Aufgaben tile.
   const typed = `Broadcast ${RUN}`;
-  await a.locator('input[placeholder^="Neue allgemeine Aufgabe"]').fill(typed);
-  await a.locator('input[placeholder^="Neue allgemeine Aufgabe"]').press('Enter');
+  const composer = tile(a, 'aufgaben').locator('input[placeholder^="Neue Aufgabe"]');
+  check('the root page has its task composer', await shown(composer));
+  await composer.fill(typed);
+  await composer.press('Enter');
   await check(
     'the UI write reaches the other window',
     await b
@@ -75,7 +80,7 @@ export async function runSeasons(fixtures) {
   const quiet = `Curl ${RUN}`;
   // `?season=` is the header's twin — the middleware takes either, and a bare fetch has no
   // header to send.
-  await send('POST', `/tasks?season=${data.id}`, { title: quiet });
+  await send('POST', D('/tasks'), { page_id: root?.id, title: quiet });
   await sleep(900); // longer than the 150 ms coalescer plus a refetch
   check(
     'a write that bypasses the UI does not broadcast',
@@ -93,7 +98,7 @@ export async function runSeasons(fixtures) {
   // Season switching is window-local: repin and reload *this* window, move the registry default
   // for future windows best-effort, and leave every other window alone.
   console.log('\nC · Saisonwechsel ist fensterlokal');
-  const target = await makeSeason('Wechselziel');
+  const target = await emptySeason('Wechselziel');
   // A season created over the API broadcasts nothing, so the switcher menu of a window that was
   // already open does not list it — the click would wait out its timeout on a button that is not
   // there. Only a reload makes a curl-created season visible.
@@ -110,7 +115,7 @@ export async function runSeasons(fixtures) {
       await a.locator('button', { hasText: target.label }).last().click();
     })(),
   ]);
-  await a.waitForURL(/#\/dashboard/, { timeout: 15_000 });
+  await a.waitForURL(/#\/$/, { timeout: 15_000 });
   await ready(a);
 
   check('the switching window follows', (await chip(a)) === target.label, await chip(a));
@@ -133,8 +138,8 @@ export async function runSeasons(fixtures) {
   // invalidate, and the pinned window then heals *before* the step under test — the repro
   // silently stops reproducing.
   console.log('\nD · Saison unter einem Fenster gelöscht');
-  const doomed = await makeSeason('Opfer');
-  const c = await open(context, '/dashboard');
+  const doomed = await emptySeason('Opfer');
+  const c = await open(context, '/');
   await pin(c, doomed.id);
   check('the third window sits on the doomed season', (await chip(c)) === doomed.label);
 
@@ -146,11 +151,11 @@ export async function runSeasons(fixtures) {
   await sleep(STALE_MS + 500);
   await c.evaluate(() => window.dispatchEvent(new Event('focus')));
 
-  await c.waitForURL(/#\/$/, { timeout: 15_000 });
+  await c.waitForURL(/#\/saisons$/, { timeout: 15_000 }).catch(() => {});
   await ready(c);
   check(
-    'the window recovers to the landing page',
-    (await c.evaluate(() => location.hash)) === '#/',
+    'the window recovers to the season list',
+    (await c.evaluate(() => location.hash)) === '#/saisons',
     await c.evaluate(() => location.hash),
   );
   await check(
@@ -169,12 +174,12 @@ export async function runSeasons(fixtures) {
   // page — that wait is the whole point of the case (PR50-13).
   console.log('\nD2 · Der Hinweis nennt den umbenannten Begriff');
   await send('PATCH', '/seasons/terms', { season: 'Festival' });
-  const doomed2 = await makeSeason('Opfer 2');
+  const doomed2 = await emptySeason('Opfer 2');
   await pin(c, doomed2.id);
   await send('DELETE', `/seasons/${doomed2.id}`);
   await sleep(STALE_MS + 500);
   await c.evaluate(() => window.dispatchEvent(new Event('focus')));
-  await c.waitForURL(/#\/$/, { timeout: 15_000 });
+  await c.waitForURL(/#\/saisons$/, { timeout: 15_000 }).catch(() => {});
   await check(
     'the toast uses „Festival“',
     await toast(c, /Festival/)
@@ -190,29 +195,44 @@ export async function runSeasons(fixtures) {
   // The .xlsx export is a button that fetches through api/client, not an `<a href>`: only that
   // layer sends the season header, and only it recovers from the 410 that answers a deleted
   // season — as a navigation that 410 renders as raw JSON and strands the window (PR50-04).
+  // A page with Unterseiten offers two scopes in a menu, a page without them one button: 21 is
+  // the first, 1 the second.
   console.log('\nE · Excel-Export trägt die Saison');
-  await pin(a, data.id, '/project/1');
-  /** @type {string[]} */
-  const exportSeasons = [];
+  await pin(a, data.id, '/p/21');
+  /** @type {Array<{ season: string, url: string }>} */
+  const exports = [];
   a.on('request', (r) => {
-    if (r.url().includes('.xlsx')) exportSeasons.push(r.headers()['x-auftakt-season'] ?? '');
+    if (r.url().includes('.xlsx')) exports.push({ season: r.headers()['x-auftakt-season'] ?? '', url: r.url() });
   });
+  const exportMenu = a.locator('[data-export-page]');
+  const below = a.locator('[data-menu-entry="export-below"]');
+  const menuOpened = (await clickIfThere(exportMenu)) && (await shown(below, 5000));
   const [download] = await Promise.all([
-    a.waitForEvent('download', { timeout: 20_000 }),
-    a.getByRole('button', { name: '⬇ Excel' }).first().click(),
+    a.waitForEvent('download', { timeout: 20_000 }).catch(() => null),
+    menuOpened ? clickIfThere(below) : Promise.resolve(false),
   ]);
-  check('the export downloads a file', download.suggestedFilename().endsWith('.xlsx'), download.suggestedFilename());
+  const name = download?.suggestedFilename() ?? '';
+  check('the export downloads a file', name.endsWith('.xlsx'), name || (menuOpened ? 'kein Download' : 'kein Menü'));
   check(
     'the export request carries this window’s season',
-    exportSeasons.includes(String(data.id)),
-    exportSeasons.join(','),
+    exports.some((x) => x.season === String(data.id)),
+    exports.map((x) => x.season).join(','),
+  );
+  check(
+    '„inkl. Unterseiten“ asks for the page and what is below it',
+    exports.some((x) => /[?&]page_id=21\b/.test(x.url) && /[?&]below=1\b/.test(x.url)),
+    exports.map((x) => x.url.replace(/^.*\/api/, '')).join(' '),
   );
 
-  const doomed3 = await makeSeason('Opfer 3', true);
-  await pin(c, doomed3.id, '/project/1');
+  const doomed3 = await cloneSeason('Opfer 3');
+  await pin(c, doomed3.id, '/p/1');
   await send('DELETE', `/seasons/${doomed3.id}`);
-  await c.getByRole('button', { name: '⬇ Excel' }).first().click();
-  await c.waitForURL(/#\/$/, { timeout: 15_000 });
+  await clickIfThere(c.locator('[data-export-page]'));
+  await c.waitForURL(/#\/saisons$/, { timeout: 15_000 }).catch(() => {});
   await ready(c);
-  check('a dead pin does not strand the export', (await c.locator('pre').count()) === 0);
+  check(
+    'a dead pin does not strand the export',
+    (await c.locator('pre').count()) === 0 && (await c.evaluate(() => location.hash)) === '#/saisons',
+    await c.evaluate(() => location.hash),
+  );
 }

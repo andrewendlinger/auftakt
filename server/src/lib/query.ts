@@ -52,3 +52,8 @@ export function orderParam(v: unknown): TaskOrder {
   if (typeof v === 'string' && (TASK_ORDERS as readonly string[]).includes(v)) return v as TaskOrder;
   throw new HttpError(400, 'Ungültiger Order-Parameter');
 }
+
+/** `?below=1` (or `true`): the request spans the page's roll-up scope, not only the page. */
+export function belowParam(v: unknown): boolean {
+  return v === '1' || v === 'true';
+}

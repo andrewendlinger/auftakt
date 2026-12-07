@@ -58,13 +58,11 @@ Two rules keep it true, and both are easy to break by accident:
 
 `npm run check:dates` is the guard. It re-runs the whole API under `TZ=Pacific/Kiritimati` and
 `TZ=Pacific/Midway` — 25 hours apart, so at least one always sits on a different calendar day than
-UTC — and asserts 32 properties per zone. `npm run typecheck` cannot see any of them.
+UTC — and asserts the convention in both. `npm run typecheck` cannot see any of it.
 
-One wart: SQLite cannot alter a column DEFAULT in place, so tables in a pre-existing database still
-carry `DEFAULT (datetime('now'))`. Insert paths therefore write `created_at`/`updated_at`
-explicitly (`lib/crud.ts`, `ensureBuiltinColumns`, the event duplicate) instead of relying on the
-default. **A new insert path must do the same** — relying on the default writes UTC on an old
-database and local on a new one.
+Generation-1 files that predate the convention declared `DEFAULT (datetime('now'))`; the conversion
+rebuilds every such table. Insert paths still stamp explicitly (`crudRouter`, `copyRow`) — **a new
+one should too**, so a stamp never depends on how its table is declared.
 
 ## Seasons: one SQLite file per season, scoped per request
 
@@ -90,82 +88,50 @@ sole deliberate exception). The check scripts' `activateSeason(id)` → `getDb()
 compatibility constraint: headerless resolution re-reads the registry per call, so do not cache
 the default id. Data dir is `<repo>/.data` in dev and Electron `userData` when packaged.
 
-`copySeasonData()` carries a `SeasonCopyOptions` selection into a fresh season with ids preserved
-so FKs and `custom_values` keys stay linked. Every group is opt-in and **a row only comes over if
-the parent it hangs off did too**, so the function first closes the dependency graph the schema
-imposes (projects → artists, tasks → columns) rather than trusting the request body. Testing the
-group *flag* instead of whether the parent row actually arrived is DBW-06, and it copies children
-across dangling — invisible until a `PRAGMA foreign_key_check` or an export. Season-level rows
-(no parent at all, WP-47) travel with their own group — contacts with `contacts`, events with
-`events`, season-wide todos with `tasks` — except links: they have no group of their own, so a
-parentless link rides `settings`, like the parentless dashboard widgets, whose placement also
-lives in `dashboard_layout`, a setting.
+**The one deliberate exception is the cross-season path**: a transfer (`to.season`) and „Neue Saison"
+name a second season in the body. The request context stays the source; the other file is opened by
+`seasonDb(season)` the way a window pinning it would — pooled, initialised, converted if need be.
 
-Two groups are not plain row copies: **built-in columns** are matched by `key` and updated in
-place, because the target's own come from `ensureBuiltinColumns()` and `task_sort` refers to them
-by key; **settings** are upserted minus `SETTINGS_NOT_COPIED` (`saison`, `backup_dir`,
-`first_run_done`). That exclusion list is an allowlist of what stays *behind*, so a new setting is
-carried over by default — nothing to add there when you add one.
+### Schema generations and the conversion to generation 2
 
-**Images in flowing text** (`images`, WP-37) are a third exception: they travel **unconditionally**,
-whatever groups were ticked. A reference lives inside a Markdown string — `/api/images/<token>`,
-where the token is `sha256(bytes)` — and the set of strings that can hold one is not closable
-(eight text columns, every text-typed custom column inside the `tasks.custom_values` JSON, and the
-landing notes in `seasons.json`, which is not even in the file being copied). Gating them would
-surface as a broken picture at the customer. They go through the same `copyRows` as every other
-table, with `ON CONFLICT(token) DO NOTHING` passed in: dedupe on the content token rather than kept
-ids, so the copy is also correct into a *non-empty* target, and no stored prose ever has to be
-rewritten. Only the *read* of the source table is wrapped in a `try` — a season file written before
-WP-37 has none — because a failure **writing** to the new season has to surface rather than be
-reported as a successful copy. The stored URL carries **no season**: an `<img>` request sends no headers, so the
-window's pin is appended at render time (`Markdown.tsx`, and the editor's `resolveSrc`) and stripped
-again on the way back in — see `client/src/lib/imageRef.ts`. The table is deliberately absent from
-`lib/cascade.ts`, so nothing purges it; `docs/DECISIONS.md` has the reasoning.
+`initDb(db, isFresh, opts)` is **the single initialisation path** (`getDb()`, `createSeason()`, and
+through `getDb()` `seasonDb()`): `assertSchemaSupported`; the conversion, if the file still holds
+generation 1 or 0 (`needsV2Conversion` — by shape, not by stamp alone, so a hand-lowered stamp never
+converts twice); `SCHEMA_V2` and the idempotent ensure-steps (settings, built-in columns, built-in
+types, the root page); pruning day-old `undo_journal` rows; the `user_version` stamp. `isFresh` is
+decided *before* the open, since `openDb()` creates the file.
 
-### Migrations
+**The conversion runs on a season's first open, never for every season at boot** (WP-70, C6).
+`upgradeToV2` (`legacy/convertV2.ts`) first writes `<file>.pre-core-v2.bak` (`snapshotDb`, verified,
+never pruned — importing it is the way back to an older build), then runs the frozen generation-1
+chain (`runV1Chain`, `legacy/v1.ts`) and the conversion as **one** transaction, stamp included,
+ending in `PRAGMA foreign_key_check`. Whatever throws leaves the file exactly as found, and the next
+open tries again; the report it logs carries counts only. Artists and projects become pages under a
+root named after the season, project ids kept as page ids (C5, `pages.origin` records provenance);
+items get `page_id` and the `bereich_key` of the Bereich they show in once the cut-over has settled
+the layouts — a link-list link its section's `cs<id>` — so only a trashed row on a page without its
+kind stays NULL, and its restore keys it; text sections become `texts`; every soft-deleted row becomes a batch, a live row under a
+trashed owner joining the owner's, and a batch generation 1 would never have purged gets
+`expires = 0`. Layouts are translated faithfully (`legacy/translateLayout.ts`), then **the cut-over**
+(`legacy/cutover.ts`) moves every page onto its type's new template, keeping below it only what the
+template has no Bereich for — decided, see `docs/DECISIONS.md` „The core is a page tree".
 
-`initDb(db, isFresh)` is **the single initialisation path** — `getDb()` and `createSeason()` both
-go through it. Schema changes go in the `SCHEMA` constant **and** as an idempotent `migrateX(db)`
-called from `initDb`; existing user databases are never recreated. Use the `ensureColumn` helper
-for added columns; a changed CHECK constraint needs the full table rebuild (see
-`migrateTasksAllowGeneral`). A rebuild copies its table's *current* full column set and recreates
-its indexes itself (DROP TABLE takes them down; SCHEMA only re-runs on the next boot), which is
-why the three season-scope rebuilds (WP-47) sit **last** in `initDb`: their column lists are only
-complete once every column-adding migration has run. A future `ensureColumn` on contacts, events
-or links must be registered after them — the order-dependence `migrateLinksNotes` documents.
+**Never edit `legacy/v1.ts`** — it would change what an old file converts to; `npm run
+check:migrate` guards the conversion with fixture seasons built by the frozen v1 code, never real
+data. A later schema change goes into `SCHEMA_V2` plus an idempotent step in `initDb` — one that
+detects itself, or a settings marker only where the data cannot tell (`migrateStampsToLocal`).
 
-Prefer a **self-detecting** migration — one whose WHERE clause simply matches nothing once it has
-run (`migrateFlattenDeepSubtasks` is the model). Reach for a settings-row marker only when the data
-genuinely cannot reveal whether the migration already ran, which for `migrateStampsToLocal` is the
-case: converting twice shifts every stamp twice. `getDb()` decides whether the file is brand new
-*before* opening it, since `new Database()` creates it.
-
-A marker also has a cost worth weighing: it disables the migration permanently after the first
-run. That is wrong for anything repairing a back door a later import can re-open.
-
-**The chain stamps `PRAGMA user_version` at its end, and the refusal it enables is one-sided**
-(WP-R5, #8). `SCHEMA_VERSION` is a plain counter — not the app version — bumped only when a
-migration changes the stored shape in a way an older build would misread; `initDb` writes it after
-every step returned, so the stamp always means „this file has been through the whole chain of
-build N". Before the first step, `assertSchemaSupported` throws for a file whose stamp *exceeds*
-this build's, and for nothing else: the chain repairs forward, several of its steps are lossy
-(`migrateFlattenDeepSubtasks` reparents, `migrateProjectsMergeNotes` folds a column away), and an
-older or unstamped file is exactly what it exists for. `>` and never `>=` or `!==` — the build that
-introduced the stamp would otherwise refuse every database in existence.
-
-The same test is spelled in three places because there are three doors into a season file, and
-none of them runs the others: `initDb` (every open), `validateImportCandidate` (before the import
-snapshots, copies or renames anything — so the refusal never arrives after the old database is
-gone) and `copySeasonData`, which opens the *source* raw and copies a fixed column list per table.
-The refusal is per season, never per app: `getDb()` closes the handle and throws, the boot warm in
-`index.ts` catches so one newer season cannot keep the process from starting, and `seasonStats`
-already degrades that season's card to `null` — so a window pinned to a file it cannot open can
-still list the seasons and switch away. **`GET /api/backup/status` belongs to that list**: main
-reads it headerless (i.e. against the *default* season) and treats a failure as „no folder
-configured", so a 500 there would skip the startup backup for every season without throwing —
-`hasData()` therefore answers `true` for a season it cannot open rather than propagating the
-throw, and `ensureBackupDir` turns a non-OK response into a reported problem. Backups themselves
-never run the chain (`VACUUM INTO` on the file), so a refused season is still backed up.
+**`SCHEMA_VERSION` is a plain counter, and its refusal is one-sided** (WP-R5, #8): bumped only when an
+older build would misread the stored shape, stamped after the whole chain, and a file stamped
+*above* this build is refused — `>`, never `>=` or `!==`, since an older file is what the chain is
+for. Two doors test it: `initDb`, and `validateImportCandidate` before an import touches anything —
+which for a generation-1 candidate also rehearses the conversion on a throwaway copy. The refusal is
+per season: `getDb()` closes the handle and throws, the boot warm in `index.ts` catches, and
+`seasonStats` — the one reader that opens other seasons raw, in either generation — degrades that
+card to `null`. **`GET /api/backup/status` belongs to that list**: main reads it headerless and
+treats a failure as „no folder configured", so a 500 would silently skip every season's startup
+backup — `hasData()` answers `true` for a season it cannot open, and `ensureBackupDir` reports a
+non-OK response. Backups never run the chain (`VACUUM INTO`), so a refused season is still backed up.
 
 ## Backups and import — never copy a live DB with the filesystem
 
@@ -181,7 +147,8 @@ nothing else; `electron/backup.ts` is just an HTTP call.
 Validation covers the candidate's **schema version** as well as its tables (WP-R5): a file a newer
 build has already migrated is refused before anything is replaced, and `POST /backup/import/check`
 answers with `schema: { file, app }` so the Electron confirmation can name both generations — an
-accepted older file *is* migrated on its first open, which does not run backwards.
+accepted older file *is* migrated on its first open, which does not run backwards. A generation-1
+file converts then, with its own `.pre-core-v2.bak`; the validation has already rehearsed that.
 
 `importIntoCurrentSeason()` is order-sensitive and the order is the fix: validate the candidate →
 snapshot the current DB → `closeSeason()` → copy → unlink `-wal`/`-shm`. Closing before the copy
@@ -239,92 +206,151 @@ never into a file name. Two things are therefore fixed: the dated folder names m
 Guarded by `npm run check:backup`; the Electron half has a manual checklist
 in [BACKUP-TESTING.md](BACKUP-TESTING.md) to run on macOS **and** Windows before a release.
 
+## The page tree
+
+A season is one tree of typed pages (`pages`, `page_types`, `lib/pages.ts`), fetched whole by
+`GET /api/pages` — without `notes` (WP-33: long text stays out of lists). The why, and the
+C-numbers below, are in `docs/DECISIONS.md` („The core is a page tree").
+
+- **One root** — the unique index on `pages(parent_id IS NULL)`: type `festival`, named after the
+  season (`setSeasonName` writes both), never deleted or moved.
+- **One home, any number of references.** `parent_id` decides the breadcrumb, what a delete takes and
+  where a copy lands. `page_refs` („Erscheint auch hier") shows a page also under another; its rows
+  are never soft-deleted (hidden while either end is trashed, `ON DELETE CASCADE` on a hard delete).
+  `refRefusal` is the rule; references may loop, so every walk over them keeps a visited set.
+- **Moves** — `POST /pages/:id/move {parent_id, index}` (`movePage`): never the root, never below
+  itself; siblings renumbered without stamping `updated_at` (TTU-06); references the new place would
+  refuse dropped. It answers `before`, and posting that back is the undo.
+- **Types** — `page_types.key` is stable across seasons (C8): `festival`, `kuenstler`, `projekt` built
+  in (renamable, undeletable), a random key for a user type, deletable while no page, live or
+  trashed, uses it. `code`, `status`, `icon`, `image` are allowed on every type.
+
+## Bereiche and layouts
+
+A page shows its content in **Bereiche** on a 12-column grid. One JSON shape (`Bereich`,
+`lib/bereiche.ts`, pure) serves `pages.layout` and `page_types.template`, validated on every write
+by `validateLayout`: keys unique including Gruppe children, widths at least the kind's minimum
+(`KIND_META`), `y` an order key of the masonry flow rather than a row, and Unterseiten type filters
+holding type *keys*, so a template copies across seasons unchanged. Reading order is `y`, then `x`,
+a Gruppe's children right after it (`flatBereiche`).
+
+**`pages.layout` NULL means „follows the template"** (C2); the effective layout is `layoutOf(page)`.
+`storedLayout` stores NULL for a write canonically equal to the template (`sameLayout`), so „Zurück
+zur Vorlage" and an edit that happens to restore it read the same.
+
+**Placement** (`placementKey`, C1): an item shows in the Bereich whose key is its `bereich_key`; NULL
+or a key the layout lacks puts it in the **primary** Bereich of its kind, the first in reading order,
+so a removed or renamed key falls back instead of hiding. That fallback is a read-time safety net
+only: **every write stores the key** (`pinKeys`) — a create or PATCH without one, an item landing by
+transfer, a row carried onto another season's template, a follower's item whose Bereich a template
+write dropped — because the primary is whatever reads first, and moving a list must never move its
+content. Text is the exception (C3): a `notiz` Bereich shows the one live `texts` row with its key,
+created only into a Notiz the layout has; the heading lives in the layout, the body in `texts`.
+
+**No write may hide content.** Every guard serves that rule:
+
+| write | guard |
+|---|---|
+| a page's layout | `hiddenBy` → 409: live items (archived tasks included) losing their last Bereich of a kind, a non-blank text its Notiz, or — on the root, whose children nothing else reaches — a child type no Unterseiten Bereich lists |
+| a template (`PATCH /types/:id`, `POST /types/:id/adopt`) | `freezeFollowers`: a following page the new template would hurt is first frozen to an own layout equal to what it showed; on the rest, items keyed to a dropped Bereich are re-keyed to the primary (`repinFollowers`), in the same undo token |
+| removing a Bereich with entries | `DELETE /pages/:id/bereiche/:key {entries: move\|delete, to?}`: `move` re-keys its rows (tasks with subtasks) to `to` or the primary, refused for the last of a kind and a Notiz with text; `delete` trashes them as one batch whose note carries the Bereich |
+| rows arriving or coming back (create, transfer, restore, undo) | `ensureBereich` / `ensureVisible` append the missing Bereich |
+
+`appendBereich` adds an arriving Bereich at the end as one of its own — never merged — renaming its
+key where `takenKeys` says it is used, rows' keys included: an arrival under a key trashed rows still
+name would pull them in. `POST /types/:id/adopt {page_id}` makes a page's layout the template; pages
+whose own layout now equals it follow again.
+
+## Items: tasks, events, contacts, links
+
+Every item has one owner, `page_id`, and a nullable `bereich_key`. `page_id` is create-only — moving
+to another page is a transfer — while `bereich_key` is writable: moving between Bereiche of one page
+is a PATCH. A create on a page with no Bereich of its kind adds one (`showOnCreate`). Lists take
+`?page_id=` and `&below=1` (`requestScope`): no `page_id` is the season, a missing or trashed page
+covers nothing rather than failing open. `deleted_at IS NULL` is the whole liveness test (C4); a page
+set binds as one JSON parameter (`ON_PAGES`), never one per id (DBW-02).
+
+**Tasks are two levels at most** (`placeUnder`): a subtask's parent is a top-level task, and a subtask
+carries its parent's `page_id` and `bereich_key`. A task's `bereich_key` PATCH rewrites its subtasks
+(any state); a subtask's is a 400. A created task gets `leadingSortOrder` — one below the page's
+lowest, trashed and archived included — so it leads every list there and no restore comes back tied
+with it (WP-32). `erledigt_am` is derived in the `transform`; a body may send it only as the agreeing
+pair the undo stack restores (SDL-02). „Done" is the Status option with `done: true`
+(`doneStatusValue`), and a stamp is a completion date only while its task is done: moving the flag
+stamps the tasks it reaches unless they carry one and clears none, so its way back finds the real
+dates — which is why every reader asks the status before the stamp. `POST /usage/reassign` into the
+done status is the one deliberate exception: it keeps a stamp the tasks already carry, so removing
+the old done option and moving its tasks onto the new one keeps their real completion dates. Done
+tasks leave the default list after `ARCHIVE_AFTER_DAYS` (30), and any `scope` but exactly `archive`
+or `all` hides the archive (SDL-04).
+
+`DELETE /tasks/:id/tree` and `POST …/tree/restore` take a task with its live subtasks (archived too,
+TTU-05) as one batch via `liveSubtreeIds`; the client's `descendantsOf` mirrors that walk for the
+dialogs' counts — **keep the two in step**, and do not grow these into a general batch API.
+
+### Task rows (client)
+
+_Describes the v1 client; rewritten with the core-v2 client (M4)._
+
+**The tree becomes rows in `client/src/lib/taskRows.ts`.** `buildTaskRows` flattens the sorted
+top-level list plus the per-parent child lists depth-first into `TaskRow`s carrying `depth`,
+`canExpand` and `isExpanded`; `groupRows` then chunks that by depth so a task and its subtasks
+render as one `<tbody>`. Both lists arrive already sorted — ordering is `taskSort.ts`'s job and
+the flatten must never reorder. Expansion is stored inverted, as a set of *collapsed* ids, so an
+unknown parent is open and nothing has to seed it. This replaced `@tanstack/react-table`; see
+`DECISIONS.md` for why, and note that the recursion is unbounded and cycle-guarded on purpose
+even though the API caps the tree at two levels (TTU-37).
+
 ## CRUD factory
 
-Most endpoints are `crudRouter({ table, writable, ... })` from `server/src/lib/crud.ts`, which
-generates list/get/create/patch/delete/restore. `writable` is the allowlist — a column not listed
-there can never be set by a client. Use `transform` for server-controlled derived fields (e.g.
-stamping `tasks.erledigt_am` when status flips to done) rather than trusting the client, and
-`customList` when the list needs the denormalised joins in `server/src/lib/queries.ts` (which
-resolve each task/event to its owning artist via `COALESCE(t.artist_id, p.artist_id)`).
+Most endpoints are `crudRouter({ table, writable, … })` (`lib/crud.ts`). **`writable` is the
+allowlist** — anything else in a body is dropped without a word.
 
-Contacts, events and links may sit **directly on the season** — every parent FK NULL, like tasks
-and custom sections before them (WP-47). Those rows are listed with `?scope=season`
-(`seasonScopedList` in `routes/entities.ts`; the events route passes the same flag into
-`listEvents`), a custom list because an equality filter cannot express „no parent at all". The
-spelling is deliberate: **`?season=` is taken** — the `/api` middleware reads it as a window pin
-and answers 410 for a non-integer value before any route runs, so a scope param named `?season=`
-would never reach a list. Creates need nothing special: the clients send explicit `null`s and the
-CHECKs read „at most one parent", with two still refused (`SQLITE_CONSTRAINT` → 400). The client
-consumers are the Übersicht's three season sections (WP-48): `Dashboard.tsx` lists each table
-with `scope=season` and hosts the shared list components with an empty `parent`.
+| option | contract |
+|---|---|
+| `createOnly` (+ message) | set on create; a PATCH naming it is a 400 — `page_id` on items and texts, `bereich_key` on texts, `type_id`/`parent_id` on pages |
+| `transform` | derived fields and validation, inside the write's transaction |
+| `afterWrite` | same transaction; its return value is merged into the response |
+| `jsonColumns` · `filters` · `order` · `customList` | JSON round-trip; the list — every item list is custom, since a roll-up takes a page set |
 
-Behaviour keyed off the allowlist rather than a separate flag: `/reorder` mounts when `sort_order`
-is writable, and `color` is hex-validated when `color` is. A new table gets both by construction.
+Keyed off the allowlist, so a new table gets them by construction: `/reorder` mounts when
+`sort_order` is writable (no `updated_at` stamp, TTU-06; 409 for an id that is no live row), and
+`color` is hex-checked when writable. Writes stamp `datetime('now','localtime')`; an object in a
+non-JSON column or an unsafe integer is a 400. On every table in `BATCHED_TABLES`, DELETE opens a
+batch and answers `{id, deleted, batch}` — `{deleted: false}` on a no-op, which `nothingDeleted()`
+reads — and `POST /:id/restore` restores the row's whole batch.
 
-`parent: {table, column}` is `parentLive` for a table that reaches its owner by one foreign key
-instead of the `parentJoins` pair — it filters list and get, so a row whose parent is in the trash
-answers 404 rather than rendering a page the rest of the app hides (WP-34). **Reads only:**
-PATCH/DELETE/restore stay reachable on a hidden row, because restoring the parent has to bring the
-child back untouched and `purgeExpired` still counts it as a live reference (SDL-01). Only
-`projects` carries it today — every other child is fetched through a page that is itself gated,
-while a project has a URL of its own.
+Each `writable`/`required` pair is mirrored by a `…Create`/`…Update` type in
+`client/src/api/types.ts`; **adding a column means editing both** — an unlisted column is a silent
+200 (CCL-24). **Every `…Update` widens its row type**, so raw row values stay a legal patch for the
+`useUndoablePatch` inverse.
 
-Each `writable`/`required` pair is mirrored on the client by a `…Create`/`…Update` type in
-`client/src/api/types.ts`, which is what `resource<T, Create, Update>()` binds to. **Adding a
-column means editing both**: `crudRouter` drops anything not on the list without a word, so a
-client write of an unlisted column is a silent no-op — 200, no error, and the value gone (CCL-24).
+## Papierkorb: batches, restore, purge
 
-**The invariant to preserve: every `…Update` *widens* its row type** — same key, same or wider
-value type. That is what keeps a set of raw row values a legal patch, which `useUndoablePatch`
-relies on to build an inverse. Narrowing a column there breaks undo, not the call site.
+**A soft delete stamps everything it takes with one batch** (C4): `openBatch` writes the
+`trash_batches` row, `trashRows` stamps `deleted_at` and `del_batch`. A page delete takes its live
+subtree and every live row on it; rows already trashed keep their batch. Hence the invariant every
+read relies on: **a row with `deleted_at IS NULL` has a live page and live ancestors.**
 
-Two residual holes it does not close, worth knowing before trusting the types: excess-property
-checking only fires on *fresh object literals*, so a payload built as a variable or assembled by
-spread still admits unknown keys; and a `Record<string, unknown>` bag satisfies an all-optional
-target **vacuously** (the weak-type check needs ≥1 declared property). That is why the four form
-paths use typed payload mappers rather than casts.
-
-## Soft delete, archive, undo
-
-Every table has `deleted_at`; deletes are soft, lists filter `deleted_at IS NULL`, and
-`purgeExpired()` hard-deletes after `PURGE_AFTER_DAYS` (30) — at server startup for the default
-season, and when a request opens any season whose handle is not yet pooled (`getDb()`'s pool-miss
-path, so the default sweeps again too whenever its handle was evicted). Two opens are exempt:
-in-process programmatic ones (seed/demo, check scripts), and the first one
-after an import — a restored backup's trash is usually what the import was *for*. On the client,
-deletes go through `useUndoableDelete()` so every deletion surfaces an undo toast backed by the
-`/restore` endpoint — keep new delete affordances on that path.
-
-Soft-delete marks **one row**, so a trashed parent keeps its children live. The purge therefore
-takes only rows whose own `deleted_at` expired *and* that nothing still references — `NOT EXISTS`
-guards generated from `CHILD_EDGES` — so it can never destroy data the user never trashed (SDL-01).
-A parent with live children is simply never auto-purged; the archive page's „Endgültig löschen",
-which counts and warns first, is the only path that cascades. Never rebuild that sweep as
-`DELETE … WHERE id IN (?,?,…)`: one bound param per row hits SQLite's 32766-variable ceiling and
-kills retention permanently (DBW-02).
-
-Separately, tasks in the „done" status move to the archive view after `ARCHIVE_AFTER_DAYS` (30).
-„Done" is not hardcoded: it is whichever Status option carries `done: true`, read via
-`doneStatusValue(db)`.
-
-### Counting before a delete
-
-Two endpoints put a number in front of a delete, and they count **different things** — read which
-one produced a `DependentCounts` before believing it:
-
-| | walks | answers |
-|---|---|---|
-| `GET /api/deleted` → `dependents` | `collect()`, whole closure | what „Endgültig löschen" **destroys** |
-| `GET /api/artists\|projects/:id/dependents` | `collect(…, {liveOnly: true})` | what a soft delete **hides** (WP-34) |
-
-The second exists because a soft delete stamps one row: nothing under it is deleted, it merely
-stops being listed, and „Wiederherstellen" brings the page back whole. Counting a descendant that
-is *already* in the Papierkorb would overstate what the click costs, which is what `liveOnly` is
-for — the same line `liveSubtreeIds` draws for task trees. Both share `dependentCounts()` in
-`lib/cascade.ts` and the German formatter `cascadeText()` in `client/src/lib/deletedTypes.ts`.
+- **Restore** (`restoreBatch`; `/trash/:batch/restore` or any row's `/:id/restore`) is per batch,
+  refused (409, naming the page) while its top rows hang off a trashed page (`blockingPage`). A batch
+  whose note carries a Bereich puts it back — into its Gruppe if that still exists, under a new key
+  if the old one is taken — and returning rows get a Bereich if their page lacks one.
+- **The list** (`listBatches`): one entry per batch, with `counts` (what a restore brings back),
+  `destroys` (what „Endgültig löschen" removes) and `blocked_by`. `GET /pages/:id/dependents` counts
+  what a page delete would hide (WP-34) — 404 for a gone page, never `{total: 0}`.
+- **„Endgültig löschen"** (`purgeBatch`) removes the batch and everything still referencing it,
+  children first; `CHILD_EDGES`/`DELETE_ORDER` (`lib/cascade.ts`) are the one FK graph.
+- **The sweep** (`purgeExpired`) drops batches past `PURGE_AFTER_DAYS` (30) at startup for the default
+  season and on each season's first request-context open — not for in-process opens (seed, demo,
+  the gates), nor on the first open after an import, whose trash is usually what it was *for*. Only
+  rows whose own `deleted_at` expired and that nothing references (`NOT EXISTS` from `CHILD_EDGES`,
+  SDL-01), never an `expires = 0` batch; those list `purge_at: null` rather than a date the sweep
+  would not keep. Set-based only: `id IN (?,?,…)` hits SQLite's variable ceiling (DBW-02).
 
 ### Where delete affordances live
+
+_Describes the v1 client; rewritten with the core-v2 client (M4)._
 
 There is a pattern here, and it is worth matching rather than re-deciding per surface:
 
@@ -339,79 +365,92 @@ There is a pattern here, and it is worth matching rather than re-deciding per su
   and the refetch there 404s into the `LoadError` panel (PGS-05).
 - **seasons** — Einstellungen only, and the one delete with no undo at all.
 
-### Task subtrees
+## Undo: one row by its inverse, many rows by a journal
 
-Three endpoints own subtree operations and are where any future one belongs: `POST /tasks/:id/move`
-(scope + `parent_id`, all three always written, so the same call is its own undo),
-`DELETE /tasks/:id/tree` and `POST /tasks/:id/tree/restore`. All three go through one walk —
-`liveSubtreeIds` in `routes/entities.ts`, which includes archived rows but neither includes nor
-descends through soft-deleted ones — and `descendantsOf` in `client/src/lib/taskTree.ts` is its
-client mirror, used for the counts the dialogs promise. **Keep the two in step.** Do not grow these
-into a general batch API.
+One row is undone by posting its old values back (`useUndoablePatch`) or by `/restore`. A change
+that rewrites many rows — a transfer, a Bereich removal, a template edit or adopt with the pages it
+froze — answers a `token` whose inverse sits in `undo_journal` for a day (`lib/journal.ts`;
+`Journal.touch` records each written column before and after). `POST /transfer/:token/undo`
+(`undoJournal`) applies it in one transaction, refused (409) once a recorded column moved — an edit
+elsewhere on the row is no conflict, the undo never writes it — or a created row was edited or is
+referenced since, a target page is trashed, or the result would hide content or break the task
+rules (`settleTasks`).
 
-The subtask tree is at most two levels. The tasks transform enforces it on the API and
-`migrateFlattenDeepSubtasks` repairs anything that arrived another way (the retired local Notion
-importer, never part of this repo, wrote rows with raw SQL and bypassed the transform — its
-output is still out there in customer databases).
+**Across two files** both journal under one token, each side's `peer` op naming the other season; an
+undo from either window applies both, the source committing first — a failure between the two
+commits leaves the content in both seasons, never in neither.
 
-**The tree becomes rows in `client/src/lib/taskRows.ts`.** `buildTaskRows` flattens the sorted
-top-level list plus the per-parent child lists depth-first into `TaskRow`s carrying `depth`,
-`canExpand` and `isExpanded`; `groupRows` then chunks that by depth so a task and its subtasks
-render as one `<tbody>`. Both lists arrive already sorted — ordering is `taskSort.ts`'s job and
-the flatten must never reorder. Expansion is stored inverted, as a set of *collapsed* ids, so an
-unknown parent is open and nothing has to seed it. This replaced `@tanstack/react-table`; see
-`DECISIONS.md` for why, and note that the recursion is unbounded and cycle-guarded on purpose
-even though the API caps the tree at two levels (TTU-37).
+## Roll-ups and tree order
 
-## Data-driven task columns
+A roll-up („inkl. Unterseiten", `?below=1`) spans the page, its live home subtree and every live page
+also shown under a page in scope, with its subtree, deduplicated by id. `treeIndex(db)` is the one
+walk, built once per request; `scope(id)` lists in **reading order** — a page under its home parent
+when that parent is in scope, else at its first reference — so print and export show a referenced
+page once, where its reader expects it. `rollupScope` and `requestScope` wrap it. Roll-ups read by
+page set, never by Bereich key: keys are a page-local arrangement.
 
-The task table has no fixed column list. Every column — built-in and user-added — is a row in
-`custom_columns`. Built-ins (`kind: 'builtin'`) bind to real `tasks` fields through `key`; custom
-ones (`kind: 'custom'`) store values in the `tasks.custom_values` JSON blob keyed by column id.
-`ensureBuiltinColumns()` inserts missing built-ins idempotently, and users can disable, reorder or
-(where `deletable`) remove them.
+## Read side: overview, search, export, print
 
-**Every page is a scope, and a scope's columns stay on its own page** (WP-51, #58). `scope` is
-`global | artist | project`, each paired with exactly one parent — none, `artist_id`, `project_id` —
-and the pairing is a schema CHECK as well as a route guard, because writing one half without the
-other puts a row where no list looks (every list binds the scope and the parent id together). The
-Übersicht is the global scope: the „Festival" todos are the season's own list, so it needs no
-fourth value. Built-ins are all `global`, which is why `useGlobalColumns()` answers anything keyed
-off one. Columns are managed in two places — Einstellungen for the globals, „⚙ Spalten" on an
-artist or project page for that page's own. Ordering is
-`compareColumns` (`client/src/api/types.ts`): globals first, then the page's own group.
+- **`GET /api/dashboard?page_id=&below=1`** (`lib/overview.ts`) — Statistik, Aufmerksamkeit and
+  „Nächste Termine" over a page (default the root) or its roll-up, plus `cards` for its subpages.
+  Counts include archived tasks (CCL-04); events compare `'localtime'` (SDL-10), without `notes`.
+- **`GET /api/search?q=`** — pages (capped per type, so one busy type cannot crowd out the rest), the
+  four item kinds and Notizen; every hit carries `page_id`. LIKE with `ESCAPE` (SRV-12).
+- **`GET /api/export/tasks.xlsx`** — the season's tasks or a page's (`&below=1`); a gone page is a
+  404, never an empty sheet. Page columns are season-wide: Künstler and Projekt always, any other
+  type with live pages, in type order; a cell is `code`, else the name, joined „ › " where two pages
+  of one type share a path.
+- **`GET /api/print/:id?unterseiten=0|1`** (`lib/print.ts`) — the Ein-Pager: the page's Bereiche in
+  layout order; „mit Unterseiten" on by default where there are any, in scope order.
 
-**Visibility is the one property of the *pair* (column, page)** (WP-59). `custom_columns.enabled`
-is the **season default**; `artists.task_columns` / `projects.task_columns` hold that page's
-departures from it as a sparse `{"<colId>": boolean}` JSON map, with `NULL` — and any column the
-map does not name — meaning „follow the default". Same shape as `layout` one level up, same
-migration (a plain `ensureColumn`, no rebuild), same sentinel, and the same reason it is sparse: a
-column added in Einstellungen afterwards still reaches a page that has been configured. The keys
-are `colId` (`custom:<id>`, or a built-in's `key`), so a built-in survives a season copy, which
-matches built-ins by `key`. `lib/taskColumns.ts` is the single decider — `columnVisible`,
-`visibleColumns`, `withColumnVisible` (which prunes an override that agrees with the default, and
-an emptied map back to `NULL`) — and every reader goes through it: the task table, the sort rules,
-the print sheet, and the `.xlsx` export, which restates only the `custom:<id>` half server-side.
-The rest stays season-wide on purpose: **order, name, options and scope are not per page.**
-`compareColumns` renumbers each scope group from 0 (TTU-21), which a per-page order would have to
-replace, and Status/Titel (`deletable === 0`) stay unhideable everywhere because `doneValueOf`
-drives graying, sinking, the stats and archiving.
+## Across seasons: „Neue Saison" and transfers
 
-A scope's ripples are wider than the column list suggests, and each one is silent when missed: the
-season copy carries a scoped column only if its parent arrived (`copySeasonData`), the .xlsx export
-assembles its column set per scope (`routes/export.ts`), the cascade and the Papierkorb sublabel
-follow the FK (`lib/cascade.ts`, `routes/deleted.ts`), and a task moved out of a scope keeps its
-values in `custom_values` with no header left to show them under (`MoveTaskDialog`).
+Both go through **`SeasonMatcher`** (`lib/seasonMatch.ts`), one matcher (C8): types and columns by
+`key`, then name — never by name onto a type whose key another source type carries — options by
+value, then label; what the target lacks it gets (a type with its template, a column, an option).
+Ids are fresh; Bereich keys travel unless taken. Images a carried text names are copied by content
+token (`ON CONFLICT DO NOTHING`); their URLs carry no season, so no text is rewritten, and they sit
+outside every cascade, so nothing purges them.
+
+**„Neue Saison"** (`POST /api/seasons {label, period?, setup_from?, pages_from?}`, `copySeasonData`)
+takes the setup of `setup_from` (`copySetup`: types, columns, `SETUP_SETTINGS`), then the picked
+pages under the new root, each under its nearest picked ancestor, with what `include` says — Termine
+never, they are dated. Both are checked before the season exists; a failure after that answers 201
+with `copyError`/`copyStep`, since deleting a just-made season would be worse than saying so.
+
+**Transfers** (`POST /api/transfer {what, to: {season?, page_id, key?, index?}, mode, include?}`)
+move or copy a page with its subtree, a Bereich with its rows, or an item — within the season or,
+with `to.season`, into another (`transferAcross`). An item lands in `to.key`, else the primary, stored
+by key; a Bereich arrives as its own; a carried page's rows are re-keyed where the target's template
+names its Bereiche otherwise. **A copy gets fresh tasks** (first open status, no due date, no `erledigt_am`);
+**a move keeps everything.** Across files **the target commits first**, then a move trashes the
+source as one `moved-out` batch („Verschoben nach …", 30 days in the Papierkorb) — the worst case is
+the content in both seasons, never in neither; a source failing late answers `token: null` with
+`sourceError`.
+
+## Task columns
+
+Every column is a season-wide `custom_columns` row. Built-ins bind to `tasks` fields by `key`
+(`ensureBuiltinColumns` inserts missing ones); customs keep values in `tasks.custom_values` by
+column id and carry a random `key` for season copies. **`enabled` is the one visibility.** Status and
+Titel are undeletable: the Status column's `done` option drives graying, sinking, stats and archive.
+`GET /api/usage` counts every row holding an option value, trashed and archived included, and
+`POST /usage/reassign` rewrites them, so retiring an option never strands one (TTU-34, RTE-06).
+
+`custom_values` PATCH is **shape-dependent**: an object merges the named keys, a string replaces the
+blob — the undo arm (`useUndoablePatch` sends the pre-edit JSON), so a new writer sending an object
+asks for a merge. `TASK_ORDER` (`lib/queries.ts`) is done-last, `sort_order`, `id` and nothing else:
+with no sort rule the client keeps what came back, so any key added here is a rule no user can see
+or switch off (WP-32). Readers spanning several lists pass `order=due` (`TASK_ORDER_DUE`).
+
+### Column ids and sort rules (client)
+
+_Describes the v1 client; rewritten with the core-v2 client (M4)._
 
 Column ids in `client/src/lib/taskSort.ts` are `key` for built-ins and `custom:<id>` for
 customs — one `colId`/`customColId` pair owns both halves. The delimiter is load-bearing: the
 previous `c<id>` form shared a namespace with the built-in `comment` key, which then decoded as
 custom column `Number('omment')` = NaN and made that sort level compare every task equal (TTU-31).
-
-`custom_values` PATCH semantics are **shape-dependent**: an **object** patches the named keys
-(merged server-side), a **string** replaces the blob verbatim. The string arm is the undo contract —
-`useUndoablePatch` picks the raw JSON string off the pre-edit row — so a new writer that sends an
-object is asking for a merge whether it means to or not.
 
 Sort order is likewise configurable: the `task_sort` setting holds a rule hierarchy that users edit
 in Settings; clicking a header is a temporary override, and an override whose column is hidden while
@@ -434,10 +473,9 @@ because Priorität and Fällig ship hidden (WP-32). Since WP-59 „hidden" is pe
 season-wide rule orders one project's table and not the next one's; `TaskSortEditor` resolves
 against the season default and says so („sortiert nur auf Seiten, die sie zeigen").
 
-A created task is stamped `sort_order = MIN(scope) − 1` in the tasks `transform`, so it leads its
-list instead of tying at the column default and losing the `id` tiebreak. The scope is the
-`(artist_id, project_id)` pair compared with `IS`, and soft-deleted and archived rows count — a
-restore must not come back tied with the new row. `leadingSortOrder` says why it is not `parent_id`.
+### Section layout (client)
+
+_Describes the v1 client; rewritten with the core-v2 client (M4)._
 
 Page section order is edited by `SectionArranger` and **stored per entity**: `artists.layout` and
 `projects.layout` hold that page's own array as JSON text, and `NULL` means „never arranged"
@@ -582,6 +620,8 @@ so a second window showing the same card has to lose it too (`lib/broadcast.ts`)
 
 ## Client contracts
 
+_Describes the v1 client; rewritten with the core-v2 client (M4)._
+
 Which module owns which invariant. Reach for these rather than rebuilding the behaviour.
 
 | module | owns |
@@ -615,6 +655,8 @@ Which module owns which invariant. Reach for these rather than rebuilding the be
 | `PrintContacts` / `PrintEvents` / `Empty` / `PrintHeader` / `Section` (PrintSheet.tsx) | the print primitives. A new contact column or changed date fallback belongs there, not in a sheet. **`print-color-adjust: exact` is scoped to `.print-page`**, not to the print block — a new printable surface outside the two sheets does not inherit it and will print `contrastText` foregrounds onto dropped backgrounds. |
 
 ### Other client conventions
+
+_Describes the v1 client; rewritten with the core-v2 client (M4)._
 
 - One `api` object (`client/src/api/client.ts`) wraps all fetches; components never call `fetch`
   directly. `client/src/api/types.ts` mirrors the server row shapes.

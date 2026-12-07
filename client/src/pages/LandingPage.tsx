@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../api/client';
-import type { LayoutEntry, Season, SeasonCopyOptions, SeasonPatch, SeasonStats } from '../api/types';
+import type { LayoutEntry, Season, SeasonPatch, SeasonStats } from '../api/types';
 import { Card, Btn, DragHandle, Spinner, EmptyState, ErrorState } from '../components/ui';
 import { EditableText, EditableFallbackText } from '../components/EditableText';
 import {
@@ -15,13 +15,12 @@ import {
   nonEmptyLandingKeys,
   useRemoveLandingSection,
 } from '../components/LandingCards';
-import { NewSeasonModal } from '../components/SeasonModals';
+import { NewSeasonDialog } from '../components/SeasonModals';
 import { consumeSeasonGone, switchSeason } from '../lib/season';
 import { SectionArranger, type LayoutStore } from '../components/SectionArranger';
 import { useToast } from '../components/Toast';
 import {
   useCurrentSeasonId,
-  useErrorToast,
   useGuardedAction,
   useInvalidateAll,
   useLabel,
@@ -58,7 +57,6 @@ export function LandingPage() {
   } = useLanding();
   const navigate = useNavigate();
   const toast = useToast();
-  const report = useErrorToast();
   const guard = useGuardedAction();
   const invalidate = useInvalidateAll();
   const label = useLabel();
@@ -106,7 +104,7 @@ export function LandingPage() {
   const open = async (s: Season) => {
     if (switching) return;
     if (s.id === currentId) {
-      navigate('/dashboard');
+      navigate('/');
       return;
     }
     setSwitching(true);
@@ -121,23 +119,6 @@ export function LandingPage() {
     await api.updateSeason(id, patch);
     await invalidate(); // refreshes the cards, the header chip and the `saison` setting
     if (patch.label !== undefined) toast.show({ message: `${term.singular} umbenannt.` });
-  };
-
-  const create = async (labelText: string, copyFrom: number | undefined, copy: SeasonCopyOptions) => {
-    try {
-      const season = await api.createSeason(labelText, { copyFrom, ...copy });
-      // A toast would not survive the reload below, so say it in something that blocks.
-      if (season.copyError) {
-        alert(
-          `${term.singular} „${season.label}“ wurde angelegt, aber das Übernehmen ist fehlgeschlagen:\n\n${season.copyError}`,
-        );
-      }
-      await switchSeason(season.id);
-    } catch (err) {
-      // No reload happens on this path, so a toast survives — and a failed „Anlegen &
-      // wechseln" used to vanish without a word (PGS-03).
-      report(err, `${term.singular} konnte nicht angelegt werden.`);
-    }
   };
 
   const drag = useListReorder(seasons, api.reorderSeasons);
@@ -269,7 +250,7 @@ export function LandingPage() {
       )}
 
       {creating && (
-        <NewSeasonModal seasons={data?.seasons ?? []} onSubmit={create} onClose={() => setCreating(false)} />
+        <NewSeasonDialog onClose={() => setCreating(false)} />
       )}
     </div>
   );
@@ -320,6 +301,7 @@ function SeasonCard({
         role="button"
         tabIndex={disabled ? -1 : 0}
         aria-label={`${term} „${season.label}“ öffnen`}
+        data-season-card={season.id}
         className="block h-full w-full cursor-pointer text-left"
         onClick={onOpen}
         onKeyDown={(e) => {
@@ -363,9 +345,8 @@ function SeasonCard({
             <p className="mt-4 text-xs text-neutral-400">Kennzahlen nicht verfügbar</p>
           ) : (
             <div className="mt-4 grid grid-cols-3 gap-2">
-              <Stat n={stats?.artists} label="Künstler" />
-              <Stat n={stats?.projects} label="Projekte" />
-              <Stat n={stats?.openTasks} label="Offene Aufgaben" />
+              {stats?.types.map((t) => <Stat key={t.key} tag={t.key} n={t.n} label={t.plural} />)}
+              <Stat tag="openTasks" n={stats?.openTasks} label="Offene Aufgaben" />
             </div>
           )}
           <p className="mt-auto pt-3">
@@ -387,9 +368,9 @@ function SeasonCard({
   );
 }
 
-function Stat({ n, label }: { n: number | undefined; label: string }) {
+function Stat({ tag, n, label }: { tag: string; n: number | undefined; label: string }) {
   return (
-    <div className="rounded-xl bg-neutral-50 px-2 py-2 text-center">
+    <div className="rounded-xl bg-neutral-50 px-2 py-2 text-center" data-stat={tag}>
       <div className="text-lg font-semibold text-neutral-800">{n ?? '–'}</div>
       <div className="text-[11px] text-neutral-500">{label}</div>
     </div>

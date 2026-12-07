@@ -76,7 +76,7 @@ export function seasonGone(): void {
   clearWindowSeason();
   s?.setItem(GONE_KEY, '1');
   leaving = true;
-  window.location.replace('#/');
+  window.location.replace('#/saisons');
   window.location.reload();
 }
 
@@ -94,8 +94,8 @@ export function consumeSeasonGone(): boolean {
 }
 
 /**
- * The whole database changed — reload at the dashboard so every view refetches against the new
- * season; the server keeps running. `replace`, not assigning `location.hash`, which pushes a history
+ * The whole database changed — reload at the season's root page so every view refetches against
+ * the new season; the server keeps running. `replace`, not assigning `location.hash`, which pushes a history
  * entry: one Back then re-resolved the old deep link against the new database (SHL-09). Both calls
  * are needed — replacing a hash-only URL does not reload.
  */
@@ -103,7 +103,7 @@ export function reloadToDashboard(): void {
   // Never over a recovery: seasonGone() has sent this document to the landing page, and replacing
   // that left the relay flag unconsumed and later 410s swallowed by the burst guard (PR50-01).
   if (leaving) return;
-  window.location.replace('#/dashboard');
+  window.location.replace('#/');
   window.location.reload();
 }
 
@@ -123,7 +123,7 @@ export async function switchSeason(id: number): Promise<void> {
     /* keep the local switch */
   }
   // Unless a 410 landed meanwhile (this activate's, or a racing query's): seasonGone() is already
-  // heading for '#/', and a broadcast plus a dashboard reload would talk over that recovery
+  // heading for the landing page, and a broadcast plus a dashboard reload would talk over that recovery
   // (PR50-01). Keyed on the recovery, because the 410 need not be ours.
   if (leaving) return;
   // Other windows refresh their ['seasons'] markers (the default moved); their pins stay.

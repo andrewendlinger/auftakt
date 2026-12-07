@@ -3,10 +3,13 @@
  * real stack against the demo dataset and drives it with Chromium.
  *
  *   npm run check:browser
+ *   CHECK_BROWSER_SERVE=built CHECK_BROWSER_PORT=4361 npm run check:browser -- --only tree,moves
  *
  * Not part of `npm run check`, which must run on any machine: this needs a browser binary and a
  * free :5317. CI runs it as its own `browser` job. It **rebuilds `.demo`**, and refuses to start
- * while :5317 or :4325 is taken.
+ * while :5317 or :4325 is taken. The second line is the dev-only built mode (`config.mjs`): one
+ * port of your choosing, its own `.demo-<port>`, beside a running `npm run demo`. `--only` runs a
+ * subset, plus the files whose helpers it reads; a subset is never held to `EXPECTED_CHECKS`.
  *
  * The proof that it bites: revert `client/src/main.tsx`'s focus listener to `handleFocus(true)`
  * (the #54 latch) and case A fails — it asserts the *second* focus refetches.
@@ -18,18 +21,21 @@
  * and teardown (docs/DECISIONS.md „Die sechs Gates teilen sich eine Harness, und das Browser-Gate
  * ist fünfzehn Dateien"). Everything it drives lives beside it:
  *
- *   check-browser/config.mjs     the ports, the run tag, the three waits that are decisions
- *   check-browser/report.mjs     one `check()` for all fifteen files, so one total comes out
+ *   check-browser/config.mjs     the ports, the serve mode, the run tag, the waits that are decisions
+ *   check-browser/report.mjs     one `check()` for every scenario file, so one total comes out
  *   check-browser/stack.mjs      the demo stack and the JSON round trip to it
- *   check-browser/browser.mjs    Chromium, its windows, and every locator helper
+ *   check-browser/browser.mjs    Chromium, its windows, and every locator and gesture helper
  *   check-browser/bridge.mjs     the preload bridge, stubbed to record instead of act
  *   check-browser/probes.mjs     what a case asks the page about itself
  *   check-browser/pdf.mjs        reading a `page.pdf()` back
  *   check-browser/fixtures.mjs   the type of what crosses a scenario file's boundary
- *   check-browser/cases/*.mjs    the assertions — fifteen files, one per surface, covering areas A–AX
+ *   check-browser/cases/*.mjs    the assertions — one file per surface, in `SCENARIOS` below
  */
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { requireFreePorts } from './lib/ports.mjs';
-import { FIXTURE, PORT, RUN } from './check-browser/config.mjs';
+import { BUILT, FIXTURE, PORT, RUN, UI } from './check-browser/config.mjs';
 import { check, count, pin } from './check-browser/report.mjs';
 import { api, assertDemo, scoped, send, shutdown, stackLog, startStack, waitForStack } from './check-browser/stack.mjs';
 import { launch, reloadedSurfaces, reopenedPopovers } from './check-browser/browser.mjs';
@@ -48,34 +54,109 @@ import { runArchive } from './check-browser/cases/archive.mjs';
 import { runColumns } from './check-browser/cases/columns.mjs';
 import { runLanding } from './check-browser/cases/landing.mjs';
 import { runReorder } from './check-browser/cases/reorder.mjs';
+import { runRoutes } from './check-browser/cases/routes.mjs';
+import { runTree } from './check-browser/cases/tree.mjs';
+import { runGrid } from './check-browser/cases/grid.mjs';
+import { runTemplates } from './check-browser/cases/templates.mjs';
+import { runMoves } from './check-browser/cases/moves.mjs';
+import { runTransfer } from './check-browser/cases/transfer.mjs';
+import { runTrash } from './check-browser/cases/trash.mjs';
 
 /**
- * Every assertion a green run makes, exactly — the one source of truth for the count; prose points
- * here instead of repeating it. Adding or removing a case moves this constant.
+ * The run, in order — load-bearing, not alphabetical: the fixture seasons are taken before any file
+ * runs, the carried files run before the new gesture files so a fragile one cannot hide them, and
+ * helpers are handed strictly forwards (`needs`: `records` builds the scope `reorder` works in,
+ * `subtasks` and `toolbox` the note helpers `images` reuses, `archive` the row reader `columns`
+ * reuses). Moving a line here is changing the gate.
+ *
+ * `checks` is the file's exact assertion count on a green run, the one place it is written down;
+ * their sum is `EXPECTED_CHECKS`. `null` until the file's cases are final — a full run then cannot
+ * pin, and says which file still owes its number.
+ *
+ * @type {Array<{ name: string, run: (f: import('./check-browser/fixtures.mjs').Fixtures) => Promise<void>, checks: number | null, needs?: string[] }>}
  */
-const EXPECTED_CHECKS = 672;
+const SCENARIOS = [
+  { name: 'seasons', run: runSeasons, checks: 21 },
+  { name: 'tasks', run: runTasks, checks: 7 },
+  { name: 'records', run: runRecords, checks: 37 },
+  { name: 'render', run: runRender, checks: 168 },
+  { name: 'settings', run: runSettings, checks: 59 },
+  { name: 'keyboard', run: runKeyboard, checks: 35 },
+  { name: 'electron', run: runElectron, checks: 41 },
+  { name: 'announcements', run: runAnnouncements, checks: 33 },
+  { name: 'subtasks', run: runSubtasks, checks: 55 },
+  { name: 'toolbox', run: runToolbox, checks: 64, needs: ['subtasks'] },
+  { name: 'images', run: runImages, checks: 42, needs: ['subtasks', 'toolbox'] },
+  { name: 'archive', run: runArchive, checks: 36, needs: ['toolbox'] },
+  { name: 'columns', run: runColumns, checks: 52, needs: ['archive'] },
+  { name: 'landing', run: runLanding, checks: 48 },
+  { name: 'reorder', run: runReorder, checks: 42, needs: ['records'] },
+  { name: 'routes', run: runRoutes, checks: 10 },
+  { name: 'tree', run: runTree, checks: 23 },
+  { name: 'grid', run: runGrid, checks: 33 },
+  { name: 'templates', run: runTemplates, checks: 22 },
+  { name: 'moves', run: runMoves, checks: 30 },
+  { name: 'transfer', run: runTransfer, checks: 59 },
+  { name: 'trash', run: runTrash, checks: 21 },
+];
+
+/** Every assertion a green full run makes, exactly — the sum of the per-file counts above. */
+const EXPECTED_CHECKS = SCENARIOS.every((x) => x.checks !== null)
+  ? SCENARIOS.reduce((n, x) => n + (x.checks ?? 0), 0)
+  : null;
+
+/** `--only a,b` / `--only=a,b`: those files, plus what they `need`, in run order. `null` = all. */
+function onlyArg() {
+  const at = process.argv.findIndex((a) => a === '--only' || a.startsWith('--only='));
+  if (at < 0) return null;
+  const raw = process.argv[at].includes('=') ? process.argv[at].split('=')[1] : process.argv[at + 1];
+  const names = String(raw ?? '').split(',').map((n) => n.trim().replace(/\.mjs$/, '')).filter(Boolean);
+  const unknown = names.filter((n) => !SCENARIOS.some((x) => x.name === n));
+  if (!names.length || unknown.length) {
+    console.error(
+      `FAIL  --only kennt ${unknown.length ? `„${unknown.join(', ')}“ nicht` : 'keine Datei'} — ` +
+        `möglich: ${SCENARIOS.map((x) => x.name).join(', ')}`,
+    );
+    process.exit(1);
+  }
+  const wanted = new Set();
+  const add = (n) => {
+    if (wanted.has(n)) return;
+    wanted.add(n);
+    for (const need of SCENARIOS.find((x) => x.name === n)?.needs ?? []) add(need);
+  };
+  names.forEach(add);
+  return wanted;
+}
+const only = onlyArg();
+const selected = only ? SCENARIOS.filter((x) => only.has(x.name)) : SCENARIOS;
 
 // ---------------------------------------------------------------------------- the run
 
 /*
- * Refuse to run while anything holds either port, **before the stack is spawned**: spawning is
- * already destructive (`demo:seed` `rmSync`s `.demo`), and a running `npm run demo` would be left
+ * Refuse to run while anything holds the ports, **before the stack is spawned**: spawning is
+ * already destructive (the seed `rmSync`s the demo dir), and a running `npm run demo` would be left
  * answering from a deleted inode. Both address families — see `lib/ports.mjs`.
  */
-await requireFreePorts(
-  [PORT, 5317],
-  (port, host) =>
-    `FAIL  Port ${port} ist belegt (${host}) — vermutlich ein laufendes \`npm run demo\` oder\n` +
-    `      ein übrig gebliebener Server. Dieser Lauf würde dessen Datenbank neu aufbauen.\n` +
-    `      Beenden mit:  lsof -ti tcp:4325 -ti tcp:5317 | xargs kill\n` +
-    `      (das -i muss wiederholt werden — macOS' lsof liest das zweite tcp: sonst als Datei)`,
+await requireFreePorts(BUILT ? [PORT] : [PORT, 5317], (port, host) =>
+  BUILT
+    ? `FAIL  Port ${port} ist belegt (${host}) — einen anderen CHECK_BROWSER_PORT wählen.`
+    : `FAIL  Port ${port} ist belegt (${host}) — vermutlich ein laufendes \`npm run demo\` oder\n` +
+      `      ein übrig gebliebener Server. Dieser Lauf würde dessen Datenbank neu aufbauen.\n` +
+      `      Beenden mit:  lsof -ti tcp:4325 -ti tcp:5317 | xargs kill\n` +
+      `      (das -i muss wiederholt werden — macOS' lsof liest das zweite tcp: sonst als Datei)\n` +
+      `      Daneben laufen geht nur im built-Modus: CHECK_BROWSER_SERVE=built CHECK_BROWSER_PORT=<n>`,
 );
 startStack();
 await waitForStack();
 const registry = await assertDemo();
 const HOME = registry.activeId; // the demo's own default season; every case returns to it
 
-console.log(`\ndemo auf :${PORT}, Saison ${HOME} — ${registry.seasons.length} Saisons\n`);
+console.log(
+  `\ndemo auf ${UI}${BUILT ? ' (gebauter Client)' : ''}, Saison ${HOME} — ${registry.seasons.length} Saisons` +
+    (only ? `\nnur: ${selected.map((x) => x.name).join(', ')}` : '') +
+    '\n',
+);
 
 /** @type {import('playwright-core').Browser | null} */
 let browser = null;
@@ -87,22 +168,38 @@ let browser = null;
  */
 const heldRoutes = [];
 
-async function makeSeason(what, copy = false) {
-  const body = { label: `${FIXTURE} ${RUN} ${what}` };
-  if (copy) {
-    Object.assign(body, {
-      copyFrom: HOME,
-      includeArtists: true,
-      includeContacts: true,
-      includeEvents: true,
-      includeProjects: true,
-      includeTasks: true,
-      includeColumns: true,
-      includeSettings: true,
-    });
-  }
-  const { status, body: season } = await send('POST', '/seasons', body);
+/** Where HOME is exported once, for every clone; dropped in `finally`. */
+const cloneDir = mkdtempSync(join(tmpdir(), 'auftakt-browser-'));
+const homeFile = join(cloneDir, 'home.db');
+let homeExported = false;
+
+/** A fixture season with nothing in it but its root page. */
+async function emptySeason(what) {
+  const { status, body: season } = await send('POST', '/seasons', { label: `${FIXTURE} ${RUN} ${what}` });
   if (status !== 201) throw new Error(`Saison „${what}“ nicht angelegt: ${JSON.stringify(season)}`);
+  return season;
+}
+
+/**
+ * A fixture season holding HOME as seeded, ids and all, by export → import — never `copyFrom`,
+ * which v2 ignores (and whose copies got fresh ids and only open tasks). The clone carries the
+ * Papierkorb, the archive and the orphan too. Its root page is renamed to the label: it still
+ * says „Demofest 2026" after the import (trap 12).
+ */
+async function cloneSeason(what) {
+  if (!homeExported) {
+    const out = await send('POST', `/backup/export?season=${HOME}`, { path: homeFile });
+    if (out.status !== 200) throw new Error(`Export von Saison ${HOME} fehlgeschlagen: ${JSON.stringify(out.body)}`);
+    homeExported = true;
+  }
+  const season = await emptySeason(what);
+  const q = scoped(season.id);
+  const imported = await send('POST', q('/backup/import'), { path: homeFile });
+  if (imported.status !== 200) throw new Error(`Klon „${what}“ nicht importiert: ${JSON.stringify(imported.body)}`);
+  const root = (await api(q('/pages'))).find?.((p) => p.parent_id === null);
+  if (!root) throw new Error(`Klon „${what}“ hat keine Wurzelseite`);
+  const renamed = await send('PATCH', q(`/pages/${root.id}`), { name: season.label });
+  if (renamed.status !== 200) throw new Error(`Klon „${what}“: Wurzel nicht umbenannt: ${JSON.stringify(renamed.body)}`);
   return season;
 }
 
@@ -115,11 +212,11 @@ const PAGE_BREAK_FIRST = 56;
 const PAGE_BREAK_TRIES = [0, 1, -1, 2, -2, 3, -3];
 
 /**
- * The project sheet's page-break fixture: one project whose open tasks fall into two status
- * groups, the first sized so the second group's header lands on a page boundary. Built over the
- * API into a fresh season, not into `demo.ts`: the geometry must be predictable — nothing that
- * wraps, and every line height an explicit Tailwind value, so a tuned count survives CI fonts.
- * The project carries **no status**, or its pill would share the colour the case finds the
+ * The Projekt sheet's page-break fixture: one Projekt page under the root whose open tasks fall
+ * into two status groups, the first sized so the second group's header lands on a page boundary.
+ * Built over the API into an empty season, not into `demo.ts`: the geometry must be predictable —
+ * nothing that wraps, and every line height an explicit Tailwind value, so a tuned count survives
+ * CI fonts. The page carries **no status**, or its pill would share the colour the case finds the
  * „In Progress" heading by.
  */
 async function fillPageBreakFixture(seasonId) {
@@ -129,12 +226,14 @@ async function fillPageBreakFixture(seasonId) {
   const status = columns.find((c) => c.kind === 'builtin' && c.key === 'status');
   const open = JSON.parse(status?.options ?? '[]').filter((o) => !o.done);
   if (open.length < 2) throw new Error(`Statusspalte hat keine zwei offenen Optionen: ${status?.options}`);
+  const projekt = (await api(q('/types'))).find?.((t) => t.key === 'projekt');
+  const root = (await api(q('/pages'))).find?.((p) => p.parent_id === null);
+  if (!projekt || !root) throw new Error('Druck-Saison: Typ „projekt“ oder Wurzelseite fehlt');
 
-  const artist = (await send('POST', q('/artists'), { name: 'Druckbogen', color: '#0b5fe9' })).body;
-  const project = (
-    await send('POST', q('/projects'), { artist_id: artist.id, code: 'DB1', name: 'Seitenumbruch' })
+  const page = (
+    await send('POST', q('/pages'), { type_id: projekt.id, parent_id: root.id, name: 'Seitenumbruch', code: 'DB1', color: '#0b5fe9' })
   ).body;
-  const add = (title, value) => send('POST', q('/tasks'), { project_id: project.id, title, status: value });
+  const add = (title, value) => send('POST', q('/tasks'), { page_id: page.id, title, status: value });
   /** @type {number[]} */
   const firstGroup = [];
   for (let i = 0; i < PAGE_BREAK_FIRST; i++) {
@@ -153,44 +252,50 @@ async function fillPageBreakFixture(seasonId) {
     }
     return firstGroup.length;
   };
-  return { seasonId, project, resize };
+  return { seasonId, page, resize };
 }
 
 try {
   const { browser: chrome, context } = await launch();
   browser = chrome;
 
-  const data = await makeSeason('Daten', true);
   // Every fixture season is taken **here**, before any case has written: the counts the cases
-  // assert are facts of the demo as seeded (docs/VERIFYING.md), and a copy taken later inherits
-  // an earlier case's writes — e.g. case F's task and case H's „Nachtrag" on project 2.
-  //
-  // I and J: the delete („3 Aufgaben" for project 2, „14" for artist 3) and the reorder.
-  const trash = await makeSeason('Löschen', true);
-  const sorted = await makeSeason('Reihenfolge', true);
-  // N: prints demo rows with one changed (project 1 loses its status pill).
-  const sheets = await makeSeason('Bögen', true);
+  // assert are facts of the demo as seeded (docs/VERIFYING.md), and a clone taken later inherits
+  // an earlier case's writes.
+  const data = await cloneSeason('Daten');
+  // I and J: the delete and the reorder.
+  const trash = await cloneSeason('Löschen');
+  const sorted = await cloneSeason('Reihenfolge');
+  // N: prints demo rows with one changed (page 1 loses its status pill).
+  const sheets = await cloneSeason('Bögen');
   // L2 (#175): disposable — its deletes are never undone.
-  const menuToast = await makeSeason('Menü-Toast', true);
-  // N2: **not** a copy — a task list of a tuned length (`fillPageBreakFixture`).
-  const printed = await makeSeason('Druck');
-  // O–R2 rewrite settings, from the seeded values („eine Regel: Status", four event types).
-  const config = await makeSeason('Einstellungen', true);
-  // X–Z write in the subtask tree („1/3" live children, „4 Unteraufgaben"). W writes nothing.
-  const subtree = await makeSeason('Unteraufgaben', true);
-  // AA–AC type into project 2's description and task 30's comment, the notes the demo plants for
-  // this (docs/VERIFYING.md, „a short, plain note to colour and un-colour").
-  const toolbox = await makeSeason('Werkzeugleiste', true);
+  const menuToast = await cloneSeason('Menü-Toast');
+  // N2: **not** a clone — a task list of a tuned length (`fillPageBreakFixture`).
+  const printed = await emptySeason('Druck');
+  // O–R3 rewrite settings, from the seeded values.
+  const config = await cloneSeason('Einstellungen');
+  // X–Z write in the subtask tree. W writes nothing.
+  const subtree = await cloneSeason('Unteraufgaben');
+  // AA–AC type into page 2's notes and task 30's comment, the notes the demo plants for this.
+  const toolbox = await cloneSeason('Werkzeugleiste');
   // AD–AG: pictures — a different season from `toolbox`, whose offsets a picture would move.
-  const pictures = await makeSeason('Bilder', true);
-  // AJ–AK: **not** a copy — the archive boundary is legible only when the list is their three rows.
-  const agedSeason = await makeSeason('Grenze');
-  // AL–AO: project-scoped columns on project 2, whose three open tasks have empty `custom_values`,
-  // so no poll can be satisfied by a value the demo planted.
-  const columnsSeason = await makeSeason('Typen', true);
-  // AP, AS on `#/`: its content is cross-season (`seasons.json`), so this buys only a card to edit
-  // and `labels` to rename. **Not** a copy: AP needs the empty-season card.
-  const landingSeason = await makeSeason('Startseite');
+  const pictures = await cloneSeason('Bilder');
+  // AJ–AK: **not** a clone — the archive boundary is legible only when the list is their rows.
+  const agedSeason = await emptySeason('Grenze');
+  // AL–AO: the typed columns, on page 2, whose open tasks have empty `custom_values`.
+  const columnsSeason = await cloneSeason('Typen');
+  // AP, AS on `#/saisons`: its content is cross-season, so this buys only a card to edit and
+  // `labels` to rename. **Not** a clone: AP needs the empty-season card.
+  const landingSeason = await emptySeason('Startseite');
+  // The page-tree files, one clone each, so their writes never meet.
+  const treeSeason = await cloneSeason('Baum');
+  const gridSeason = await cloneSeason('Raster');
+  const templatesSeason = await cloneSeason('Vorlagen');
+  const movesSeason = await cloneSeason('Verschieben');
+  const trashSeason = await cloneSeason('Papierkorb');
+  // BO–BR: two clones, so a transfer finds every id on both sides.
+  const quelle = await cloneSeason('Quelle');
+  const ziel = await cloneSeason('Ziel');
   const pageBreak = await fillPageBreakFixture(printed.id);
 
   /**
@@ -205,7 +310,8 @@ try {
     context,
     HOME,
     heldRoutes,
-    makeSeason,
+    cloneSeason,
+    emptySeason,
     PAGE_BREAK_FIRST,
     PAGE_BREAK_TRIES,
     data,
@@ -221,40 +327,61 @@ try {
     agedSeason,
     columnsSeason,
     landingSeason,
+    treeSeason,
+    gridSeason,
+    templatesSeason,
+    movesSeason,
+    trashSeason,
+    quelle,
+    ziel,
     pageBreak,
   };
 
-  // The run, in order — load-bearing, not alphabetical: `records` builds the scope `reorder` works
-  // in, `toolbox` the note helpers `images` reuses, `archive` the row reader `columns` reuses.
-  // Moving a line here is changing the gate.
+  /** What each file asserted, for the summary — and for writing its `checks` line. */
+  /** @type {Array<{ name: string, checks: number, expected: number | null }>} */
+  const tally = [];
+
   /**
-   * One area — then close the windows it left behind (#178): every open page multiplies each
-   * write's broadcast refetch, which then lands inside a later case's gesture. Safe because pages
-   * never cross a file boundary (docs/VERIFYING.md, „A window left open costs every later case").
+   * One file. A throw is caught here and counted as a failed check, so one crashing file does not
+   * hide the ones after it; the run still fails. Then close what it left behind (#178): every open
+   * window multiplies each write's broadcast refetch, which then lands inside a later case's
+   * gesture — safe because pages never cross a file boundary (docs/VERIFYING.md, „A window left
+   * open costs every later case"). A thrown file can also leave a context of its own and a parked
+   * request, so those go too.
    */
-  const area = async (run) => {
-    await run(fixtures);
-    for (const page of context.pages()) await page.close().catch(() => {});
+  const area = async ({ name, run, checks }) => {
+    const before = count.checks;
+    try {
+      await run(fixtures);
+    } catch (err) {
+      check(`${name}.mjs ran to its end`, false, (err instanceof Error ? err.message : String(err)).split('\n')[0]);
+    } finally {
+      for (const page of context.pages()) await page.close().catch(() => {});
+      for (const other of chrome.contexts()) if (other !== context) await other.close().catch(() => {});
+      for (const held of heldRoutes.splice(0)) held.release();
+    }
+    tally.push({ name, checks: count.checks - before, expected: checks });
   };
 
-  await area(runSeasons);
-  await area(runTasks);
-  await area(runRecords);
-  await area(runRender);
-  await area(runSettings);
-  await area(runKeyboard);
-  await area(runElectron);
-  await area(runAnnouncements);
-  await area(runSubtasks);
-  await area(runToolbox);
-  await area(runImages);
-  await area(runArchive);
-  await area(runColumns);
-  await area(runLanding);
-  await area(runReorder);
+  for (const scenario of selected) await area(scenario);
 
-  // Only on a green run: a failed `check()` may have short-circuited the rest of its case.
-  if (count.failures === 0) pin(EXPECTED_CHECKS);
+  console.log(
+    `\nPrüfungen je Datei: ${tally
+      .map((t) => `${t.name} ${t.checks}${t.expected === null ? ' (offen)' : t.checks === t.expected ? '' : ` (erwartet ${t.expected})`}`)
+      .join(' · ')}`,
+  );
+
+  // Only on a green full run: a failed `check()` may have short-circuited the rest of its case,
+  // and a subset is never held to the total.
+  if (count.failures === 0 && !only) {
+    if (EXPECTED_CHECKS === null) {
+      check(
+        'every scenario file has its count in SCENARIOS',
+        false,
+        `noch offen: ${SCENARIOS.filter((x) => x.checks === null).map((x) => x.name).join(', ')}`,
+      );
+    } else pin(EXPECTED_CHECKS);
+  }
 
   console.log(
     `\n${count.failures ? `✗ ${count.failures} Fehler` : '✓ alles ok'} (${count.checks} Prüfungen)` +
@@ -271,6 +398,7 @@ try {
 } finally {
   for (const held of heldRoutes) held.release();
   if (browser) await browser.close();
+  rmSync(cloneDir, { recursive: true, force: true });
   // Sweep every fixture season, including leftovers of a killed earlier run.
   const reg = await api('/seasons').catch(() => ({ seasons: [] }));
   for (const s of reg.seasons ?? []) {

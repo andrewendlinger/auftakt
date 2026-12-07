@@ -6,7 +6,7 @@
  * down there first and encoded here second.
  */
 import { sleep } from '../lib/wait.mjs';
-import { EDITOR_GONE_MS, UI } from './config.mjs';
+import { ACTION_TIMEOUT, CPU_THROTTLE, EDITOR_GONE_MS, UI } from './config.mjs';
 import { check } from './report.mjs';
 import { chromium } from 'playwright-core';
 
@@ -57,6 +57,27 @@ export const windowContext = (browser, viewport) =>
 
 export async function launch() {
   const browser = await chromium.launch();
+  const cap = ACTION_TIMEOUT;
+  const rate = CPU_THROTTLE;
+  if (cap !== null || rate !== null) {
+    // Every context, the ones a case makes itself included.
+    const newContext = browser.newContext.bind(browser);
+    browser.newContext = async (options) => {
+      const made = await newContext(options);
+      if (cap !== null) made.setDefaultTimeout(cap);
+      if (rate !== null) {
+        // Throttled before `newPage` returns, so the first navigation already runs slow.
+        const newPage = made.newPage.bind(made);
+        made.newPage = async () => {
+          const page = await newPage();
+          const cdp = await made.newCDPSession(page);
+          await cdp.send('Emulation.setCPUThrottlingRate', { rate });
+          return page;
+        };
+      }
+      return made;
+    };
+  }
   return { browser, context: await windowContext(browser, WIDE) };
 }
 
@@ -65,13 +86,14 @@ export const ready = (page, timeout = 20_000) =>
   page.waitForSelector('html[data-app-ready]', { timeout }).then(() => page);
 
 /**
- * `#/dashboard` is Übersicht; bare `#/` is the season landing page — different screens.
+ * Bare `#/` is the season's root page; the landing page is `#/saisons`. `#/dashboard` still lands
+ * on `#/`, by a `replace`.
  *
  * `prepare` runs on the fresh page *before* the first navigation, which is the only moment an
  * init script can be installed — `stubElectron` below has to be in place before the renderer
  * looks for `window.auftakt`, and a page that has already loaded cannot be given one.
  */
-export async function open(context, hashPath = '/dashboard', prepare) {
+export async function open(context, hashPath = '/', prepare) {
   const page = await context.newPage();
   page.on('pageerror', (e) => check(`no page error (${hashPath})`, false, e.message));
   if (prepare) await prepare(page);
@@ -84,7 +106,7 @@ export async function open(context, hashPath = '/dashboard', prepare) {
  * BroadcastChannel is partitioned per context, so a cross-window check against two contexts
  * passes vacuously, nothing having been delivered and nothing expected.
  */
-export async function windows(context, n = 2, hashPath = '/dashboard') {
+export async function windows(context, n = 2, hashPath = '/') {
   const pages = [];
   for (let i = 0; i < n; i++) pages.push(await open(context, hashPath));
   return pages;
@@ -95,7 +117,7 @@ export async function windows(context, n = 2, hashPath = '/dashboard') {
  * with a *document* reload; a hash `goto` after setting it renders the old season's cache and
  * reads as "pinning is broken" against working code.
  */
-export async function pin(page, id, hashPath = '/dashboard') {
+export async function pin(page, id, hashPath = '/') {
   await page.evaluate((v) => sessionStorage.setItem('auftakt-season', v), String(id));
   await page.goto(`${UI}/#${hashPath}`);
   await page.reload();
@@ -247,10 +269,10 @@ const clickReason = (err) => {
  * „Cannot access 'clickIfThere' before initialization" and ends the run at the case that reached
  * for it.
  */
-export const clickIfThere = (locator, timeout = 5000) =>
+export const clickIfThere = (locator, timeout = 5000, opts = {}) =>
   locator
     .first()
-    .click({ timeout })
+    .click({ timeout, ...opts })
     .then(() => {
       lastClickFailure = '';
       return true;
@@ -259,6 +281,17 @@ export const clickIfThere = (locator, timeout = 5000) =>
       lastClickFailure = clickReason(e);
       return false;
     });
+
+/**
+ * Click one of a row's hover actions (✎, 🗑, the swatch, ⇄). They sit in `HOVER_ACTIONS`, which is
+ * `pointer-events-none` until the row is hovered, and a click's hit test runs before it moves the
+ * mouse — so a plain click times out as „… intercepts pointer events" against working code. Hovers
+ * `row` first, then clicks `selector` inside it. Reports like `clickIfThere`.
+ */
+export async function rowAction(row, selector, timeout = 5000) {
+  await row.first().hover({ timeout }).catch(() => {});
+  return clickIfThere(row.first().locator(selector), timeout);
+}
 
 /**
  * Poll `read()` until `ok` accepts the answer, then hand the last value back — the *caller* still
@@ -284,8 +317,20 @@ export async function until(read, ok, timeout = 10_000) {
   return last;
 }
 
+/**
+ * What runs mid-gesture, before the release or the drop — where the hints are on screen.
+ * @typedef {(page: import('playwright-core').Page) => Promise<any>} During
+ */
+
 /** Where a live ⠿ says what it is. The one under a header-click sort says something else — see AT. */
 export const HANDLE = '[title^="Zum Verschieben ziehen"]';
+
+/**
+ * Every live ⠿ that starts a native move: the reorder one above, the task row's under a header
+ * sort (it still drags away to a Bereich or a page, trap 5), and a Termin's, which never reorders.
+ * The disabled task handle („Spaltensortierung aktiv …") matches neither.
+ */
+export const MOVE_HANDLE = `${HANDLE}, [title^="Ziehen: in einen anderen"]`;
 
 /**
  * Press and hold the primary button on a row's ⠿ — the first half of a drag, and the half that
@@ -322,41 +367,68 @@ export async function grabHandle(page, row, handle = HANDLE, timeout = 5000) {
 }
 
 /**
- * Carry a held pointer onto `target`: interpolated steps, then a 2-px nudge.
+ * The point a pointer can actually reach on `target`: the middle of the part of it that is on
+ * screen — clipped by every scrolling ancestor (the page column, the sidebar's tree) and, inside
+ * the page column, by the sticky page bar that covers whatever scrolled up under it. A target
+ * taller than the window, or half scrolled away, is otherwise aimed at a midpoint behind the bar
+ * or off screen: `mouse.move` lands on something else and the release reads exactly like a
+ * refused drop. `null` when nothing of it is visible. Scrolls it in once if it is off screen, and
+ * centres it if the bar still covers it: Playwright counts a target half under the bar as in view,
+ * so its own scroll leaves it there.
+ *
+ * @returns {Promise<{ x: number, y: number } | null>}
+ */
+export async function aimAt(target, timeout = 5000) {
+  const aim = () =>
+    target
+      .first()
+      .evaluate(
+        (el) => {
+          const r = el.getBoundingClientRect();
+          let top = r.top;
+          let bottom = Math.min(r.bottom, window.innerHeight - 12);
+          let left = r.left;
+          let right = r.right;
+          for (let p = el.parentElement; p; p = p.parentElement) {
+            const o = getComputedStyle(p);
+            if (!/(auto|scroll|hidden|clip)/.test(o.overflowY + o.overflowX)) continue;
+            const pr = p.getBoundingClientRect();
+            top = Math.max(top, pr.top);
+            bottom = Math.min(bottom, pr.bottom);
+            left = Math.max(left, pr.left);
+            right = Math.min(right, pr.right);
+          }
+          const bar = el.closest('[data-main]')?.querySelector('[data-page-bar]');
+          if (bar && !bar.contains(el)) top = Math.max(top, bar.getBoundingClientRect().bottom);
+          return bottom > top + 2 && right > left + 2 ? { x: (left + right) / 2, y: (top + bottom) / 2 } : null;
+        },
+        undefined,
+        { timeout },
+      )
+      .catch(() => null);
+  const t = await aim();
+  if (t) return t;
+  await target.first().scrollIntoViewIfNeeded({ timeout }).catch(() => {});
+  const scrolled = await aim();
+  if (scrolled) return scrolled;
+  await target
+    .first()
+    .evaluate((el) => el.scrollIntoView({ block: 'center' }), undefined, { timeout })
+    .catch(() => {});
+  return aim();
+}
+
+/**
+ * Carry a held pointer onto `target`: interpolated steps, then a 2-px nudge (trap 2).
  *
  * Both halves are load-bearing. Chromium only turns a press into a native drag once the pointer
  * has actually travelled, so a single `mouse.move` to the destination starts nothing; and the
  * last `dragover` before the release is what sets the drop target, so a move that ends exactly on
- * the previous coordinate can leave `overKey` where the run before it was.
- *
- * The point is the target's *hittable* middle, not its geometric one. A section in „Bereiche
- * bearbeiten" is taller than the window, and the middle of one that has been scrolled up sits
- * behind the app's sticky header (62 px) — `mouse.move` then lands on the header, no `dragover`
- * ever reaches the section, and the release reads exactly like a refused drop. Clamped to the
- * visible band; when the target has nothing in that band the geometric centre is kept, so every
- * short row behaves as it did before.
+ * the previous coordinate can leave `overKey` where the run before it was. The point is
+ * `aimAt`'s — the target's hittable middle, not its geometric one.
  */
 export async function dragOver(page, target, timeout = 5000) {
-  /** The hittable middle, or `null` when nothing of the target is in the band. */
-  const aim = () =>
-    target
-      .first()
-      .evaluate((el) => {
-        const r = el.getBoundingClientRect();
-        const top = Math.max(r.top, 110);
-        const bottom = Math.min(r.bottom, window.innerHeight - 12);
-        return bottom > top ? { x: r.left + r.width / 2, y: (top + bottom) / 2 } : null;
-      }, undefined, { timeout })
-      .catch(() => null);
-
-  let t = await aim();
-  // Nothing in the band means the target is off screen — scroll it in and measure again rather
-  // than aiming at a midpoint no pointer can reach. Scrolling mid-drag is fine; Chromium does it
-  // itself at the viewport edges.
-  if (!t) {
-    await target.first().scrollIntoViewIfNeeded({ timeout }).catch(() => {});
-    t = await aim();
-  }
+  const t = await aimAt(target, timeout);
   // A target that is not there at all is a legitimate state for a case driving a broken build, and
   // an unguarded `evaluate` would wait out its timeout and then **throw** — ending the run with
   // the pointer still down. Report it instead, and let go first: a held button outlives the case.
@@ -370,15 +442,38 @@ export async function dragOver(page, target, timeout = 5000) {
 }
 
 /**
- * The whole gesture: grab the ⠿, carry, release. `false` means it did not happen — no handle to
- * take hold of, or no target to carry to — and in both cases the pointer has been let go again.
+ * A native drag, whole: grab `source`'s handle, carry it onto `target`, release. Item rows drag
+ * by their ⠿ and a page by its header icon — natively, so they can leave the window; sidebar rows
+ * and grid tiles do not (see `pointerDrag`). `during` runs before the release, while the hint
+ * (`[data-drop-hint]`) is on screen; `alt` holds Alt through the drop (a copy across seasons).
+ * `ok: false` means it did not happen — no handle, or no target — and the pointer is let go.
+ *
+ * @param {{ handle?: string, alt?: boolean, during?: During }} [opts]
+ * @returns {Promise<{ ok: boolean, during?: any }>}
  */
-export async function dragHandleOnto(page, source, target, handle = HANDLE) {
-  if (!(await grabHandle(page, source, handle))) return false;
-  if (!(await dragOver(page, target))) return false; // `dragOver` released it
-  await page.mouse.up();
-  return true;
+export async function nativeDrag(page, source, target, opts = {}) {
+  const { handle = HANDLE, alt = false, during } = opts;
+  if (!(await grabHandle(page, source, handle))) return { ok: false };
+  if (alt) await page.keyboard.down('Alt');
+  try {
+    if (!(await dragOver(page, target))) return { ok: false }; // `dragOver` released it
+    const seen = during ? await during(page) : undefined;
+    await page.mouse.up();
+    return { ok: true, during: seen };
+  } finally {
+    if (alt) await page.keyboard.up('Alt');
+  }
 }
+
+/** `nativeDrag`'s verdict alone, for the reorder cases that read the result off the server. */
+export async function dragHandleOnto(page, source, target, handle = HANDLE) {
+  return (await nativeDrag(page, source, target, { handle })).ok;
+}
+
+/** The open page, picked up by its header icon (`[data-page-drag]`) and dropped on `target`. */
+/** @param {{ alt?: boolean, during?: During }} [opts] */
+export const dragPageIcon = (page, target, opts = {}) =>
+  nativeDrag(page, page.locator('[data-page-header]'), target, { ...opts, handle: '[data-page-drag]' });
 
 /**
  * `arrayMoveTo` spelled out over ids — the drag semantic („lift `from` out, re-insert it where
@@ -445,3 +540,271 @@ export const surfaceSettled = async (page, editor) => {
   await ready(page).catch(() => {});
   return (await gone(editor, 10_000)) ? 'neu geladen' : 'offen';
 };
+
+// ---------------------------------------------------------------------------- the page tree
+
+/** `#/p/:id` — every page of the tree, the root included (`#/` shows the root too). */
+export const pageHash = (id) => `/p/${id}`;
+
+/** The page view, once mounted for `id` — `ready()` alone may still be on the previous page. */
+export const pageView = (page, id) => page.locator(`[data-page="${id}"]`);
+
+/** A new window on page `id`; whether the view mounted is the caller's to assert (`shown`). */
+export const openPage = (context, id, prepare) => open(context, pageHash(id), prepare);
+
+/** Navigate an open window to page `id` within its pin — a hash change, no reload. */
+export async function gotoPage(page, id, timeout = 10_000) {
+  await page.goto(`${UI}/#${pageHash(id)}`);
+  return shown(pageView(page, id), timeout);
+}
+
+/** A sidebar row by page id — never a reference row (`refRow`); collapsed children are not in the DOM. */
+export const treeRow = (page, id) => page.locator(`[data-tree-row="${id}"]`);
+
+/** The italic row that shows page `id` also under `under`. */
+export const refRow = (page, id, under) => page.locator(`[data-ref-row="${id}"][data-ref-under="${under}"]`);
+
+/** A Bereich of the open page by key — the grid tile, which is what moves, resizes and wobbles. */
+export const tile = (page, key) => page.locator(`[data-tile="${key}"]`);
+
+// ---------------------------------------------------------------------------- edit mode
+
+/**
+ * Click in edit mode, where the tiles wobble (`.arrange-wobble`) and Playwright's stability wait
+ * never sees the target at rest: the click fails as „element is not stable" (trap 1). The gate's
+ * contexts run `reducedMotion: 'reduce'`, which stops the wobble; a `no-preference` context
+ * needs `force`. Decided from the page's own media query, so no case has to remember which
+ * context it is in. Reports like `clickIfThere`.
+ */
+export async function clickSteady(locator, timeout = 5000) {
+  const still = await locator
+    .page()
+    .evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches)
+    .catch(() => true);
+  return clickIfThere(locator, timeout, still ? {} : { force: true });
+}
+
+/** The grid in edit mode. It exists only at 12 columns and leaves itself when the window narrows (trap 6). */
+export const editingGrid = (page) => page.locator('[data-grid][data-editing="true"]');
+
+/** Enter edit mode on the open page; true once the grid says so. */
+export async function editMode(page) {
+  if (await editingGrid(page).count()) return true;
+  if (!(await clickIfThere(page.locator('[data-edit]')))) return false;
+  return shown(editingGrid(page), 5000);
+}
+
+/** „Fertig"; true once the grid has left edit mode. */
+export async function leaveEditMode(page) {
+  if (!(await editingGrid(page).count())) return true;
+  if (!(await clickSteady(page.locator('[data-done]')))) return false;
+  return gone(editingGrid(page), 5000);
+}
+
+// ---------------------------------------------------------------------------- menus
+
+/** An entry of an open panel by its `data-menu-item` tag (`move-to`, `move-season`, `remove`, …). */
+export const menuItem = (panel, tag) => panel.locator(`[data-menu-item="${tag}"]`);
+
+/** A panel by its `data-panel` label — portalled to the body, so never inside the row that opened it. */
+const panelOf = async (page, label) => {
+  const panel = page.locator(`[data-panel="${label}"]`);
+  return (await shown(panel, 5000)) ? panel : null;
+};
+
+/**
+ * A row's move menu: `[data-move-row]` → `[data-panel="row-move"]`. While no other season exists
+ * the button *is* „Verschieben nach …" and opens the picker instead — then this answers `null`.
+ */
+export async function openRowMove(page, row) {
+  if (!(await clickIfThere(row.locator('[data-move-row]')))) return null;
+  return panelOf(page, 'row-move');
+}
+
+/**
+ * A page's menu (`[data-panel="page-menu"]`): the page bar's ⋯ for the open page, or a right-click
+ * on its sidebar row for any other — the same menu either way.
+ *
+ * @param {import('playwright-core').Page} page
+ * @param {number | null} [id]
+ */
+export async function openPageMenu(page, id = null) {
+  const opened =
+    id === null
+      ? await clickIfThere(page.locator('[data-page-menu]'))
+      : await clickIfThere(treeRow(page, id), 5000, { button: 'right' });
+  return opened ? panelOf(page, 'page-menu') : null;
+}
+
+/** A Bereich's ⋯ (`[data-panel="bereich-settings"]`). The button exists only in edit mode, so this enters it. */
+export async function openBereichMenu(page, key) {
+  if (!(await editMode(page))) return null;
+  if (!(await clickSteady(page.locator(`[data-bereich-settings="${key}"]`)))) return null;
+  return panelOf(page, 'bereich-settings');
+}
+
+// ---------------------------------------------------------------------------- pointer gestures
+
+/**
+ * A pointer gesture — sidebar rows and grid tiles. They drag by pointer events, not natively:
+ * no `dragstart`, so `locator.dragTo()` and `nativeDrag` do nothing here (trap 2). Press on
+ * `from`'s hittable middle, cross the 5 px threshold, then carry in steps to `to` (a locator, or
+ * a viewport point), offset by `dx`/`dy` — in the sidebar `dx` picks the depth (`TREE_INDENT`) and
+ * `dy` the gap. A Bereich dragged off the grid onto a sidebar row is this gesture too, in edit
+ * mode (trap 3).
+ *
+ * `alt` presses Alt only once past the threshold: a reference instead of a move, and only
+ * mid-gesture (trap 4). `during` runs before the release, where the mid-flight cues live
+ * (`[data-drop-line]`, `[data-drag-label]`, `[data-bereich-drop-chip]`, `[data-placeholder]`);
+ * `release: false` leaves the button down for a case that ends the gesture with Escape.
+ *
+ * @param {{ dx?: number, dy?: number, alt?: boolean, release?: boolean, steps?: number, during?: During }} [opts]
+ * @returns {Promise<{ ok: boolean, during?: any }>}
+ */
+export async function pointerDrag(page, from, to, opts = {}) {
+  const { dx = 0, dy = 0, alt = false, release = true, steps = 20, during } = opts;
+  const start = await aimAt(from);
+  if (!start) return { ok: false };
+  const end = typeof to?.evaluate === 'function' ? await aimAt(to) : to;
+  if (!end) return { ok: false };
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move(start.x + 4, start.y + 6, { steps: 3 });
+  if (alt) await page.keyboard.down('Alt');
+  try {
+    await page.mouse.move(end.x + dx, end.y + dy, { steps });
+    await page.mouse.move(end.x + dx, end.y + dy + 1, { steps: 2 });
+    const seen = during ? await during(page) : undefined;
+    if (release) await page.mouse.up();
+    return { ok: true, during: seen };
+  } finally {
+    if (alt) await page.keyboard.up('Alt');
+  }
+}
+
+// ---------------------------------------------------------------------------- across windows
+
+/**
+ * What a native drag out of `source` carries — the source half of a drop into another season's
+ * window (BR). Two Playwright pages share no drag session, so the drop itself is handed over by
+ * `dropPayload`. Recorded at `DataTransfer.prototype.setData` while a `dragstart` runs: the row's
+ * handler stops propagation, so no listener after it ever sees the event, and the data is
+ * unreadable once the dispatch is over. The drag then ends on the top bar, where nothing takes a
+ * drop.
+ *
+ * @returns {Promise<{ types: string[], data: Record<string, string> } | null>}
+ */
+export async function captureDragPayload(page, source, handle = MOVE_HANDLE) {
+  await page.evaluate(() => {
+    const w = /** @type {any} */ (window);
+    w.__dragPayload = null;
+    const setData = DataTransfer.prototype.setData;
+    /** @type {Record<string, string> | null} */
+    let writing = null;
+    DataTransfer.prototype.setData = function (type, value) {
+      if (writing) writing[type] = value;
+      return setData.call(this, type, value);
+    };
+    window.addEventListener(
+      'dragstart',
+      () => {
+        writing = {};
+        // After this dispatch, whoever handled it: restore, and keep what was written.
+        setTimeout(() => {
+          DataTransfer.prototype.setData = setData;
+          w.__dragPayload = writing && Object.keys(writing).length ? { types: Object.keys(writing), data: writing } : null;
+          writing = null;
+        }, 0);
+      },
+      { once: true, capture: true },
+    );
+  });
+  if (!(await grabHandle(page, source, handle))) return null;
+  const neutral = await aimAt(page.locator('header'));
+  if (neutral) {
+    await page.mouse.move(neutral.x, neutral.y, { steps: 20 });
+    await page.mouse.move(neutral.x, neutral.y + 2, { steps: 3 });
+  }
+  await page.mouse.up().catch(() => {});
+  return until(
+    () => page.evaluate(() => /** @type {any} */ (window).__dragPayload),
+    (v) => !!v,
+    3000,
+  );
+}
+
+/**
+ * Hand `payload` to `target` the way a drop from another window arrives: `dragenter` and
+ * `dragover` with the type names only — a real `dragover` exposes `types` and no data, and a
+ * constructed `DataTransfer` would let a handler that reads data there pass headless (trap 13) —
+ * then `drop` with the data. `during` runs between the two, while the hint is on screen.
+ *
+ * `accepted` is the target's `preventDefault` on `dragover`; `taken` the same on `drop`. A refused
+ * drag ends with a `dragend` on the window instead, as a real one would.
+ * @param {{ types: string[], data: Record<string, string> }} payload
+ * @param {{ alt?: boolean, during?: During }} [opts]
+ * @returns {Promise<{ accepted: boolean, taken: boolean, during?: any }>}
+ */
+export async function dropPayload(page, target, payload, opts = {}) {
+  const { alt = false, during } = opts;
+  if (!payload) return { accepted: false, taken: false };
+  const fire = (phases) =>
+    target
+      .first()
+      .evaluate(
+        (el, { phases, payload, alt }) => {
+          const r = el.getBoundingClientRect();
+          let prevented = false;
+          for (const phase of phases) {
+            const dt = new DataTransfer();
+            for (const t of payload.types) dt.setData(t, phase === 'drop' ? (payload.data[t] ?? '') : '');
+            const ev = new DragEvent(phase, {
+              bubbles: true,
+              cancelable: true,
+              composed: true,
+              clientX: r.left + r.width / 2,
+              clientY: r.top + r.height / 2,
+              altKey: alt,
+              dataTransfer: dt,
+            });
+            el.dispatchEvent(ev);
+            prevented = ev.defaultPrevented;
+          }
+          return prevented;
+        },
+        { phases, payload, alt },
+        { timeout: 5000 },
+      )
+      .catch(() => false);
+  const accepted = await fire(['dragenter', 'dragover']);
+  const seen = during ? await during(page) : undefined;
+  const taken = accepted ? await fire(['drop']) : false;
+  // A refused drag never drops; it ends elsewhere, which is what clears the hover.
+  if (!accepted) await page.evaluate(() => window.dispatchEvent(new DragEvent('dragend'))).catch(() => {});
+  return { accepted, taken, during: seen };
+}
+
+// ---------------------------------------------------------------------------- toasts in the way
+
+/**
+ * Wait until no toast is on screen. They stack up from the bottom centre for six seconds each and
+ * take the pointer, so a drag that starts or ends under one never reaches what is beneath — it
+ * reads as a refused drop. Call it before a gesture near the bottom of the window that follows a
+ * write with a toast. True once they are gone.
+ */
+export const noToasts = (page, timeout = 10_000) => gone(page.locator('.fixed.bottom-4 > .pointer-events-auto'), timeout);
+
+/**
+ * Cmd+Z (or, with `redo`, Cmd+Shift+Z), and wait until that step has finished: the text of the
+ * toast it raised — „… rückgängig gemacht", or the refusal — or '' if none came. Waiting for the
+ * write's response is not enough: `UndoProvider` stays busy until the revert's promise settles and
+ * silently drops a press that arrives meanwhile, so the next of several presses goes nowhere. The
+ * toast is raised in the same tick the busy flag clears. Toasts already up are tagged first, so
+ * an earlier step's identical toast cannot answer for this one.
+ */
+export async function pressUndo(page, { redo = false, timeout = 8000 } = {}) {
+  const toasts = '.fixed.bottom-4 > .pointer-events-auto';
+  await page.locator(toasts).evaluateAll((els) => els.forEach((e) => e.setAttribute('data-gate-seen', '')));
+  await page.keyboard.press(redo ? 'Control+Shift+z' : 'Control+z');
+  return until(() => page.locator(`${toasts}:not([data-gate-seen])`).first().innerText({ timeout: 200 }).catch(() => ''), (s) => !!s, timeout);
+}

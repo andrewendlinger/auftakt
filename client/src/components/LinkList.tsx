@@ -1,23 +1,28 @@
 import { useState, type ReactNode } from 'react';
-import { SectionTitle, Btn, DocumentRow, DragHandle, EmptyState } from './ui';
+import { Btn, DocumentRow, DragHandle, EmptyState } from './ui';
 import { RecordFormModal, type FieldDef } from './fields';
 import { InlineNotes } from './InlineNotes';
 import { useListReorder } from '../lib/dragReorder';
+import { useFitCount } from '../lib/fitCount';
 import { api } from '../api/client';
-import type { CustomColumnOption, LinkCreate, LinkItem } from '../api/types';
+import type { CustomColumnOption, ID, LinkItem, LinkUpdate } from '../api/types';
+import type { ItemTarget } from './EventEditor';
 import { withAlpha } from '../lib/colors';
 import { normalizeUrl } from '../lib/url';
 import { ColorSwatchPicker } from './ColorSwatchPicker';
 import { PencilIcon, TrashIcon } from './icons';
-import { EditableLabel } from './EditableLabel';
-import type { LabelKey } from '../lib/labels';
 import {
+  useCurrentSeasonId,
   useInvalidateAll,
   useLinkCategoryOptions,
   useUndoableDelete,
   useUndoablePatch,
   resourceUndo,
 } from '../hooks';
+import { RowMoveButton } from './page/MovePickers';
+
+/** Rolled-up rows past this collapse behind „alle N anzeigen". */
+const PREVIEW_ROWS = 8;
 
 /**
  * The category picker only exists once categories are configured — an empty one is noise.
@@ -49,38 +54,36 @@ function fields(categories: CustomColumnOption[]): FieldDef[] {
  * PATCH leaves the column alone. Defaulting it would clobber a stored category on every edit
  * made in that state.
  */
-function linkPayload(v: Record<string, string | null>): LinkCreate {
+function linkPayload(v: Record<string, string | null>): LinkUpdate & { label: string } {
   return { label: v.label ?? '', url: v.url ? normalizeUrl(v.url) : v.url, category: v.category };
 }
 
 /** Where a new link hangs: exactly one id, or none at all — the empty object is season-level (WP-47). */
-export type LinkParent = {
-  artist_id?: number;
-  project_id?: number;
-  event_id?: number;
-  task_id?: number;
-  section_id?: number;
-};
-
+/**
+ * A Links Bereich's list: `links` are its own rows (editable, draggable inside their category);
+ * `rolledUp` are other pages' rows from „inkl. Unterseiten", read-only and chipped with their
+ * page. „+ Link" lives in the Bereich's header, so `creating` is the caller's state.
+ */
 export function LinkList({
-  titleKey,
-  title,
   links,
-  parent,
+  rolledUp = [],
+  target,
+  creating,
+  onCreatingDone,
+  pageChip,
 }: {
-  /** Heading id — the text itself lives in `lib/labels.ts` and is user-renameable. */
-  titleKey?: LabelKey;
-  /** Rendered instead of the label heading — a custom widget's own (renameable) name. */
-  title?: ReactNode;
   links: LinkItem[];
-  parent: LinkParent;
+  rolledUp?: LinkItem[];
+  target: ItemTarget;
+  creating: boolean;
+  onCreatingDone: () => void;
+  pageChip?: (pageId: ID) => ReactNode;
 }) {
   const invalidate = useInvalidateAll();
   const undoablePatch = useUndoablePatch();
   const del = useUndoableDelete();
   const categories = useLinkCategoryOptions();
   const [editing, setEditing] = useState<LinkItem | null>(null);
-  const [creating, setCreating] = useState(false);
 
   const save = async (values: Record<string, string | null>) => {
     const patch = linkPayload(values);
@@ -88,14 +91,7 @@ export function LinkList({
       await undoablePatch({ res: api.links, row: editing, patch, label: 'Änderung am Link' });
       return;
     }
-    await api.links.create({
-      ...patch,
-      artist_id: parent.artist_id ?? null,
-      project_id: parent.project_id ?? null,
-      event_id: parent.event_id ?? null,
-      task_id: parent.task_id ?? null,
-      section_id: parent.section_id ?? null,
-    });
+    await api.links.create({ ...patch, ...target });
     await invalidate();
   };
 
@@ -119,11 +115,20 @@ export function LinkList({
   // inside their category"). The reorder itself still renumbers every row — see useListReorder on
   // why that leaves the other groups where they are.
   const byId = new Map(links.map((l) => [l.id, l]));
-  const drag = useListReorder(links, api.links.reorder, (from, to) => {
-    const a = byId.get(from);
-    const b = byId.get(to);
-    return !!a && !!b && groupOf(a) === groupOf(b);
-  });
+  const season = useCurrentSeasonId() ?? null;
+  const drag = useListReorder(
+    links,
+    api.links.reorder,
+    (from, to) => {
+      const a = byId.get(from);
+      const b = byId.get(to);
+      return !!a && !!b && groupOf(a) === groupOf(b);
+    },
+    (id) => {
+      const l = byId.get(id);
+      return l ? { v: 1, what: { kind: 'link', id }, season, page_id: l.page_id, bereich_key: target.bereich_key, label: l.label } : null;
+    },
+  );
 
   /**
    * The group a drag currently belongs to, or null while none is running. Derived from the rows
@@ -131,6 +136,11 @@ export function LinkList({
    * dimmed while this is set: a refused drop used to be silent — the row simply snapped back — and
    * a rule nobody can see reads as a broken feature, which is how this list was reported (WP-35).
    */
+  const [expanded, setExpanded] = useState(false);
+  const cappable = rolledUp.length > PREVIEW_ROWS;
+  const fit = useFitCount<HTMLUListElement>(PREVIEW_ROWS, cappable && !expanded);
+  const shownRolledUp = rolledUp.slice(0, fit.limit);
+
   const dragged = links.find((l) => drag.isDragging(l.id));
   const draggingGroup = dragged ? groupOf(dragged) : null;
 
@@ -167,6 +177,7 @@ export function LinkList({
       actions={
         <>
           <ColorSwatchPicker value={l.color} onChange={(color) => setColor(l, color)} />
+          <RowMoveButton req={{ what: { kind: 'link', id: l.id }, page_id: l.page_id, bereich_key: target.bereich_key, label: l.label }} />
           <Btn variant="ghost" title="Bearbeiten" onClick={() => setEditing(l)}>
             <PencilIcon className="h-4 w-4" />
           </Btn>
@@ -185,11 +196,8 @@ export function LinkList({
 
   return (
     <div>
-      <SectionTitle right={<Btn onClick={() => setCreating(true)}>+ Link</Btn>}>
-        {titleKey ? <EditableLabel k={titleKey} /> : title}
-      </SectionTitle>
       {links.length === 0 ? (
-        <EmptyState>Keine Dokumente hinterlegt.</EmptyState>
+        rolledUp.length === 0 && <EmptyState>Keine Dokumente hinterlegt.</EmptyState>
       ) : categories.length === 0 ? (
         <ul className="space-y-1.5">{links.map(row)}</ul>
       ) : (
@@ -217,6 +225,32 @@ export function LinkList({
         </div>
       )}
 
+      {rolledUp.length > 0 && (
+        <ul ref={fit.ref} className={`space-y-1.5 ${links.length > 0 ? 'mt-3' : ''}`}>
+          {shownRolledUp.map((l) => (
+            <DocumentRow
+              key={l.id}
+              label={l.label}
+              url={l.url}
+              color={l.color}
+              notes={<div className="mt-1">{pageChip?.(l.page_id)}</div>}
+            />
+          ))}
+          {cappable && (expanded || shownRolledUp.length < rolledUp.length) && (
+            <li>
+              <button
+                type="button"
+                data-show-all
+                onClick={() => setExpanded((x) => !x)}
+                className="px-3 py-1 text-xs font-medium text-neutral-500 transition hover:text-neutral-800"
+              >
+                {expanded ? 'Weniger anzeigen' : `alle ${rolledUp.length} anzeigen`}
+              </button>
+            </li>
+          )}
+        </ul>
+      )}
+
       {(creating || editing) && (
         <RecordFormModal
           title={editing ? 'Link bearbeiten' : 'Neuer Link'}
@@ -224,7 +258,7 @@ export function LinkList({
           initial={editing ?? undefined}
           onSubmit={save}
           onClose={() => {
-            setCreating(false);
+            onCreatingDone();
             setEditing(null);
           }}
         />

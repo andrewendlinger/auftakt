@@ -1,87 +1,76 @@
 import { Router } from 'express';
 import { getDb } from '../db';
-import { parentJoins, parentLive } from '../lib/queries';
+import { KIND_META, findBereich } from '../lib/bereiche';
+import { layoutOf } from '../lib/pages';
 
 export const searchRouter = Router();
 
+/** Per group — and for pages per page type, so one busy type cannot crowd out the others. */
 const LIMIT = 20;
 
+const EMPTY = { pages: [], tasks: [], events: [], contacts: [], links: [], texts: [] };
+
 /**
- * Global search across artists, projects, tasks, events, contacts (incl. comments/notes).
- * Each result carries resolved_artist_id / project_id so the client can jump-to-result.
- * LIKE-based (small dataset in phase 1); FTS5 is a later optimisation.
+ * GET /api/search?q= — pages (name, code, notes), the four item kinds and Notizen (SPEC §5 Suche).
+ * Every hit carries its `page_id`; the client names and colours the page from its tree and jumps
+ * there. LIKE-based; FTS5 would be a later optimisation.
  *
- * Rows whose owning project or artist is soft-deleted are excluded, exactly as `listTasks` /
- * `listEvents` exclude them: search used to filter only each row's own `deleted_at`, so a hit
- * under a trashed project survived and its `to` route pointed at a page that no longer exists —
- * a dead end with no way back but the browser's back action (SHL-07).
+ * `deleted_at IS NULL` is the whole liveness test: a soft delete stamps the page's subtree and its
+ * rows as one batch (C4), so no hit can sit under a trashed page — the dead end SHL-07 and WP-34
+ * once closed with parent joins.
  */
 searchRouter.get('/', (req, res) => {
   const q = String(req.query.q ?? '').trim();
-  if (q.length < 2) {
-    return res.json({ artists: [], projects: [], tasks: [], events: [], contacts: [] });
-  }
+  if (q.length < 2) return res.json(EMPTY);
   const db = getDb();
-  // Escape LIKE metacharacters so a query containing % or _ matches them literally instead of
-  // as wildcards; the backslash escape char is itself escaped. Paired with ESCAPE '\' on every
-  // LIKE below (SRV-12). Values are already parameterised — this is relevance only, no injection.
+  // Escape LIKE metacharacters so % and _ match literally, the escape char included; paired with
+  // ESCAPE '\' on every LIKE below (SRV-12). Values are bound — this is relevance, not injection.
   const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+  const any = (...cols: string[]): string => `(${cols.map((c) => `${c} LIKE ? ESCAPE '\\'`).join(' OR ')})`;
+  const run = (sql: string, cols: number): unknown[] =>
+    db.prepare(sql).all(...Array<string>(cols).fill(like), LIMIT);
 
-  const artists = db
-    .prepare(
-      `SELECT id, name FROM artists
-       WHERE deleted_at IS NULL AND (name LIKE ? ESCAPE '\\' OR notes LIKE ? ESCAPE '\\')
-       ORDER BY name LIMIT ?`,
-    )
-    .all(like, like, LIMIT);
+  const pages = run(
+    `SELECT id, type_id, parent_id, name, code FROM (
+       SELECT p.id, p.type_id, p.parent_id, p.name, p.code,
+              ROW_NUMBER() OVER (PARTITION BY p.type_id ORDER BY p.name, p.id) AS n
+         FROM pages p WHERE p.deleted_at IS NULL AND ${any('p.name', 'p.code', 'p.notes')}
+     ) WHERE n <= ? ORDER BY type_id, name, id`,
+    3,
+  );
+  const tasks = run(
+    `SELECT t.id, t.page_id, t.title, t.status FROM tasks t
+      WHERE t.deleted_at IS NULL AND ${any('t.title', 't.comment')} ORDER BY t.title, t.id LIMIT ?`,
+    2,
+  );
+  const events = run(
+    `SELECT e.id, e.page_id, e.title, e.type, e.start_at, e.all_day FROM events e
+      WHERE e.deleted_at IS NULL AND ${any('e.title', 'e.location', 'e.notes', 'e.type')}
+      ORDER BY e.start_at, e.id LIMIT ?`,
+    4,
+  );
+  const contacts = run(
+    `SELECT c.id, c.page_id, c.name, c.role, c.email FROM contacts c
+      WHERE c.deleted_at IS NULL AND ${any('c.name', 'c.role', 'c.email', 'c.phone', 'c.notes')}
+      ORDER BY c.name, c.id LIMIT ?`,
+    5,
+  );
+  const links = run(
+    `SELECT l.id, l.page_id, l.label, l.url FROM links l
+      WHERE l.deleted_at IS NULL AND ${any('l.label', 'l.url', 'l.notes')} ORDER BY l.label, l.id LIMIT ?`,
+    3,
+  );
+  const texts = (
+    run(
+      `SELECT x.id, x.page_id, x.bereich_key, p.type_id, p.layout FROM texts x JOIN pages p ON p.id = x.page_id
+        WHERE x.deleted_at IS NULL AND ${any('x.body')} ORDER BY x.page_id, x.id LIMIT ?`,
+      1,
+    ) as Array<{ id: number; page_id: number; bereich_key: string; type_id: number; layout: string | null }>
+  ).map(({ type_id, layout, ...t }) => ({
+    ...t,
+    // The heading the Notiz shows on its page, so a hit reads „Notizen“ or „Ablauf“ rather than a key.
+    title: findBereich(layoutOf(db, { type_id, layout }), t.bereich_key)?.b.title ?? KIND_META.notiz.label,
+  }));
 
-  // The EXISTS is this query's `parentLive`. Projects are the one hit type whose owner is not
-  // reached through `parentJoins`, so they were filtered on their own `deleted_at` alone and a
-  // project under a trashed artist stayed findable — the exact dead end SHL-07 closed for the
-  // four types below. Unreachable until WP-34 gave artists a delete affordance at all, which is
-  // why it survived: nothing in the UI could produce a soft-deleted artist.
-  const projects = db
-    .prepare(
-      `SELECT p.id, p.artist_id, p.code, p.name FROM projects p
-       WHERE p.deleted_at IS NULL
-         AND EXISTS (SELECT 1 FROM artists a WHERE a.id = p.artist_id AND a.deleted_at IS NULL)
-         AND (p.code LIKE ? ESCAPE '\\' OR p.name LIKE ? ESCAPE '\\' OR p.description LIKE ? ESCAPE '\\')
-       ORDER BY p.code LIMIT ?`,
-    )
-    .all(like, like, like, LIMIT);
-
-  const tasks = db
-    .prepare(
-      `SELECT t.id, t.title, t.status, t.project_id, t.artist_id,
-              COALESCE(t.artist_id, p.artist_id) AS resolved_artist_id, p.code AS project_code
-       FROM tasks t${parentJoins('t')}
-       WHERE t.deleted_at IS NULL AND ${parentLive('t')}
-         AND (t.title LIKE ? ESCAPE '\\' OR t.comment LIKE ? ESCAPE '\\')
-       LIMIT ?`,
-    )
-    .all(like, like, LIMIT);
-
-  const events = db
-    .prepare(
-      `SELECT e.id, e.title, e.type, e.start_at, e.all_day, e.project_id, e.artist_id,
-              COALESCE(e.artist_id, p.artist_id) AS resolved_artist_id, p.code AS project_code
-       FROM events e${parentJoins('e')}
-       WHERE e.deleted_at IS NULL AND ${parentLive('e')}
-         AND (e.title LIKE ? ESCAPE '\\' OR e.location LIKE ? ESCAPE '\\' OR e.notes LIKE ? ESCAPE '\\' OR e.type LIKE ? ESCAPE '\\')
-       ORDER BY e.start_at LIMIT ?`,
-    )
-    .all(like, like, like, like, LIMIT);
-
-  const contacts = db
-    .prepare(
-      `SELECT c.id, c.name, c.role, c.email, c.project_id, c.artist_id,
-              COALESCE(c.artist_id, p.artist_id) AS resolved_artist_id, p.code AS project_code
-       FROM contacts c${parentJoins('c')}
-       WHERE c.deleted_at IS NULL AND ${parentLive('c')}
-         AND (c.name LIKE ? ESCAPE '\\' OR c.role LIKE ? ESCAPE '\\' OR c.email LIKE ? ESCAPE '\\' OR c.phone LIKE ? ESCAPE '\\' OR c.notes LIKE ? ESCAPE '\\')
-       LIMIT ?`,
-    )
-    .all(like, like, like, like, like, LIMIT);
-
-  res.json({ artists, projects, tasks, events, contacts });
+  res.json({ pages, tasks, events, contacts, links, texts });
 });

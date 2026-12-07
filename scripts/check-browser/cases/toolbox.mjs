@@ -1,8 +1,10 @@
-/** AA–AC · the rich-text toolbar */
+/**
+ * AA–AC · the rich-text toolbar — page 2's notes (`/pages/2`), a Termin dialog on page 1, a task
+ * comment on page 7. All three carried; nothing retired.
+ */
 
 import { sleep } from '../../lib/wait.mjs';
-import { LINE_END, clickIfThere, gone, open, pin, ready, scrollSettled, shown, until, windowContext } from '../browser.mjs';
-import { UI } from '../config.mjs';
+import { LINE_END, clickIfThere, gone, gotoPage, open, pin, ready, rowAction, scrollSettled, shown, until, windowContext } from '../browser.mjs';
 import { handedOver } from '../fixtures.mjs';
 import { check } from '../report.mjs';
 import { api, scoped, send } from '../stack.mjs';
@@ -25,7 +27,7 @@ export async function runToolbox(fixtures) {
   // pressing it again really takes it back, and that what the toolbar produced is what the
   // *server* ends up holding.
   //
-  // In a copy from the first line — all three type into a note and save it.
+  // In the clone from the first line — all three type into a note and save it.
 
   const BOX = scoped(toolbox.id);
   /** The eight tones, in the order `TEXT_COLORS` offers them. */
@@ -42,6 +44,7 @@ export async function runToolbox(fixtures) {
       .catch(() => null);
 
   const toolbarBtn = (page, title) => page.locator(`.rte-root button[title="${title}"]`);
+  Object.assign(fixtures, { boxOf, toolbarBtn });
   /** The trigger's tooltip carries the platform's own spelling of the chord — anchor with `^=`. */
   const colorTrigger = (page) => page.locator('.rte-root button[title^="Schriftfarbe"]');
   const palette = (page) => page.locator('[role="dialog"][aria-label="Schriftfarbe"]');
@@ -72,6 +75,7 @@ export async function runToolbox(fixtures) {
         return { from, to, text: ed.state.doc.textBetween(from, to, ' ') };
       })
       .catch(() => null);
+  Object.assign(fixtures, { caretIn });
 
   /**
    * Select the last `n` characters of the note — and poll until the editor agrees that is what is
@@ -107,6 +111,7 @@ export async function runToolbox(fixtures) {
     await sleep(150); // TipTap's focus lands a frame late, and `End` would run against the old caret
     return editing;
   };
+  Object.assign(fixtures, { openNote });
 
   /**
    * ⌘↵ / Ctrl+↵ is the editor's own save: it blurs itself, and blur is what commits (WP-49).
@@ -130,15 +135,19 @@ export async function runToolbox(fixtures) {
     await gone(page.locator('.rte-root'), 10_000);
     return shown(reader, 8000);
   };
+  Object.assign(fixtures, { saveNote });
 
   // ======================================================================== AA · marks
   console.log('\nAA · Die Werkzeugleiste zeichnet aus und nimmt zurück');
-  const t = await open(context, '/dashboard');
-  await pin(t, toolbox.id, '/project/2');
+  const t = await open(context, '/');
+  await pin(t, toolbox.id, '/p/2');
 
+  // The page's own notes sit in its header, above every Bereich — so the first reader is theirs.
   const noteReader = t.locator('.prose-md:not(.rte-content)').first();
-  /** Project 2's description, as the demo seeds it — the short plain note this case grows. */
-  const PLAIN_NOTE = String((await api(BOX('/projects/2'))).description ?? '');
+  /** Page 2's notes, read off `/pages/:id` because the list omits them (trap 11). */
+  const pageNotes = () => api(BOX('/pages/2')).then((p) => String(p.notes ?? ''));
+  /** Page 2's notes as the demo seeds them — the short plain note this case grows. */
+  const PLAIN_NOTE = await pageNotes();
   const MARK_WORD = 'Fettprobe';
   const COLOR_WORD = 'Farbprobe';
 
@@ -201,7 +210,7 @@ export async function runToolbox(fixtures) {
 
   await saveNote(t, noteReader);
   const storedMarks = await until(
-    () => api(BOX('/projects/2')).then((p) => String(p.description ?? '')),
+    pageNotes,
     (d) => d.includes(MARK_WORD),
     8000,
   );
@@ -224,7 +233,7 @@ export async function runToolbox(fixtures) {
   await clickIfThere(toolbarBtn(t, 'Fett'));
   await saveNote(t, noteReader);
   const clearedMarks = await until(
-    () => api(BOX('/projects/2')).then((p) => String(p.description ?? '')),
+    pageNotes,
     (d) => !d.includes('**'),
     8000,
   );
@@ -249,7 +258,7 @@ export async function runToolbox(fixtures) {
       .evaluate((el) => getComputedStyle(el).textDecorationLine.includes('line-through'))
       .catch(() => false);
 
-  await send('PATCH', BOX('/projects/2'), { description: PLAIN_NOTE });
+  await send('PATCH', BOX('/pages/2'), { notes: PLAIN_NOTE });
   await t.reload();
   await ready(t);
   await openNote(t);
@@ -281,7 +290,7 @@ export async function runToolbox(fixtures) {
 
   await saveNote(t, noteReader);
   const storedStrike = await until(
-    () => api(BOX('/projects/2')).then((p) => String(p.description ?? '')),
+    pageNotes,
     (d) => d.includes(STRIKE_WORD),
     8000,
   );
@@ -315,7 +324,7 @@ export async function runToolbox(fixtures) {
   check('…mit derselben Rücktaste zurück', !!fieldUndone && fieldUndone.endsWith('Konzert -->'), String(fieldUndone));
   await t.keyboard.press('Enter');
   const arrowTask = await until(
-    () => api(BOX('/tasks?project_id=2')).then((rows) => rows.find((r) => String(r.title).startsWith('Pfeilprobe'))),
+    () => api(BOX('/tasks?page_id=2')).then((rows) => rows.find((r) => String(r.title).startsWith('Pfeilprobe'))),
     (r) => !!r,
     8000,
   );
@@ -330,7 +339,7 @@ export async function runToolbox(fixtures) {
   // Back to the plain note first: this case grows its own run, and starting on the previous one's
   // would make „the sentence beside it stayed uncoloured" a statement about `<u>` instead.
   console.log('\nAB · Die Schriftfarbe: Palette, Klick daneben, Zurücknehmen, Kundenfenster');
-  await send('PATCH', BOX('/projects/2'), { description: PLAIN_NOTE });
+  await send('PATCH', BOX('/pages/2'), { notes: PLAIN_NOTE });
   await t.reload();
   await ready(t);
 
@@ -463,8 +472,21 @@ export async function runToolbox(fixtures) {
   check('…und der Knopf lässt seine Vorschau fallen, solange sie offen steht', !/\btc-/.test(glyphOpen), glyphOpen);
 
   const caretBefore = await caretIn(t);
-  const paraBox = await boxOf(t.locator('.rte-content p'));
-  if (paraBox) await t.mouse.click(paraBox.x + 12, paraBox.y + paraBox.height / 2);
+  // On the note's first glyph, not the paragraph's box: the header note wraps, and the box's
+  // middle row can be the coloured run itself.
+  const firstGlyph = await t
+    .evaluate(() => {
+      const p = document.querySelector('.rte-content p');
+      const node = p && document.createTreeWalker(p, NodeFilter.SHOW_TEXT).nextNode();
+      if (!node) return null;
+      const r = document.createRange();
+      r.setStart(node, 0);
+      r.setEnd(node, 1);
+      const b = r.getBoundingClientRect();
+      return { x: b.left + b.width / 2, y: b.top + b.height / 2 };
+    })
+    .catch(() => null);
+  if (firstGlyph) await t.mouse.click(firstGlyph.x, firstGlyph.y);
   check('ein Klick in den Text schließt die Palette', await gone(colorMenu, 4000));
   // …and the same click *lands*, which is the whole reason there is no backdrop — and the only
   // thing that tells the two designs apart, since a swallowed click closes the colorMenu just as well.
@@ -531,7 +553,7 @@ export async function runToolbox(fixtures) {
   await closePalette(t);
   await saveNote(t, noteReader);
   const storedColor = await until(
-    () => api(BOX('/projects/2')).then((p) => String(p.description ?? '')),
+    pageNotes,
     (d) => d.includes('tc-'),
     8000,
   );
@@ -551,7 +573,7 @@ export async function runToolbox(fixtures) {
   await closePalette(t);
   await saveNote(t, noteReader);
   const clearedColor = await until(
-    () => api(BOX('/projects/2')).then((p) => String(p.description ?? '')),
+    pageNotes,
     (d) => !d.includes('tc-'),
     8000,
   );
@@ -569,19 +591,18 @@ export async function runToolbox(fixtures) {
   // A context of its own, never `setViewportSize`: a page laid out at 1400 measures a reflow
   // rather than a first layout, which is not a state any window is in.
   //
-  // The **Termin dialog's** Notizen and not a page note, and that is not a detail: a description
-  // card sits at the top of its page, so scrolling can only carry it *up* and out — the obvious
-  // drive („push the toolbar to the bottom edge") moves nothing and measures the roomiest anchor
-  // there is, 306 px below. A centred dialog puts the same toolbar 405 px into a 614 px window
+  // The **Termin dialog's** Notizen and not a page note, and that is not a detail: a page's notes
+  // sit at the top of it, so scrolling can only carry them *up* and out — the obvious drive („push
+  // the toolbar to the bottom edge") moves nothing and measures the roomiest anchor there is. A centred dialog puts the same toolbar 405 px into a 614 px window
   // with 173 px under it — and its body scrolls, which is the clipping RTE-13 fixed with
   // `position: fixed` in the first place.
   const customer = await windowContext(browser, { width: 1229, height: 614 });
   try {
-    const c = await open(customer, '/dashboard');
-    await pin(c, toolbox.id, '/artist/1');
-    // Scope to the section: contact, link and document rows are `li.group` with a
-    // `[title="Bearbeiten"]` on them too, so an unscoped selector picks whichever card comes first.
-    await clickIfThere(c.locator('[data-section="termine"] li.group [title="Bearbeiten"]'));
+    const c = await open(customer, '/');
+    await pin(c, toolbox.id, '/p/1'); // a Künstler page has no Termine of its own any more
+    // Scope to the Bereich: contact and link rows carry a `[title="Bearbeiten"]` too, so an
+    // unscoped selector picks whichever card comes first.
+    await rowAction(c.locator('[data-bereich="termine"] li'), '[title="Bearbeiten"]');
     // The dialog's Notizen is a mounted `RichTextEditor` (it is in the tab order), so the click
     // only places the caret — there is no reader to open first.
     const noteOpen = await shown(c.locator('.rte-content'), 8000);
@@ -655,9 +676,7 @@ export async function runToolbox(fixtures) {
   // — a colour is inline formatting like B/I/U — so it is driven here all the way to the cell's
   // own stored value.
   console.log('\nAC · Die schmale Leiste im Kommentar');
-  await t.goto(`${UI}/#/project/7`);
-  await t.reload();
-  await ready(t);
+  await gotoPage(t, 7);
   const commented = t.locator('[data-task-id="30"]');
   const commentReader = commented.locator('.prose-md:not(.rte-content)').first();
   check(
@@ -668,7 +687,7 @@ export async function runToolbox(fixtures) {
   await commented.scrollIntoViewIfNeeded().catch(() => {}); // a missing row must report AC, not abort the run
 
   // A *double* click: `CommentCell` binds `onDoubleClick` where `InlineNotes` binds `onClick`, so
-  // the recipe that opens a description opens nothing here — and „no compact toolbar" is what a
+  // the recipe that opens a page note opens nothing here — and „no compact toolbar" is what a
   // real `compact` regression would look like too.
   const commentBox = await boxOf(commentReader);
   if (commentBox) await t.mouse.dblclick(commentBox.x + 20, commentBox.y + 8);
@@ -716,7 +735,5 @@ export async function runToolbox(fixtures) {
   );
   check('…und die Zelle speichert, was sie geschrieben hat', storedComment.includes('<span class="tc-gruen">'), storedComment);
   check('…die vorher darin liegende Farbe ist ersetzt, nicht danebengelegt', !storedComment.includes('tc-rot'), storedComment);
-
-  // Handed forward to `images`, `archive`, which reuse them unchanged.
-  Object.assign(fixtures, { boxOf, caretIn, openNote, saveNote, toolbarBtn });
+  await t.close().catch(() => {});
 }

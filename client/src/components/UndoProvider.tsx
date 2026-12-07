@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from 'react';
 import { useToast } from './Toast';
+import { errorMessage } from '../lib/errors';
 
 /**
  * One user-visible change, with both directions stored. `apply` is what the user did (so redo
@@ -111,14 +112,18 @@ export function UndoProvider({ children }: { children: ReactNode }) {
         toast.show({
           message: `${entry.label} ${from === 'undo' ? 'rückgängig gemacht' : 'wiederhergestellt'}`,
         });
-      } catch {
+      } catch (err) {
         // The row was deleted (or the season swapped) since the edit — the entry can never
         // succeed now, so drop it rather than leaving it to fail again on the next keypress.
+        // The server's reason follows, as in `useGuardedAction`: a journal token refused as
+        // stale (409) or already used (404) says why.
         toast.show({
-          message:
+          message: errorMessage(
+            err,
             from === 'undo'
               ? `${entry.label} konnte nicht rückgängig gemacht werden`
               : `${entry.label} konnte nicht wiederhergestellt werden`,
+          ),
         });
       } finally {
         busy.current = false;

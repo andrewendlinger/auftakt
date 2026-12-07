@@ -1,6 +1,13 @@
-/** O–R3 · the four Einstellungen tabs, what they write, and the two words the user owns */
+/**
+ * O–R3 · the five Einstellungen tabs, what they write, and the two words the user owns.
+ *
+ * Retired inside P: the second Zeitfenster („Termine in der Übersicht", `event_window_days`) is
+ * gone, and with it the pair checks. Retired inside R3: the Übersicht's ✎ (`dash.artists`), the
+ * search placeholder and the „Layout · …" heading — the noun is now the Künstler type's own name,
+ * renamed on „Seitentypen", and the cases follow it to where it shows instead.
+ */
 
-import { cardWith, clickIfThere, gone, open, pin, ready, shown, toast, topDialog, until } from '../browser.mjs';
+import { cardWith, gone, open, pin, ready, shown, tile, toast, topDialog, until } from '../browser.mjs';
 import { sleep } from '../../lib/wait.mjs';
 import { RUN, UI } from '../config.mjs';
 import { tabStop } from '../probes.mjs';
@@ -9,22 +16,22 @@ import { api, scoped, send } from '../stack.mjs';
 
 /** @param {import('../fixtures.mjs').Fixtures} fixtures */
 export async function runSettings(fixtures) {
-  const { HOME, config, context, makeSeason, registry } = fixtures;
-  // ======================================================================== O · the four tabs
+  const { HOME, config, context, emptySeason, registry } = fixtures;
+  // ======================================================================== O · the five tabs
   //
-  // Einstellungen is four *routes*, each behind a `NavLink`, and not four buttons — so
+  // Einstellungen is five *routes*, each behind a `NavLink`, and not five buttons — so
   // `getByRole('button', { name: 'Kategorien' })` waits out its timeout against a page that is
   // working perfectly (docs/VERIFYING.md). The slugs are the half that survives: WP-54 renamed all
-  // four labels and moved two cards between the tabs, and every script keyed on a slug came
+  // the labels and moved two cards between the tabs, and every script keyed on a slug came
   // through that untouched while every script keyed on a label did not.
   //
   // Each tab is then asserted by a card only that tab renders. „The link marks itself current" on
   // its own is satisfied by a router that changed the URL and rendered nothing into the `<Outlet>`.
-  console.log('\nO · Die vier Reiter der Einstellungen');
+  console.log('\nO · Die fünf Reiter der Einstellungen');
   const C = scoped(config.id);
   const tabLink = (page, slug) => page.locator(`a[href="#/einstellungen/${slug}"]`);
 
-  const s = await open(context, '/dashboard');
+  const s = await open(context, '/');
   await pin(s, config.id, '/einstellungen/kategorien');
   // The redirect is asserted as a navigation, not as „the URL is this after a reload": `#/einstellungen`
   // has no page of its own, it is an index route that sends the window on to the first tab.
@@ -37,8 +44,8 @@ export async function runSettings(fixtures) {
 
   const tabs = s.locator('a[href^="#/einstellungen/"]');
   check(
-    'die vier Reiter sind Links',
-    (await shown(tabs)) && (await tabs.count()) === 4,
+    'die fünf Reiter sind Links',
+    (await shown(tabs)) && (await tabs.count()) === 5,
     `${await tabs.count()} Links`,
   );
   check(
@@ -48,6 +55,7 @@ export async function runSettings(fixtures) {
 
   for (const tab of [
     { slug: 'aufgaben', card: 'Automatische Aufgaben-Sortierung' },
+    { slug: 'typen', card: 'Name (Einzahl)' },
     { slug: 'kategorien', card: 'Dokument-Kategorien' },
     { slug: 'daten', card: 'Datenbank & Backups' },
     { slug: 'hilfe', card: 'Feedback & Diagnose' },
@@ -71,15 +79,13 @@ export async function runSettings(fixtures) {
 
   // ======================================================================== P · the editors write
   //
-  // Three editors share „Aufgaben & Übersicht" and all three write through the same guarded PATCH,
-  // so the assertion that means anything for each of them is the **stored** value: an editor that
+  // The editors on „Aufgaben & Übersicht" all write through the same guarded PATCH, so the
+  // assertion that means anything for each of them is the **stored** value: an editor that
   // renders its change and never sends it looks identical on screen, which is exactly the state
   // PGS-09 left the user in.
   //
   // `TaskSortEditor` has no „Speichern" — it writes on every interaction — so each step is polled
-  // for rather than slept on. The two „Zeitfenster" fields are asserted as a *pair*: they have sat
-  // on one tab since WP-54, they look alike, and each has to write its own key. „Both cards save"
-  // is also true of a page that writes one key twice.
+  // for rather than slept on.
   console.log('\nP · Die Editoren auf „Aufgaben & Übersicht“ schreiben wirklich');
   await tabLink(s, 'aufgaben').click();
   await s.waitForURL(/#\/einstellungen\/aufgaben$/, { timeout: 10_000 });
@@ -262,9 +268,7 @@ export async function runSettings(fixtures) {
   const dropped = await until(rules, (v) => v.length === 1);
   check('…und ✕ nimmt sie wieder heraus', ruleText(dropped) === 'status:asc', ruleText(dropped));
 
-  // Both „Zeitfenster" boxes are `type="number"` on this one tab since WP-54, which is why every
-  // selector here is scoped to its card — a bare `input[type="number"]` is ambiguous and so is
-  // „Speichern".
+  // Scoped to its card: „Speichern" is on more than one card of this tab.
   //
   // The gesture is „leeren, dann tippen", and that is the whole point of it: the draft is a
   // *string*, clamped on blur and on save rather than per keystroke, because clamping each
@@ -272,8 +276,6 @@ export async function runSettings(fixtures) {
   // the box and typing 60 stored 160, with no validation message (PGS-04). Select-all-and-type
   // never empties the field and passes against that defect.
   const attentionCard = cardWith(s, 'Aufgaben-Übersicht');
-  const eventCard = cardWith(s, 'Termine in der Übersicht');
-  check('beide Zeitfenster-Felder liegen auf diesem Reiter (WP-54)', (await s.locator('input[type="number"]').count()) === 2);
 
   await attentionCard.getByRole('button', { name: 'Bald fällig' }).click();
   const attentionBox = attentionCard.locator('input[type="number"]');
@@ -290,22 +292,10 @@ export async function runSettings(fixtures) {
   );
   check('…und der Knopf ist danach wieder stumpf', !(await attentionCard.getByRole('button', { name: 'Speichern' }).isEnabled()));
 
-  const eventBox = eventCard.locator('input[type="number"]');
-  await eventBox.click();
-  await eventBox.press('ControlOrMeta+a');
-  await eventBox.press('Backspace');
-  await eventBox.type('21');
-  await eventCard.getByRole('button', { name: 'Speichern' }).click();
-  const both = await until(() => api(C('/settings')), (v) => v.event_window_days === '21', 8000);
-  check(
-    '…die Termin-Karte schreibt ihren eigenen Schlüssel und lässt den anderen stehen',
-    both.event_window_days === '21' && both.attention_window_days === '60',
-    `Termine ${both.event_window_days}, Aufmerksamkeit ${both.attention_window_days}`,
-  );
-
   // ======================================================================== Q · the option lists
   //
-  // „Kategorien" is three `OptionsEditor`s over one settings key each. The interesting half is not
+  // „Kategorien" is three `OptionsEditor`s over one settings key each — Termin-Typen, Seiten-Status
+  // and Dokument-Kategorien. The interesting half is not
   // that a save lands but that a *refused* one does not: `validateOptions` is shared with the
   // column manager because the invariants belong to the option list rather than to the screen
   // editing it — bolted onto one call site, the other silently discarded the row (RTE-12).
@@ -432,7 +422,7 @@ export async function runSettings(fixtures) {
   // own fixture, not a promise of the app — `refetchOnWindowFocus` is on, so „it is not on screen
   // yet" is a state a stray focus event may end at any moment, and asserting it would be asserting
   // cache staleness as if it were an invariant.
-  const doomedSeason = await makeSeason('Löschziel');
+  const doomedSeason = await emptySeason('Löschziel');
   await s.reload();
   await ready(s);
   const doomedRow = seasonRows.filter({ hasText: doomedSeason.label });
@@ -500,76 +490,77 @@ export async function runSettings(fixtures) {
 
   // ======================================================================== R3 · the artist noun
   //
-  // R2's twin, one level down: „Künstler" is a word the user owns too, but per season, in the
-  // `labels` array. It used to be *two* words — `dash.artists` over the Übersicht's grid and
-  // `artist.kicker` over an artist's H1 — sharing a default and stored apart, so renaming either
-  // left the other saying „Künstler" and the rename looked broken (docs/DECISIONS.md, WP-84).
-  //
-  // The gesture under test is therefore the one the user has: the ✎ on the Übersicht. What is
-  // asserted is every *other* place the word has to arrive, none of which has a pencil of its own —
-  // if a later change re-points one of them at an id nobody renames, this goes red where a
-  // typecheck cannot.
+  // R2's twin, one level down: „Künstler" is a word the user owns too, but per season — it is the
+  // Künstler type's name and plural, renamed on „Seitentypen". What is asserted is every *other*
+  // place the word has to arrive, none of which has a field of its own; if a later change re-points
+  // one of them at a hardcoded noun, this goes red where a typecheck cannot. Name and plural are
+  // set to different words, so each place is also seen to read the right one.
   console.log('\nR3 · Ein umbenanntes „Künstler“ trägt über die Seiten');
-  const an = await open(context, '/dashboard');
-  await pin(an, config.id, '/dashboard');
-  const anWord = `Musiker ${RUN}`;
-  const anBox = an.locator('[data-label="dash.artists"]');
-  await anBox.hover().catch(() => {});
-  const anOpened = await clickIfThere(anBox.getByRole('button', { name: '„Künstler“ umbenennen' }));
-  await anBox.locator('input').first().fill(anWord);
-  await anBox.locator('input').first().press('Enter');
-  const anStored = await until(
-    () => api(C('/settings')),
-    (v) => (v.labels ?? []).some((r) => r.key === 'dash.artists' && r.label === anWord),
+  const an = await open(context, '/');
+  await pin(an, config.id, '/einstellungen/typen');
+  const kindOf = async () => {
+    const all = await api(C('/types'));
+    return Array.isArray(all) ? all : [];
+  };
+  const pageTypesBefore = await kindOf();
+  const artistType = pageTypesBefore.find((t) => t.key === 'kuenstler');
+  const anName = `Act ${RUN}`;
+  const anPlural = `Acts ${RUN}`;
+  await an.locator('[data-type-tab="kuenstler"]').click();
+  const detail = an.locator('[data-type-detail="kuenstler"]');
+  await detail.locator('[data-type-field="name"]').fill(anName);
+  await detail.locator('[data-type-field="name"]').press('Enter');
+  await until(kindOf, (v) => v.find((t) => t.key === 'kuenstler')?.name === anName, 8000);
+  await detail.locator('[data-type-field="plural"]').fill(anPlural);
+  await detail.locator('[data-type-field="plural"]').press('Enter');
+  const anStored = await until(kindOf, (v) => v.find((t) => t.key === 'kuenstler')?.plural === anPlural, 8000);
+  const others = (v) => v.filter((t) => t.key !== 'kuenstler').map((t) => `${t.key}:${t.name}/${t.plural}`).join(' | ');
+  const renamed = anStored.find((t) => t.key === 'kuenstler');
+  check(
+    '„Seitentypen“ schreibt Name und Mehrzahl auf den Künstler-Typ — und nur auf ihn',
+    renamed?.name === anName && renamed?.plural === anPlural && others(anStored) === others(pageTypesBefore),
+    `${renamed?.name} / ${renamed?.plural}`,
+  );
+
+  // The page header's kicker is the type's name, before the code badge.
+  await an.goto(`${UI}/#/p/21`);
+  await an.reload();
+  await ready(an);
+  const anKicker = await until(
+    () => an.locator('[data-page="21"] [data-kicker]').first().evaluate((el) => el.firstChild?.textContent ?? '').catch(() => ''),
+    (t) => t.trim() === anName,
     8000,
   );
+  check('…die Zeile über dem Künstlernamen folgt dem Namen', anKicker.trim() === anName, anKicker || 'keine Zeile');
+  const chips = await an.locator('[data-type-counts]').innerText().catch(() => '');
+  check('…der Typ-Zähler im Seitenbaum ebenso', chips.includes(anName) && !/Künstler/.test(chips), chips.replace(/\n/g, ' '));
+
+  // An untitled Unterseiten Bereich filtered to the type is titled by its plural — the root's.
+  await an.goto(`${UI}/#/`);
+  await an.reload();
+  await ready(an);
+  const rollup = await until(() => tile(an, 'kuenstler').textContent().catch(() => ''), (t) => (t ?? '').includes(anPlural), 8000);
+  check('…der Bereich auf der Wurzelseite heißt nach der Mehrzahl', (rollup ?? '').includes(`Alle ${anPlural}`), (rollup ?? '').slice(0, 80));
+
+  // The search groups pages by their type's plural.
+  const anSearch = an.locator('input[role="combobox"]');
+  await anSearch.fill('Nordlicht');
+  const group = await until(
+    () => an.locator('#gs-hits > div:has(#gs-hit-p21) > div').first().textContent().catch(() => ''),
+    (t) => (t ?? '').includes(anPlural),
+    8000,
+  );
+  check('…und die Suche gruppiert die Seite unter ihr', (group ?? '').includes(anPlural), group || 'keine Gruppe');
+  await an.keyboard.press('Escape');
+
+  // Leaving the rename in place would hand every later case a season whose „Künstler" is not
+  // „Künstler".
+  await send('PATCH', C(`/types/${artistType?.id ?? 0}`), { name: artistType?.name, plural: artistType?.plural });
+  const anCleared = (await kindOf()).find((t) => t.key === 'kuenstler');
   check(
-    'die ✎ auf der Übersicht schreibt genau eine Zeile, unter `dash.artists`',
-    anOpened && (anStored.labels ?? []).length === 1,
-    JSON.stringify(anStored.labels ?? null),
+    'die Umbenennung lässt sich zurücksetzen',
+    !!artistType && anCleared?.name === artistType.name && anCleared?.plural === artistType.plural,
+    `${anCleared?.name} / ${anCleared?.plural}`,
   );
-  // The search sits in the header, so it is on this page already — and it is the one surface that
-  // renames without being a heading at all.
-  const anPlaceholder = await until(
-    () => an.locator('input[role="combobox"]').getAttribute('placeholder'),
-    (v) => (v ?? '').startsWith(`Suchen … (${anWord},`),
-    5000,
-  );
-  check('…die Kopfzeilensuche nennt das neue Wort zuerst', (anPlaceholder ?? '').startsWith(`Suchen … (${anWord},`), anPlaceholder ?? 'kein Platzhalter');
-
-  // The artist page is the half that was broken. The kicker has no ✎ of its own any more, so this
-  // reads its text, not a pencil (docs/VERIFYING.md).
-  const anArtist = (await api(C('/artists')))[0];
-  if (check('Vorbedingung: die Saison hat einen Künstler zum Aufschlagen', anArtist != null, JSON.stringify(anArtist?.id ?? null))) {
-    await an.goto(`${UI}/#/artist/${anArtist.id}`);
-    await ready(an);
-    // `textContent`, not `innerText`: the kicker is CSS-uppercased, so `innerText` reads
-    // „MUSIKER …" and never matches the stored label (docs/VERIFYING.md).
-    const anKicker = await until(
-      () => an.locator('h1').locator('xpath=preceding-sibling::div[1]').first().textContent(),
-      (t) => (t ?? '').trim() === anWord,
-      8000,
-    );
-    check('…der Zeile über dem Künstlernamen folgt die Umbenennung', (anKicker ?? '').trim() === anWord, anKicker ?? 'keine Zeile');
-    check('…und sie trägt kein eigenes ✎ mehr', (await an.locator('[data-label="dash.artists"]').count()) === 0);
-    // The layout menu composes its heading from the same id — the one artist-page surface that
-    // used to read `artist.kicker` and would silently keep doing so. „⌂ Layout" is gated on edit
-    // mode (`{arranging && layoutAction?.(…)}`), so the ✎ comes first.
-    await an.getByRole('button', { name: '✎ Bereiche bearbeiten' }).click();
-    await an.getByRole('button', { name: 'Layout' }).first().click();
-    // The menu's first div is its heading, and it is CSS-uppercased like the kicker — so this
-    // reads `textContent` too rather than the `LAYOUT · MUSIKER …` that `innerText` returns.
-    const anMenu = an.locator('[role="menu"]').first();
-    const anHeading = (await shown(anMenu)) ? ((await anMenu.locator('div').first().textContent()) ?? '') : '';
-    check('…und „Layout · …“ nennt es auch', anHeading.trim() === `Layout · ${anWord}`, anHeading.trim() || 'kein Menü');
-    await an.keyboard.press('Escape');
-    await an.getByRole('button', { name: '✓ Fertig' }).click();
-  }
-
-  // Leaving the override in place would hand every later case a season whose „Künstler" is not
-  // „Künstler"; the empty write is also the reset path, so clearing it is a second assertion.
-  await send('PATCH', C('/settings'), { labels: [] });
-  const anCleared = await api(C('/settings'));
-  check('eine leere Liste setzt die Umbenennung zurück', (anCleared.labels ?? []).length === 0, JSON.stringify(anCleared.labels ?? null));
   await an.close();
 }

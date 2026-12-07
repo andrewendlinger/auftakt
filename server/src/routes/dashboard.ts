@@ -1,50 +1,38 @@
 import { Router } from 'express';
 import { doneStatusValue, getDb } from '../db';
-import { listTasks, upcomingEvents } from '../lib/queries';
+import { attentionDays, attentionTasks, ownTaskCounts, statsOver, upcomingEvents, type TaskStats } from '../lib/overview';
+import { livePage, treeIndex } from '../lib/pages';
+import { belowParam, numParam as num } from '../lib/query';
 
 export const dashboardRouter = Router();
 
-dashboardRouter.get('/', (_req, res) => {
+/**
+ * GET /api/dashboard?page_id=&below=1 — a page's overview data (SPEC §5): Statistik, Braucht
+ * Aufmerksamkeit and „Nächste Termine" over the page, or with `below` its roll-up scope; no
+ * `page_id` is the root. `cards` is independent of `below`: the task stats of every page an
+ * Unterseiten Bereich of this page can show (its roll-up scope), each over that page's own roll-up.
+ */
+dashboardRouter.get('/', (req, res) => {
   const db = getDb();
-  const artists = db
-    .prepare('SELECT * FROM artists WHERE deleted_at IS NULL ORDER BY sort_order ASC, name ASC')
-    .all() as Array<{ id: number }>;
-
-  const projCounts = db
-    .prepare(
-      'SELECT artist_id AS aid, COUNT(*) AS n FROM projects WHERE deleted_at IS NULL GROUP BY artist_id',
-    )
-    .all() as Array<{ aid: number; n: number }>;
-
+  const root = (db.prepare('SELECT id FROM pages WHERE parent_id IS NULL').get() as { id: number }).id;
+  const page = livePage(db, num(req.query.page_id) ?? root);
+  const tree = treeIndex(db);
+  const scope = belowParam(req.query.below) ? tree.scope(page.id) : [page.id];
   const done = doneStatusValue(db);
-  const tasks = listTasks(db, { scope: 'live' }) as Array<{
-    status: string;
-    resolved_artist_id: number | null;
-  }>;
+  const days = attentionDays(db);
+  const own = ownTaskCounts(db, done, days);
 
-  // Counted off the list this badge sits above, not off a second query. The separate one joined
-  // projects without a deleted_at test and applied neither the parent-live filter nor the archive
-  // condition, so an artist card counted open tasks of a soft-deleted project that the list below
-  // it no longer showed. Deriving it here makes the two agree by construction.
-  const openMap = new Map<number, number>();
-  for (const t of tasks) {
-    if (t.status === done || t.resolved_artist_id == null) continue;
-    openMap.set(t.resolved_artist_id, (openMap.get(t.resolved_artist_id) ?? 0) + 1);
+  const cards: Record<number, TaskStats & { children: number }> = {};
+  for (const id of tree.scope(page.id)) {
+    if (id !== page.id) cards[id] = { ...statsOver(own, tree.scope(id)), children: tree.children(id).length };
   }
 
-  const projMap = new Map(projCounts.map((r) => [r.aid, r.n]));
-
-  const cards = artists.map((a) => ({
-    ...a,
-    project_count: projMap.get(a.id) ?? 0,
-    open_task_count: openMap.get(a.id) ?? 0,
-  }));
-
-  // One unsliced list, dateless events first. Where „Danach" begins is a presentation decision the
-  // client makes from `event_window_days`; the server no longer has a window to disagree with it.
   res.json({
-    artists: cards,
-    upcoming: upcomingEvents(db),
-    tasks,
+    page_id: page.id,
+    scope,
+    stats: statsOver(own, scope),
+    attention: attentionTasks(db, scope, done, days),
+    upcoming: upcomingEvents(db, scope),
+    cards,
   });
 });

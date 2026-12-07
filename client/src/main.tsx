@@ -5,11 +5,11 @@ import { QueryCache, QueryClient, QueryClientProvider, focusManager } from '@tan
 import './index.css';
 import { ApiError } from './api/client';
 import { coalesced, onBroadcast } from './lib/broadcast';
-import { reportError } from './lib/errors';
+import { isNotFound, reportError } from './lib/errors';
 import { errorParts, logAppEvent } from './lib/logEvent';
 import { signalFailed } from './boot';
 import { installTypedArrows } from './lib/typedArrows';
-import { Layout } from './components/Layout';
+import { Layout, LegacyRedirect, PageRoute, Padded } from './components/Layout';
 import { AnnouncementOverlay } from './components/AnnouncementOverlay';
 import { BootReady } from './components/BootReady';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -17,11 +17,10 @@ import { GlobalErrorSurface } from './components/GlobalErrorSurface';
 import { ToastProvider } from './components/Toast';
 import { UndoProvider } from './components/UndoProvider';
 import { LandingPage } from './pages/LandingPage';
-import { NotFound } from './pages/NotFound';
-import { Dashboard } from './pages/Dashboard';
-import { ArtistPage } from './pages/ArtistPage';
-import { ProjectPage } from './pages/ProjectPage';
 import { ArchivePage } from './pages/ArchivePage';
+import { NotFound } from './pages/NotFound';
+import { LegacyPrintRedirect, PrintView } from './pages/PrintView';
+import { TrashPage } from './pages/TrashPage';
 import {
   SettingsPage,
   SettingsTasksTab,
@@ -29,8 +28,7 @@ import {
   SettingsDataTab,
   SettingsHelpTab,
 } from './pages/SettingsPage';
-import { PrintArtist } from './pages/PrintArtist';
-import { PrintProject } from './pages/PrintProject';
+import { SettingsTypesTab } from './components/page/TypeEditor';
 
 const queryClient = new QueryClient({
   queryCache: new QueryCache({
@@ -38,6 +36,7 @@ const queryClient = new QueryClient({
     // story — it renders an ErrorState with a retry — but a background refetch has no such
     // surface, so a season switch or a stopped server silently left stale rows in place.
     onError: (err, query) => {
+      if (query.meta?.pageScoped && isNotFound(err)) return;
       if (query.state.data !== undefined) reportError(err, 'Daten konnten nicht aktualisiert werden.');
     },
   }),
@@ -181,23 +180,31 @@ createRoot(document.getElementById('root')!).render(
             <ErrorBoundary>
               <Routes>
                 <Route element={<Layout />}>
-                  <Route index element={<LandingPage />} />
-                  <Route path="dashboard" element={<Dashboard />} />
-                  <Route path="artist/:id" element={<ArtistPage />} />
-                  <Route path="project/:id" element={<ProjectPage />} />
-                  <Route path="archiv" element={<ArchivePage />} />
-                  <Route path="einstellungen" element={<SettingsPage />}>
-                    <Route index element={<Navigate to="/einstellungen/aufgaben" replace />} />
-                    <Route path="aufgaben" element={<SettingsTasksTab />} />
-                    <Route path="kategorien" element={<SettingsCategoriesTab />} />
-                    <Route path="daten" element={<SettingsDataTab />} />
-                    <Route path="hilfe" element={<SettingsHelpTab />} />
+                  <Route index element={<PageRoute />} />
+                  <Route path="p/:id" element={<PageRoute />} />
+                  <Route path="artist/:id" element={<LegacyRedirect kind="artist" />} />
+                  <Route path="project/:id" element={<LegacyRedirect kind="project" />} />
+                  <Route path="dashboard" element={<Navigate to="/" replace />} />
+                  <Route element={<Padded />}>
+                    <Route path="saisons" element={<LandingPage />} />
+                    <Route path="einstellungen" element={<SettingsPage />}>
+                      <Route index element={<Navigate to="/einstellungen/aufgaben" replace />} />
+                      <Route path="aufgaben" element={<SettingsTasksTab />} />
+                      <Route path="typen" element={<SettingsTypesTab />} />
+                      <Route path="kategorien" element={<SettingsCategoriesTab />} />
+                      <Route path="daten" element={<SettingsDataTab />} />
+                      <Route path="hilfe" element={<SettingsHelpTab />} />
+                    </Route>
+                    <Route path="archiv" element={<ArchivePage />} />
+                    <Route path="papierkorb" element={<TrashPage />} />
+                    {/* Under Layout so the header navigation stays reachable from a dead link. */}
+                    <Route path="*" element={<NotFound />} />
                   </Route>
-                  {/* Under Layout so the header navigation stays reachable from a dead link. */}
-                  <Route path="*" element={<NotFound />} />
                 </Route>
-                <Route path="print/artist/:id" element={<PrintArtist />} />
-                <Route path="print/project/:id" element={<PrintProject />} />
+                {/* Outside Layout: the sheet is the whole window, and what it saves as a PDF. */}
+                <Route path="print/p/:id" element={<PrintView />} />
+                <Route path="print/artist/:id" element={<LegacyPrintRedirect kind="artist" />} />
+                <Route path="print/project/:id" element={<LegacyPrintRedirect kind="project" />} />
               </Routes>
               {/* A sibling of <Routes>, not a route: it has to survive navigation, and it is not
                   a page. Inside ErrorBoundary so a defect in it lands on the German fallback

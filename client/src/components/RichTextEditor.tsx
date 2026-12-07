@@ -782,7 +782,7 @@ function TextColorPicker({ editor, color }: { editor: Editor; color: string | nu
   /**
    * The shortcut toggles, from either side of the focus boundary. In the text it reaches TipTap's
    * keymap, which fires `TEXT_COLOR_EVENT` here. Once the menu owns focus the keymap never sees it,
-   * so the menu's `onKeyDown` answers and stops the key — otherwise `GlobalSearch`'s window listener
+   * so the menu's `onKeyDown` answers and stops the key — otherwise a window-level shortcut listener
    * takes it, focus leaves `rootRef`, and the note commits and unmounts.
    */
   useEffect(() => {

@@ -5,31 +5,25 @@ import { formatEventWhen, weekdayShort } from '../lib/dates';
 import { ArrowLeftIcon } from './icons';
 
 /**
- * Shared chrome for the print sheets (`#/print/artist/:id`, `#/print/project/:id`).
- * These routes live outside `Layout`, so everything the sheet shows is in here — including,
- * since WP-71, the way back off it.
+ * Shared chrome for the Ein-Pager (`#/print/p/:id`). The route lives outside `Layout` — no header,
+ * no season switcher, and the packaged app has no browser chrome — so the sheet carries its own
+ * way back (WP-71); `PrintFallback` does the same for a sheet that could not be built.
  *
- * **The sheet used to be a dead end.** Its only control was the print button; the routes sit
- * outside `Layout`, so there is no header, no Breadcrumbs and no season switcher, and the
- * packaged app has neither browser chrome nor a „Zurück" in its menu. A customer who opened an
- * Ein-Pager could reach the app again only by quitting it — which is what they reported, and what
- * `PrintFallback` below had already reasoned out for the *error* case while the working sheet
- * kept the defect.
- *
- * `back` is the page the sheet was built from and `title` its subject. Both are passed in rather
- * than derived from the URL: `PrintArtist` and `PrintProject` already resolve their own `:id` and
- * validate it with `isValidId`, and a second parser here would be a place for the two to
- * disagree — a back link pointing at `#/project/NaN` is exactly the dead end this removes.
+ * `back` and `title` are passed in rather than derived from the URL: the route already resolves
+ * and validates its `:id`, and a second parser here could disagree with it.
  */
 export function PrintPage({
   back,
   title,
+  controls,
   children,
 }: {
-  /** Where the sheet came from — `/artist/:id` or `/project/:id`, never the start page. */
+  /** Where the sheet came from — the page it prints. */
   back: string;
   /** The sheet's subject: names the target in the tooltip, and the file in the save dialog. */
   title: string;
+  /** Screen-only options between the two buttons — „mit Unterseiten". */
+  controls?: ReactNode;
   children: ReactNode;
 }) {
   return (
@@ -48,7 +42,9 @@ export function PrintPage({
           <ArrowLeftIcon />
           Zurück
         </Link>
+        {controls}
         <button
+          data-save-pdf
           onClick={() => saveAsPdf(title)}
           className="rounded-lg bg-neutral-900 px-4 py-2 text-sm font-medium text-white"
         >
@@ -122,9 +118,9 @@ export function PrintHeader({
   kicker: string;
   title: string;
   image?: string | null;
-  /** Pills shown above the title — the project sheet's code and status. */
+  /** Pills shown above the title — the page's code and status. */
   badges?: ReactNode;
-  /** Markdown subtitle: artist notes or project description. */
+  /** Markdown subtitle: the page's notes. */
   children?: ReactNode;
 }) {
   return (
@@ -157,7 +153,7 @@ export function Empty() {
   return <p className="text-sm text-neutral-400">—</p>;
 }
 
-/** The contacts table of both sheets — name, role, e-mail, phone, no header row. */
+/** A contacts table — name, role, e-mail, phone, no header row. */
 export function PrintContacts({ contacts }: { contacts: Contact[] }) {
   if (contacts.length === 0) return <Empty />;
   return (
@@ -177,16 +173,15 @@ export function PrintContacts({ contacts }: { contacts: Contact[] }) {
 }
 
 /**
- * The events list of both sheets. `showProjectCode` is the only difference between them: the
- * artist sheet spans every project and needs the `[NQ1]` tag to say which, the project sheet
- * would print its own code on every row.
+ * A Termine list. `showCode` tags each row with its page's code — for a roll-up, where the rows
+ * come from several pages; a page's own list would print its own code on every row.
  */
 export function PrintEvents({
   events,
-  showProjectCode = false,
+  showCode = false,
 }: {
-  events: EventItem[];
-  showProjectCode?: boolean;
+  events: Array<EventItem & { code?: string | null }>;
+  showCode?: boolean;
 }) {
   if (events.length === 0) return <Empty />;
   return (
@@ -198,8 +193,8 @@ export function PrintEvents({
           </span>
           <span>
             <span className="font-medium">{e.title}</span>
-            {showProjectCode && e.project_code ? (
-              <span className="ml-1 text-neutral-400">[{e.project_code}]</span>
+            {showCode && e.code ? (
+              <span className="ml-1 text-neutral-400">[{e.code}]</span>
             ) : (
               ''
             )}

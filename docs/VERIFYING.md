@@ -16,7 +16,8 @@ listed because each one costs half an hour to rediscover.
 npm run demo          # rebuild .demo and start Express :4317 + Vite :5317
 ```
 
-Then drive `http://localhost:5317/#/artist/1`, `#/project/1`, `#/archiv`, `#/einstellungen`.
+Then drive `http://localhost:5317/#/p/21` (artist 1's page), `#/p/1` (project 1's), `#/saisons`,
+`#/archiv`, `#/papierkorb`, `#/einstellungen`.
 Use headless Playwright or curl — **not** `npm run electron:dev`, which opens a real window on the
 user's desktop.
 
@@ -34,6 +35,19 @@ manager or the editor, to a delete or a reorder, to anything under `#/einstellun
 dialog's keyboard behaviour or the search overlay, and to anything that lays out narrow or
 prints; it is not a substitute for the passes below.
 
+**Beside a running demo, use the built mode.** `CHECK_BROWSER_SERVE=built CHECK_BROWSER_PORT=<n>
+npm run check:browser -- --only tree,moves` builds the client into `.demo-<n>-client`, seeds
+`.demo-<n>` (`AUFTAKT_DEMO_SLOT`) and serves both from the real server on `:<n>` — no `:5317`, no
+`.demo`, so it runs beside `npm run demo` and beside another built run on another port. It is
+dev-only; CI runs the Vite path. `--only` also runs the files whose helpers the selection reads
+(`needs` in the runner's `SCENARIOS`), and a subset is never held to `EXPECTED_CHECKS`. A thrown
+file is one failed check, `<file>.mjs ran to its end`, and the run goes on to the next file.
+`CHECK_BROWSER_TIMEOUT=<ms>` caps Playwright's 30 s default timeout in every context, so a run
+against a surface that has moved fails each step fast; explicit `timeout`s in a call stay as they
+are. The v1 baseline took 51 minutes uncapped, mostly waiting out those 30 s.
+`CHECK_BROWSER_CPU_THROTTLE=<rate>` (4–6) slows every window's renderer by CDP so a Mac loses the
+races CI loses — measure a flake fix with it, before and after (see „An unthrottled local run").
+
 **Where a case letter lives.** Comments across the repo cite the gate's areas as `case A` …
 `case AX`; this table is the index that resolves them. The authoritative range is each file's
 own head line in `scripts/check-browser/cases/` — a new surface adds a file there and a row
@@ -42,11 +56,11 @@ here.
 | file | areas | covers |
 |---|---|---|
 | `seasons.mjs` | A–E | the season matrix in two windows, and the export that carries it |
-| `tasks.mjs` | F–H | the three core paths: a task, a column, the editor |
-| `records.mjs` | I–K | deleting a record, and reordering by the ⠿ |
-| `render.mjs` | L–N4 | the two pure render assurances: the smallest window, and paper |
-| `settings.mjs` | O–R2 | the four Einstellungen tabs and what they write |
-| `keyboard.mjs` | S–T | the keyboard contract and the search overlay |
+| `tasks.mjs` | F, H | a task and the editor (G, the global column, is retired) |
+| `records.mjs` | I–K | deleting a page, and reordering by the ⠿ (I2 is retired) |
+| `render.mjs` | L–N5 | the smallest window, and paper — N5 is the Ein-Pager |
+| `settings.mjs` | O–R3 | the Einstellungen tabs and what they write |
+| `keyboard.mjs` | S–T2 | the keyboard contract, the search overlay and its groups |
 | `electron.mjs` | U–U2 | the two Electron surfaces, against a recording bridge stub |
 | `announcements.mjs` | V | the announcement overlay (WP-63) |
 | `subtasks.mjs` | W–Z | the task tree |
@@ -54,8 +68,15 @@ here.
 | `images.mjs` | AD–AG | images in the text |
 | `archive.mjs` | AH–AK | the archive and its boundary |
 | `columns.mjs` | AL–AO | the custom column types |
-| `landing.mjs` | AP–AS | the landing page and its two conflicting blobs |
-| `reorder.mjs` | AT–AX | the reorderable surfaces |
+| `landing.mjs` | AP–AS | the season landing page (`#/saisons`) and its two conflicting blobs |
+| `reorder.mjs` | AT–AW | the reorderable surfaces (AX is retired) |
+| `routes.mjs` | AY | the old URLs and where they land |
+| `tree.mjs` | AZ–BA | the sidebar's page tree, read and written |
+| `grid.mjs` | BB–BF | the page grid: edit mode, move, resize, catalog, removal, Gruppe |
+| `templates.mjs` | BG–BI | the template marker, adopting a layout, the type editor |
+| `moves.mjs` | BJ–BN | moving items, Bereiche and pages inside a season, and references |
+| `transfer.mjs` | BO–BR | „Neue Saison" and every move or copy into another season |
+| `trash.mjs` | BS–BT | the Papierkorb by batch: the list, restore and purge |
 
 **The second committed gate is `npm run check:boot`** (WP-61c) — the boot gesture exists only in a
 built bundle, which is the one surface `check:browser` deliberately cannot reach, so this one
@@ -65,9 +86,11 @@ runs happily beside a live `npm run demo`. Run it after anything in the overlay 
 `client/index.html` — the watchdog's constants, the phases, the report's fields — and after a
 change to the caps in `electron/appLog.ts`, which it reads.
 
-**The Übersicht is `#/dashboard`. `#/` is the season landing page** — a different screen with no
-task tiles and no „Nächste Termine". Asserting dashboard content against `#/` fails against
-working code. The print sheets are `#/print/artist/:id` and `#/print/project/:id`.
+**`#/` is the season's root page (page 20, „Demofest 2026"), and every page is `#/p/:id`.** The
+season landing page moved to `#/saisons`. The old URLs still resolve and `replace` the history
+entry: `#/dashboard` → `#/`, `#/artist/:id` and `#/project/:id` → `#/p/<page>` by the page's
+`origin` (`artist:1` → 21, `project:1` → 1), and the print sheets likewise →
+`#/print/p/:id`. So assert a legacy URL with `waitForURL`, and expect Back not to return to it.
 
 ### Before believing any result
 
@@ -169,19 +192,19 @@ the flows it drives, this file covers the app. Nothing below is retired by it �
 verified by hand, and the gate itself is written from this list.
 
 - **How a page was *reached* changes what a delete on it does.** „Daten konnten nicht aktualisiert
-  werden. (not found)" after deleting an artist reproduces when the page was reached by a
-  client-side navigation (dashboard → artist card → „✎ Bearbeiten" → delete) and **not** when the
-  same page was opened with `page.goto('#/artist/4')`, which is how a script naturally writes it.
-  `navigate()` is a React Router transition, so the unmount races a DELETE that takes ~2 ms against
-  localhost, and the two routes in lose that race at different rates. A repro that only ever
-  `goto`s the page under test reports the bug fixed while a user hits it on the first click. Drive
-  the navigation the user drives — and read `useUndoableDelete`'s `gone` before assuming a stray
-  404 during a delete is a server bug.
-- **`getByRole('button', { name: 'Löschen' })` is ambiguous on any page with tasks on it.** The
-  task table's row 🗑 carries `title="Löschen"`, so it takes the accessible name too — on a project
-  page that is four matches, and the one you want (the edit dialog's footer button, WP-34) is only
-  one of them. Scope to the dialog: every `Modal` is a `div.fixed.inset-0`, and the topmost is the
-  last of them. The same scoping is what makes „Löschen" reachable inside *two stacked* dialogs.
+  werden. (not found)" after a delete reproduced when the page was reached by a client-side
+  navigation and **not** when it was opened with `page.goto(…)`, which is how a script naturally
+  writes it: `navigate()` is a React Router transition, and the unmount raced a DELETE that takes
+  ~2 ms against localhost. The page delete now leaves for the parent *before* it sends the DELETE
+  (Seitenbaum trap 20); case I still clicks its way in — sidebar row, then Unterseiten card — so a
+  regression of that order stays reachable. Read `useUndoableDelete`'s `gone` before assuming a
+  stray 404 during a delete is a server bug.
+- **`getByRole('button', { name: 'Löschen' })` is ambiguous on any page with items on it.** Every
+  row's 🗑 — task, contact, link, Termin — carries `title="Löschen"` and takes the accessible name.
+  A page's own delete is none of them: it is `[data-delete-page]` in the page bar (the ⋯ menu has
+  no delete), and its confirm's button is `[data-confirm-delete]` „In den Papierkorb". Inside a
+  dialog, scope to it: every `Modal` is a `div.fixed.inset-0`, and the topmost is the last of them.
+  The same scoping is what makes a button reachable inside *two stacked* dialogs.
 - **Toasts stack, and they hold for 6 s — which is longer than a script takes to do the next
   thing.** So `getByRole('button', { name: 'Rückgängig' }).first()` can be an *earlier* operation's
   undo still sitting on screen, and clicking it reverts the wrong row while every visible signal
@@ -530,15 +553,17 @@ verified by hand, and the gate itself is written from this list.
 - **The demo seeds several seasons** (three at the time of writing) and their ids shift as
   fixtures accumulate. Create your own fixture season over the API and use the returned id;
   a hardcoded "season 2" assertion matches a different database on every run.
-- **A *copied* season keeps every row id, which is what makes the fixture facts below usable in
-  one.** `copyRows` carries `id`, so „project 2 has 3 tasks" and „artist 3 reaches 14" hold inside
-  a copy, and a scenario that mutates rows can therefore run in its own season instead of on the
-  shared demo. Two riders. The copy drops soft-deleted rows (`deleted_at IS NULL` per row), so the
-  new season's Papierkorb starts **empty** — which is what lets `/api/deleted` be read by type
-  rather than by name — and a subtask whose parent stayed behind arrives as a root task. And the
-  copy is a snapshot of the season *as it is at that moment*: take it before anything has written,
-  or an earlier step's fixture rides along and the documented counts drift (a task added to
-  project 2 makes its confirm read „4 Aufgaben", which looks exactly like a broken cascade).
+- **A fixture season is a clone of HOME, ids and all — by export → import, never by `copyFrom`.**
+  v2 ignores `copyFrom` (the season comes up empty), and „Neue Saison" copies get fresh ids and
+  open tasks only. The runner's `cloneSeason(what)` exports HOME once (`POST /api/backup/export
+  {path}`), then per fixture `POST /api/seasons {label}` → `POST /api/backup/import?season=<id>
+  {path}` → `PATCH /api/pages/<root>?season=<id> {name: label}`. Every fixture fact below holds
+  inside a clone — and, unlike a v1 copy, so do the Papierkorb, the archive and the orphan: a
+  clone's `/api/deleted` starts with HOME's eleven batches, so find a batch by its label, never as
+  „the only one". The import skips the purge on open, so a clone's Papierkorb is HOME's as seeded.
+  Take clones in the prologue, before anything writes, or an earlier case's rows ride along.
+  Each import leaves `season-<id>.db.pre-import-….bak` beside the DB; `.demo*` is rebuilt every run.
+  `emptySeason(what)` is the other kind: a root page and nothing else.
 - **Focus-refetch never fires between two visible Electron windows on `visibilitychange`** — the
   client wires React Query's `focusManager` to real `focus` events instead. Headlessly, trigger it
   with `window.dispatchEvent(new Event('focus'))`, and remember `staleTime: 5_000`: a focus inside
@@ -567,14 +592,12 @@ verified by hand, and the gate itself is written from this list.
   the page behind it, so `.first()` silently addresses the wrong field and the dialog looks
   unresponsive. `div.max-h-\[calc\(100vh-5rem\)\]` is `Modal`'s own card; `.last()` of those is
   the topmost dialog.
-- **An event row is `li.group` and its edit button is `[title="Bearbeiten"]` — neither is unique to
-  events.**
-  Contact rows are `li.group` too, and the same `[title="Bearbeiten"]` button sits on every
-  contact, link and document row, so on an artist page an unscoped selector picks whichever card
-  the layout puts first. Scope to the section: `[data-section="termine"] li.group` (the arranger
-  stamps `data-section` outside arrange mode as well). Clicking the title text does nothing — only
-  the button opens the editor. „Neuer Termin" is reached through the `+ Termin` button in the
-  „Wichtige Termine" card, not a global one.
+- **An event row is `[data-event="<id>"]`, but its edit button `[title="Bearbeiten"]` is not unique
+  to events.** The same button sits on every contact and link row, and contact rows are `li.group`
+  too, so an unscoped selector picks whichever Bereich the layout puts first. Scope to the Bereich
+  (`tile(page, 'termine')`, or `[data-bereich="<key>"]` inside a Gruppe) or to the row. A rolled-up
+  row has no edit button at all, and clicking a title does nothing — only the button opens the
+  editor. „+ Termin" sits in the Termine Bereich's header; there is no global one.
 - **A `type="date"` or `type="time"` box is three tab stops, not one** — the native picker tabs
   through its own segments. Getting from Titel to the Notizen text in the event dialog takes 17
   presses, so a fixed-length tab walk silently ends up *inside* a picker and reads as a broken tab
@@ -590,8 +613,9 @@ verified by hand, and the gate itself is written from this list.
   in it. `-1` is then the one answer that matters — focus on `<body>`, on the page behind the
   backdrop, or in a portal are all „the trap let go" — and every WP-42 promise becomes a number:
   index 0 is always the header's ✕, so „the dialog focused its first *field*" is 1, and „the
-  forward wrap skipped the ✕" is a cycle that never returns to 0. On the artist dialog the walk is
-  `2 3 4 5 6 7 1`; a *confirm* has no tabbable in its body, so its wrap goes to the ✕ (`1 2 0 1`)
+  forward wrap skipped the ✕" is a cycle that never returns to 0. On the „Neuer Kontakt" dialog
+  (`#/p/21` → „+ Kontakt") the walk is `2 3 4 5 1` — „Speichern" is disabled until a name is in,
+  so it is not a stop; a *confirm* has no tabbable in its body, so its wrap goes to the ✕ (`1 2 0 1`)
   and only the record dialogs wrap to the first field.
 - **The topmost card is the *last* `.fixed.inset-0 > div`, and the topmost `.fixed.inset-0` is
   often not a dialog at all.** A `Modal` opened out of another one is rendered *inside* it
@@ -600,6 +624,17 @@ verified by hand, and the gate itself is written from this list.
   a bare `div.fixed.inset-0` with no card in it, off `document.body`: while a pill menu is open
   `topDialog(page)` is *that layer*, so scope to `.first()` there. The count going 1 → 2 on
   opening a pill is the tell.
+- **A dialog opened in a tile can be found and still be under something.** It is rendered in the
+  tile's DOM (Seitenbaum trap 8), so a tile that forms a stacking context confines it there: with a
+  resting `z-index` on every tile, the sticky page bar (`z-30`) lay over the dialog's header and the
+  ✕ under it, and a click on the ✕ timed out as „intercepts pointer events". Hit-test the control
+  (`document.elementFromPoint` at its centre is the control or inside it) before clicking it, so
+  the failure reads as what it is.
+- **A row's ✎/🗑/swatch take no click until the row is hovered.** They sit in `HOVER_ACTIONS`, an
+  overlay that is `pointer-events-none` until `group-hover`, and Playwright hit-tests *before* it
+  moves the mouse — so `click()` on a Termin's „Bearbeiten" times out as „<span> intercepts pointer
+  events" (the label under it) against working code, and `force` would click the label instead.
+  Hover the row first: `rowAction(row, selector)` in `browser.mjs`.
 - **Do not wait for a dialog by its heading when the card behind it carries the same words.**
   „Feedback & Diagnose" is the card's `<h2>` and the dialog's `<h3>`, so
   `getByRole('heading', { name: 'Feedback & Diagnose' })` is a strict-mode violation that reads as
@@ -607,8 +642,8 @@ verified by hand, and the gate itself is written from this list.
 - **A tab walk that reaches a rich-text field never leaves it.** The editor's keymap handles Tab
   (WP-49 indents with it), so a walk through the Termin dialog stops moving at Notizen and every
   further press reports the same element — which reads as a broken tab order. Walk a dialog
-  *without* an editor when the assertion is about the cycle (the Künstler dialog is the clean one:
-  ✕, Name, Bild wählen, Farbe, Hex, Löschen, Abbrechen, Speichern).
+  *without* an editor when the assertion is about the cycle (the „Neuer Kontakt" dialog is the clean
+  one: ✕, Name, Rolle, E-Mail, Telefon, Abbrechen — plus „Speichern" once a name is in).
 - **React sets `value` as a *property***, so `input[value="…"]` never matches; address a focused
   field as `input:focus`. Since WP-42 *every* dialog autofocuses its first field, so `input:focus`
   is only unambiguous scoped to the dialog card — or outside any dialog, where an `InlineInput`
@@ -702,24 +737,24 @@ verified by hand, and the gate itself is written from this list.
   the honest assertion is the comparison itself: read `getComputedStyle` on the `<tr>` and
   require the cell's `color` to equal it.
 - **`input[placeholder*="Aufgabe"]` matches the global search box, not the task composer** — the
-  search placeholder is „Suchen … (Künstler, Projekte, Aufgaben, Termine, Kontakte)" and it comes
-  first in the DOM, so `.first()` types into the header and the table never changes. Anchor it:
-  `input[placeholder^="Neue Aufgabe"]`, or `^="Neue allgemeine Aufgabe"` on the Übersicht.
+  search placeholder is „Suchen … (Seiten, Aufgaben, Termine, Kontakte, Dokumente)" and it comes
+  first in the DOM, so `.first()` types into the header and the table never changes. Anchor it and
+  scope it to the Bereich — a page may hold more than one Aufgaben Bereich:
+  `tile(page, 'aufgaben').locator('input[placeholder^="Neue Aufgabe"]')`.
 - **The task title cell also carries the subtask counter** („Requisiten sichten\n0/3"), so an
   `innerText` comparison needs the first line only.
 - **A column header's `innerText` is neither the column's name nor only its name.** The header is
   CSS-uppercased and prefixed with the column's icon, so „Abgabe" reads back as „📆 ABGABE" — an
   equality test against the name fails on a table that is rendering it correctly. Case-fold and test
-  for containment. `table thead th` also spans *every* table on the page, and on an artist or
-  project page the Besetzung table („Position", „Person") comes first, so a positional read of that
-  list is not the task table's.
+  for containment. `table thead th` also spans *every* table on the page, and on `#/p/1` the
+  note's Markdown table („Position", „Person") comes first, so a positional read of that list is
+  not the task table's.
 - **A row located by its title stops matching the moment that title is being edited.** React sets
   `value` as a property, so an open `InlineInput` has no text — `locator('tr').filter({ hasText:
   title })` resolves to nothing and every follow-up call waits out its timeout while the editor is
   right there on screen. Anchor the row on something that stays rendered (its Bereich pill, its
   comment) and address the cells by `td` index; `td` 0 is the tree gutter, so with the demo's
-  columns Fällig is 3 and Abgabe 8. `#/artist/1` has one more column („Freigabe") but it sits
-  *after* those, so both indices still hold there.
+  columns Fällig is 3 and Abgabe 8 on every page, „Freigabe" (9) sitting after both.
 - **Typing one segment into a *filled* date cell does not produce a half-typed date** — it replaces
   that segment and the value stays complete, so a check for „Enter must not commit" passes
   vacuously against working code and would pass against the bug too. Reproduce it in an **empty**
@@ -755,7 +790,7 @@ verified by hand, and the gate itself is written from this list.
   has moved since the explicit scroll — a background refetch committing, which is exactly what a
   loaded runner produces — the click has something to scroll, opens the popover, and the queued
   event then reaches `useAnchoredPopover`'s capture-phase listener, which closes the menu the same
-  click opened. Measured on `#/project/2` with the move injected (`window.scrollBy(0, -160)`
+  click opened. Measured on `#/p/2` with the move injected (`window.scrollBy(0, -160)`
   between the two scrolls): `listbox+` at 1104 ms, `scroll` (document) at 1105 ms, `listbox-` at
   1111 ms — **4 of 12 runs**, the rate the `browser` job showed on 2026-08-26. Which wait after it
   reports the damage is a coin toss, so one close wears three faces — „Menü false", „Menü true,
@@ -784,7 +819,7 @@ verified by hand, and the gate itself is written from this list.
   behind it. Reach a late column with `scrollIntoViewIfNeeded` and the wrapper is at its right-hand
   end; the narrowing then forces the browser to pull `scrollLeft` back into range, and **that
   clamp is dispatched as a `scroll` event**, which `useAnchoredPopover` used to read as „the user
-  scrolled". Measured on `#/project/2` with nothing injected: `editor-` at 217 ms, `scroll`
+  scrolled". Measured on `#/p/2` with nothing injected: `editor-` at 217 ms, `scroll`
   (wrapper, left 269 → 200, scrollWidth 1501 → 1432) at 229 ms, `listbox-` at 238 ms. Where that
   lands decides which face it wears — before `shown()` the retry above eats it (**6 of 30** runs at
   24 windows and 6× CPU throttling), after it the click detaches and the run reads „sichtbar true,
@@ -797,6 +832,13 @@ verified by hand, and the gate itself is written from this list.
   has really gone somewhere (`popover.ts`), which leaves a genuine page scroll closing the menu as
   before. Withholding that one event from the hook took the forced repro from 12/12 to 0/8, and the
   fix takes it to 0/12 with the unforced reopen rate going from 6/30 to 0/20.
+- **…and „stationary" means under a pixel, not zero.** The clamp snaps `scrollLeft` to whole
+  pixels while the width it gives back is fractional, so the pill lands up to just under a pixel
+  off. A half-pixel threshold is the one closer that fits CI's red on both attempts of run
+  `47925184715` — Linux font metrics, every macOS run green, the rounded pill `729 → 729`. Repro on a
+  Mac: a fractional `margin-right` on the editor's input (0.5 px: 4/4 closed) or `letter-spacing`
+  on the table (0.029em and 0.037em gave 0.86 and 0.52 px, 2/2); with the 1 px threshold 0 of 5
+  closed. Compare the pill unrounded — rounding turns half a pixel into a whole one.
 - **…and a reflow that moves the pill with *no* scroll behind it now makes the menu follow, not
   detach (#176).** WP-83's guard closes on a real scroll and holds through the clamp case, but it
   never had a way to notice a layout change that dispatches no `scroll` at all — a column left of
@@ -814,24 +856,20 @@ verified by hand, and the gate itself is written from this list.
   out against working code („the picker does not open"). Take the viewport shot instead
   (`page.screenshot({ path })`, no `fullPage`), or screenshot after the pick. Cost half an hour on
   WP-62.
-- **„Spalten verwalten" has two lists on an entity page since WP-59, and `[data-column-row]`
-  matches both.** The upper one is „Globale Spalten" — one row per global column, with the 👁/🚫
-  toggle *only* (no ▲▼, no ✎, no 🗑, and none at all on the locked Status/Aufgabe rows), writing
-  this page's `task_columns`. The lower one is the page's own scope, which is where renaming,
-  reordering and deleting still live. So a bare `[data-column-row]` on `#/project/1` no longer
-  matches nothing (it used to, which was the old trap here), it matches the seven globals — scope
-  to the list: `ul:has-text("Globale Spalten")` reads badly, so take
-  `page.locator('ul').nth(0|1)` inside the dialog, or filter the rows by name. „Auf Saison-Vorgabe
-  zurücksetzen" only renders while `task_columns` is non-NULL, so a script that waits for it on an
-  untouched page hangs. The demo still has exactly one page-scoped column („Freigabe" on
-  `#/artist/1`, WP-51); every other artist page's *lower* list is empty.
-- **Toggling a global column there writes the entity, not the column.** Assert on
-  `GET /api/projects/<id>` → `task_columns` (a JSON *string*, keyed by `colId` — `due`,
-  `custom:9`), never on `/api/custom-columns`, whose `enabled` is deliberately untouched. Toggling
-  a column back to the season default **deletes** its entry, and emptying the map stores `NULL` —
-  so „the override is gone" and „the page never had one" are the same stored state by design.
-- **An artist page holds several tables** — every project card is one — so `table thead th` reads
-  the project grid, not the task table. Pick the table whose header row carries „Aufgabe".
+- **„Spalten verwalten" lives in Einstellungen → Aufgaben, not on a page.** Custom columns are
+  season-wide — one `[data-column-row]` list, every Aufgaben Bereich — and the manager is
+  `#/einstellungen/aufgaben` → „Verwalten". An Aufgaben Bereich's header has a door to it,
+  `[data-columns-door]` („Spalten", outside edit mode only): it navigates there with router state
+  `{ columns: true }`, which the tab opens the manager on and then drops — so a reload there must
+  *not* reopen it, and a `goto` with no state never opens it. Either way the window has left the
+  page, so a case that drives a table *and* the manager needs two windows (`columns.mjs`): the
+  table stays mounted across every manager write and picks it up by broadcast, which is also what
+  proves no reload was needed. The
+  👁 on a row asks first („Spalte „X“ ausblenden" → „Ausblenden") and then writes the column's
+  own `enabled` — assert on `/api/custom-columns`, not on a page. Showing again asks nothing.
+- **A page can hold several task tables** — one per Aufgaben Bereich — and a page note can render a
+  Markdown table of its own, so `table thead th` reads whichever comes first. Pick the table whose
+  header row carries „Aufgabe", inside the Bereich's `[data-tile]` when the page has two.
 - **Column headers are uppercased in CSS**, so `innerText` says `FREIGABE` where the DOM says
   `Freigabe`. Worse, `innerText` read straight after a modal's `waitFor()` returned a *partial*
   view of the still-settling dialog — „Globale Spalten" was missing from it while the same node's
@@ -840,7 +878,8 @@ verified by hand, and the gate itself is written from this list.
   Navigate straight to the slug: `#/einstellungen/aufgaben` („Aufgaben & Übersicht"),
   `/kategorien`, `/daten` („<Saison> & Daten") or `/hilfe` („Programm & Hilfe"). The labels moved
   in WP-54 and the slugs did not, so a script keyed on a slug survived it and one keyed on a
-  label did not. `a[href^="#/einstellungen/"]` is the tab bar and exactly four elements; a bare
+  label did not. `a[href^="#/einstellungen/"]` is the tab bar and exactly five elements
+  (`/typen`, „Seitentypen", sits second); a bare
   `nav a` also takes the header's own links, and `#/einstellungen` itself is an index route that
   redirects rather than a page — assert that as a navigation (`waitForURL`), because after a
   `reload()` the URL is the redirected one either way.
@@ -871,7 +910,7 @@ verified by hand, and the gate itself is written from this list.
   one" currently is. `check:browser` asserts the full label list before each „Speichern" for that
   reason: as an assertion it says „what was typed is in the draft and nothing else moved", and as a
   guard it is what stops the reseed above from turning a red check into a renamed demo category.
-- **The two „Zeitfenster" boxes must be *emptied*, not selected-over.** Their defect (PGS-04) was
+- **The „Zeitfenster" box must be *emptied*, not selected-over.** Its defect (PGS-04) was
   a clamp per keystroke: the empty field was written back as a 1 and the next digits appended, so
   clearing 14 and typing 60 stored 160. `ControlOrMeta+a` followed by typing never leaves the box
   empty and passes against exactly that — press Backspace first.
@@ -941,7 +980,7 @@ verified by hand, and the gate itself is written from this list.
   `mouse.down`, `mouse.move` to the target with `{ steps: … }`, `mouse.up`.
 - **Match the handle's title with `^=`, not `=`.** In a link list *with* categories the tooltip is
   „Zum Verschieben ziehen (innerhalb der Kategorie)"; everywhere else it is the bare sentence. An
-  exact-match selector finds nothing on `#/project/1`.
+  exact-match selector finds nothing on `#/p/1`.
 - **Two more moves belong in the recipe, and both are silent when missing.** The pointer has to
   *travel* before Chromium turns the press into a native drag, so a single `mouse.move` to the
   destination starts nothing — go there with `{ steps: 25 }`. And the last `dragover` before the
@@ -965,10 +1004,10 @@ verified by hand, and the gate itself is written from this list.
 - **The handle is `opacity-40` at rest and `opacity-100` on row hover** (WP-35 — it used to be
   invisible until hovered). Both states are hit-testable, so actionability was never the issue;
   what changed is that a screenshot assertion about a "clean" row now has a ⠿ in it.
-- **Reorderable surfaces, as of WP-50:** task rows, links (within one category group), contacts,
-  the project cards on an artist page, the artist cards on the Übersicht, the season cards on the
-  landing page, the landing page's document lists (the builtin „Dokumente" card *and* every custom
-  Dokumente-Bereich), and sections in „anordnen" mode.
+- **Reorderable surfaces:** task rows, links (within one category group), contacts, pages (by the
+  sidebar only — a page's Unterseiten cards are drop targets, Seitenbaum trap 21), and on
+  `#/saisons` the season cards, the two document lists (the builtin „Dokumente" card *and* every
+  custom Dokumente-Bereich) and the sections in „Bereiche bearbeiten" — the arranger's only host.
 - **The landing documents reorder without a `reorder` request.** They are a JSON array in
   `seasons.json`, so the drag issues `PATCH /api/landing` with the whole `documents` (or
   `sections`) array — a script waiting for `**/reorder` waits for ever. Assert against
@@ -985,44 +1024,45 @@ verified by hand, and the gate itself is written from this list.
   `mouse.up`), poll `getComputedStyle` until one foreign group has dropped, then assert — and
   assert the **source** group is still `1` in the same sample, which is the half that fails if the
   dimming is simply applied to everything. The wrappers are `div.transition-opacity` inside
-  `[data-section="links"]`, one per group, each holding its heading `span`.
+  `[data-bereich="links"]`, one per group (three on `#/p/1`), each holding its heading `span`.
 - **The drop target's cue is a different property on every surface, and one of them is a colour
   that no literal may name.** A task row gets `outline-style: solid` where every other row reads
-  `none`; a project card gets `ring-2`, i.e. a box shadow on the outer `[data-project-card]` —
-  which carries no `hover:shadow-md` of its own, so the reading is unambiguous while the pointer
-  sits on it, and the *inner* `Card` would not be; a **section in „Bereiche bearbeiten" is always
-  outlined** (dashed `neutral-300`) and only its *colour* changes. So read the arranger's target
+  `none`; a **section in „Bereiche bearbeiten" is always outlined** (dashed `neutral-300`) and only
+  its *colour* changes. So read the arranger's target
   as the **odd colour out** of all sections rather than against `oklch(0.439 0 none)`, which is
   how Tailwind serialises `neutral-600` today and not a contract (same trap as `text-neutral-400`
   above).
 - **The highlight and the fade do not arrive in the same frame.** Both cues sit behind a CSS
   `transition`, and `reducedMotion: 'reduce'` does not touch transitions — so a poll that waits
   only for „some element is the drop target" reads the *carried* one at full opacity, which fails
-  the „and the dragged card goes blass" half against working code — met on the project cards, the
-  first time that case ran („blass keine" against a card on its way to 0.4). Put **both** states in
-  the poll's predicate.
-- **A drop point on a big surface has to be computed, and the app's sticky header is 62 px.** The
-  geometric centre of a `[data-section]` in „Bereiche bearbeiten" is regularly outside the window
-  — the section is taller than the viewport — and a `mouse.move` to a centre that has been
-  scrolled up lands on the **header** instead: no `dragover` ever reaches the section, the release
-  does nothing, and the run reads exactly like a refused drop. Clamp the point into the visible
-  band (`max(rect.top, ~110)` … `min(rect.bottom, innerHeight - 12)`); `check:browser`'s
-  `dragOver` does that for every target now, which is a no-op for a short row.
-- **The task table's ⠿ is a *different element* under a header-click sort.** With an override in
-  force the row renders a disabled handle titled „Spaltensortierung aktiv — …", so
-  `[title^="Zum Verschieben ziehen"]` matches nothing at all: an unguarded `boundingBox()` there
-  costs 30 s and then ends the run rather than reddening a line. Address the disabled one as
-  `[title^="Spaltensortierung"]`, and note that the column header's own `title` names the way back
+  the „and the dragged card goes blass" half against working code („blass keine" against a card on
+  its way to 0.4). Put **both** states in the poll's predicate.
+- **Grab an arranged section by its strip, not by the section.** On `#/saisons` the season grid is
+  taller than the window: `grabHandle` on `[data-section="saisons"]` scrolls to the section's
+  middle, then presses a strip ⠿ that is above the viewport — the press lands on nothing, no drag
+  starts, and the anchor reads „not blass" against working code. `[data-section=…] > div` (the
+  strip, first child in the mode) is small and at the top.
+- **A drop point on a big surface has to be computed, and two things stick over the page: the
+  48 px app header and `[data-page-bar]` inside the `[data-main]` scroller.** The centre of a tall
+  target is regularly outside the window or under the bar, and a `mouse.move` there lands on the
+  bar: no `dragover` reaches the target, the release does nothing, and the run reads exactly like a
+  refused drop. `aimAt` in `browser.mjs` scrolls the target in once and aims at the middle of the
+  part that is actually hittable — the rect clipped by every scrolling ancestor, by the window and
+  by the page bar's bottom; `dragOver` and every gesture helper go through it.
+- **The task table's ⠿ changes its title under a header-click sort** (Seitenbaum trap 5), so
+  `HANDLE` matches nothing there: an unguarded `boundingBox()` costs 30 s and then ends the run
+  rather than reddening a line. Grab it with `MOVE_HANDLE`. The row still lifts (`draggable`, the
+  fade) but no sibling lights up, so „refused" is the missing outline plus an unchanged
+  `sort_order`, not a drag that never started. The column header's own `title` names the way back
   („Sortieren: aufsteigend → absteigend → Standard") — the third click is TTU-18.
 - **`sort_order` is renumbered per sibling group, so the ordinals of two levels collide.** One
   drag among a parent's children renumbers *those* rows 0..n-1 while the top-level rows keep their
   own 0..n-1 — by design, because the column orders a row among its siblings and not in the table.
   A check that expects the numbers to be unique per page fails against working code.
 - **A card must not open when it is dragged**, and that is assertable rather than assumed:
-  `DragHandle` swallows its own click (it sits inside the project card's `<Link>` and beside the
-  season card's `role="button"`), so after a card reorder the URL must be unchanged — and on the
-  landing page's document rows, whose label *is* a button into the outside world, the recording
-  bridge stub must still be empty. Pair it with one real click, or „nothing was opened" is also
+  `DragHandle` swallows its own click (it sits beside the season card's `role="button"`), so after
+  a card reorder the URL must be unchanged — and on `#/saisons`'s document rows, whose label *is*
+  a button into the outside world, the recording bridge stub must still be empty. Pair it with one real click, or „nothing was opened" is also
   what a stub nobody wired reports.
 - **`keyboard.down` emits one keydown.** A repeat-key defect (TTU-24) needs events dispatched with
   `repeat: true`.
@@ -1050,8 +1090,8 @@ verified by hand, and the gate itself is written from this list.
   `invalidateQueries` goes through `refetchQueries`, whose `cancelRefetch` defaults to **true**, so
   the next invalidate aborts the fetch still in flight and its late answer is dropped rather than
   published (`@tanstack/query-core` 5.101.4, `build/modern/queryClient.js:168` — the same line is
-  `build/legacy/queryClient.js:179` and `src/queryClient.ts:319`). Measured in WP-82 on
-  `#/project/2`: refetch 1 read a one-key `task_columns`, its answer was held 2.5 s and settled
+  `build/legacy/queryClient.js:179` and `src/queryClient.ts:319`). Measured in WP-82 on project 2,
+  on the per-page column map v2 dropped: refetch 1 read a one-key `task_columns`, its answer was held 2.5 s and settled
   1.4 s after refetch 3 had published all three — and the page still showed three. So „an earlier
   invalidate republished the older value over the newer one" is **not** a mechanism here, for any
   store that invalidates on write; it is the same first line of defence the two-window landing
@@ -1127,12 +1167,180 @@ verified by hand, and the gate itself is written from this list.
   the steady state was fine, twice. Snapshot all geometry in one `evaluate`, or better, phrase the
   assertion as an eventually-true `waitForFunction` so a transition can never be the sample.
 
+### Der Seitenbaum (core v2)
+
+The gestures of the page tree — sidebar, grid, moves, transfers. Each recipe below is encoded once
+in `scripts/check-browser/browser.mjs`; call the helper rather than re-deriving it.
+
+1. **Edit mode wobbles, and a click inside a wobbling tile fails as „element is not stable".**
+   Measured: 10 of 10 plain clicks on `[data-bereich-settings]` time out under
+   `reducedMotion: 'no-preference'`. The outer `[data-tile]` does not move — the wobble is on its
+   inner `.arrange-wobble` wrapper — so a click on the tile itself passes, which makes the failure
+   look selective. Gate contexts run `reduce`, which switches the wobble off; `clickSteady(locator)`
+   adds `force` where motion is on.
+2. **Two drag systems, and the wrong recipe does nothing.** Item rows (`tr[data-task-id]`, events,
+   contacts, links) and the header icon `[data-page-drag]` drag **natively**: ≥ 20 interpolated
+   steps plus a 2 px nudge before `mouse.up` (`nativeDrag`, `dragHandleOnto`, `dragPageIcon`).
+   Sidebar rows and grid tiles drag by **pointer** events with a 5 px threshold: no `dragstart`, so
+   `page.dragAndDrop()` does nothing (`pointerDrag`).
+3. **A Bereich onto a sidebar page is a pointer gesture in edit mode**, and
+   `[data-bereich-drop-chip]` exists only mid-flight — read it in `pointerDrag`'s `during`. Measured:
+   page 8's `links` onto `[data-tree-row="7"]` arrives as `links-2` beside 7's own `links`.
+4. **Alt makes a reference only if pressed after the drag threshold**, mid-gesture. `pointerDrag(…,
+   { alt: true })` presses it after crossing; the app reads keydown and pointermove's `altKey`.
+5. **Under a header sort the task ⠿ stays draggable** — titled „Ziehen: in einen anderen Bereich
+   oder auf eine Seite — …" — to another Bereich or a page, while the in-table drop is refused. It is
+   disabled („Spaltensortierung aktiv …") only where the table has no drop target at all.
+   `MOVE_HANDLE` matches both live titles; `HANDLE` only the unsorted one.
+6. **Grid columns follow the main column's width, not the viewport** — see „Narrow windows".
+7. **Escape unwinds one layer per press**: dialog → panel → gesture → edit mode. Measured: one
+   Escape with the Bereich ⋯ open closes the panel and leaves edit mode on.
+8. **Modals are not portalled; menus are.** A dialog opened inside a tile lives in the grid's DOM
+   (the wobble sits on the inner wrapper so it stays viewport-fixed). A `Panel` — every ⋯ and ⇄
+   menu, `[role="menu"][data-panel=…]` — is portalled to the body behind an empty `.fixed.inset-0`
+   click-away layer, so while one is open `topDialog()` returns that empty layer. Close the panel
+   first; a menu item that opens a dialog closes its panel itself.
+9. **Layout truth is `GET /api/pages/:id` → `layout`** (NULL = follows the template) **and
+   `[data-template-marker]`.** A gesture back to the template's shape stores NULL again.
+   `layoutOf(q, id)` in `stack.mjs` returns `{ own, layout }` with the template filled in.
+10. **Layout saves queue per page**: wait for the PATCH response, not for the DOM.
+11. **`GET /api/pages` omits `notes`** (WP-33); read notes from `/api/pages/:id`.
+12. **A cloned season's root page keeps the demo's name until it is renamed**; `cloneSeason` renames
+    it, which also sets the registry label the switcher chip reads.
+13. **A constructed `DataTransfer` is readable in every phase; a real `dragover` exposes only
+    `types`.** Hand a synthetic drop only what a real one exposes, or a regression that reads data
+    during dragover passes headless. Chromium keeps a type set to `''` in `types`, so `dropPayload`
+    gives dragenter/dragover the type list with empty values and only the drop gets the data.
+14. **The transfer's default target is the *next* season** in registry order — in a run that is
+    Demofest 2027, which other cases read. Always pick `[data-target-season]`.
+15. **Bereich removal counts `scope=all`**: archived tasks are in the dialog's number but not on
+    screen.
+16. **Roll-up lists stop at about eight rows plus „alle N anzeigen" (`[data-show-all]`)**; the rows
+    after it are not in the DOM.
+17. **Sidebar collapse is per window** (`sessionStorage['auftakt.tree.collapsed']`), and collapsed
+    children are not in the DOM. `pin()`'s reload keeps the state; navigating re-opens the current
+    page's ancestors, so collapse one of them only while on another branch. The current row is
+    `aria-selected`, not `data-active` (that is a search hit's).
+18. **„Neue Saison" create waits for the tree** (`[data-season-pages-loading]`).
+19. **Legacy URLs `replace`**: assert with `waitForURL`; Back does not return to the legacy hash.
+20. **Page delete navigates to the parent *before* the DELETE** — I's race moved there.
+21. **Unterseiten cards are drop targets only**; page order is the sidebar's.
+22. **The Festival template has no Statistik**: CCL-04 is read on a page's Statistik Bereich
+    (page 3).
+
+- **The row ⇄ opens a menu only when another season exists.** `[data-move-row]` opens
+  `[data-panel="row-move"]` (`move-to`, `copy-season`, `move-season`) when the registry has other
+  seasons, and the page picker straight away when it does not. `openRowMove` returns `null` then.
+- **A drag payload cannot be read from a `dragstart` listener.** The row's handler stops
+  propagation, and outside its own dispatch the `DataTransfer` is protected, so a listener on
+  `window` sees neither the event nor the data. `captureDragPayload` records at
+  `DataTransfer.prototype.setData` during the dispatch. The payload is `application/x-auftakt-move`
+  (JSON: `v`, `what`, `season`, `page_id`, `bereich_key`, `sub`, `label`), one type name per fact
+  (`…-k-<kind>`, `…-p-<page>`, `…-s-<season>`, `…-b-<hex key>`, `…-sub`) and
+  `application/x-auftakt-row`.
+- **The cross-season drop is wired, not refused.** Measured: task 10 captured on HOME's page 3 and
+  handed to Demofest 2027's root row in a second window → `POST /api/transfer
+  {what:{kind:'task',id:10}, to:{season:<2027>, page_id:<its root>}, mode:'move'}`, hint „aus
+  Demofest 2026 verschieben · mit Alt kopieren", the toast in the target window, the row gone in
+  the source.
+- **Navigate by page id, and find a carried page by `origin`.** `openPage(context, id)`,
+  `gotoPage(page, id)`, `pageView(page, id)` (`[data-page="<id>"]`); `pageIdOf(q, 'artist:1')` in
+  `stack.mjs` resolves an `origin`. The page menu is `openPageMenu(page)` (the page bar's ⋯) or
+  `openPageMenu(page, id)` (a right-click on the tree row); the Bereich ⋯ is
+  `openBereichMenu(page, key)`, which enters edit mode first.
+
+### The page model (AY–BN)
+
+- **BK · A native drag whose source scrolls away before the first move starts nothing.** Chromium
+  hit-tests the drag source at the press point when the drag begins, and `aimAt` scrolls a target
+  that is wholly off screen into view — which carries the source out from under the press.
+  Measured: task 107 on page 10 dragged onto `aufgaben` (2 400 px tall, above it) gave no hint and
+  no request, while `nativeDrag` answered `ok: true`. Put both ends on one screen first: with the
+  target above, scroll the source to the bottom and back ~100 px, clear of the toasts.
+- **BK · A target half under the sticky page bar is reached by a scroll after the press.**
+  Playwright counts it as in view, so `scrollIntoViewIfNeeded` leaves it there; `aimAt` then
+  centres it. For a native drag that is the trap above again. Measured: rows 100 and 107 of
+  `aufgaben2` under a header sort, 485 px apart — grabbing 107 left 100 under the bar, centring 100
+  moved 107 from under the press, and the drag ran with no row faded. Scroll the target to the top
+  and ~160 px back down before grabbing the source.
+- **BJ, BF · Toasts take the pointer.** The stack of „Toasts stack" above is also a hit-test
+  shield: a drag that starts or ends under the bottom-centre column reads as a refused drop.
+  Measured: subtask 33 on page 8, low on the page, right after BJ's link move never left, and the Gruppe
+  child dragged back into `technik` on page 27 after BE's toasts sent nothing. `noToasts(page)`
+  before such a gesture — and before an operation whose own „Rückgängig" a case will click.
+- **BR · A toast over the row's middle strands `grabHandle`'s press even with the ⠿ clear of it.**
+  The row's `hover()` retries under the toast with Playwright's alternate scroll alignments, which
+  carry a wide table sideways; the hover then passes and the ⠿ is off screen, so the press lands on
+  the sidebar. Measured on task 32 on page 8 in BR's source window under BP/BQ's toasts: ⠿ at
+  x 61 instead of 323, 1 of 9 runs at 4×; a toast held over the row for 1.2–3.7 s, 6 of 6.
+- **BC, BI · Two Cmd+Z in a row: the second can go nowhere.** `UndoProvider` stays busy until the
+  revert's promise settles — after the write's response — and drops a press that arrives
+  meanwhile. Measured: two of six runs of BC's three presses, each waiting for its PATCH, left the
+  page on its own layout. `pressUndo(page)` waits for the toast the step raises and returns its
+  text, the 409's refusal included.
+- **BC · A layout write has no toast; its undo is Cmd+Z alone.** `useLayoutWriter` and
+  `useTemplateWriter` only `push`; a move, a transfer, a Bereich's removal and adopting a template
+  `pushWithToast`. A template edit undoes by its journal token (`POST /api/transfer/<token>/undo`),
+  so a stale one answers 409 and the toast carries the message.
+- **BD · A Bereich from the catalog scrolls into view smoothly.** An aim taken while the column
+  still moves is stale when the pointer arrives: the catalog's second Aufgaben dragged onto
+  `aufgaben` landed after `links`. Wait for `[data-main]`'s `scrollTop` to hold (`scrollStill` in
+  `grid.mjs`).
+- **BF · The centre of a Gruppe child's title is its rename button.** Grab the child by its middle
+  (`[data-group-child]` itself), not by its title.
+- **BF · A Gruppe dropped on a Gruppe just rearranges** — no `[data-group-insert]`, no hint and no
+  refusal; the dragged one stays top-level.
+- **BN · A roll-up lists descendants only.** `useBereichRows` puts a page's own rows in the Bereich
+  their key names, so page 12's `alle-termine` shows 7, 8 (page 7) and 21 (page 13), but not 12's
+  own 20 — that is in its `termine` — and not 6, which is past.
+- **BA · Three „+" make a page.** The sidebar header's `[data-new-page]` makes it under the open
+  page, and off the page routes (`#/einstellungen`, …) under the root; a tree row's
+  `[data-new-subpage-of="<id>"]` under that row — shown only while the row is hovered, and absent
+  on a reference row; the page bar's `[data-new-subpage]` under the open page.
+- **BM · A gap the page already sits in is a no-op:** the label still names it („→ in „…“, nach
+  „Großer Saal“") and the drop sends nothing. One `TREE_INDENT` (16 px) to the right nests it
+  instead.
+
+### Across seasons, and the Papierkorb (BO–BT)
+
+- **„Anlegen & wechseln" moves the registry's default.** `switchSeason` activates the new season
+  as well as repinning the window, so a case that creates one through the dialog must
+  `POST /seasons/<HOME>/activate` straight after — the runner and every later file read HOME as
+  the default, and the closing sweep never deletes the active season.
+- **A copy that fails after „Neue Saison" made the season cannot be caused from the screen.** Let
+  the real `POST /api/seasons` through (`route.fetch()`) and add `copyError`/`copyStep` to its
+  answer: the season then really exists, which is what „Hier bleiben" has to leave alone. A wholly
+  invented answer hands `[data-switch-new-season]` an id the server has never seen.
+- **„Dokument" is in both halves of „Neue Saison"'s summary** — the setup clause names
+  „Dokument-Kategorien". Read the pages clause, the last one after ` · `.
+- **Quelle and Ziel are clones, so the target already has a twin of everything** — page 1's
+  „Werbematerial" Bereich, task 29, „Eröffnungskonzert" under 21. An arrival is the id or the count
+  that was not there before; a `includes('Werbematerial')` on Ziel is true before anything moved.
+- **409 and `sourceError` are fulfilled, the 404 is real.** A 409 needs a state the menus never
+  offer (the root page) or one the demo does not hold (a Bereich whose leaving would hide rows),
+  and a source that fails after the target committed is not reachable from outside: both are the
+  server's own shapes, fulfilled on `POST /api/transfer`. The 404 is a
+  row trashed over the API while its dialog is open. A page move answers either refusal by taking
+  the window back to the page it left for the parent.
+- **The source half of a page drag needs a stand-in, and both orders.** The source leaves only by
+  its own refetch answering 404 — a `dragend` says „move" for a same-season window's drop too, where
+  the page stays, so BR also drops page 7 in a second Quelle window and asserts the source stays.
+  The `dragend` is still dispatched, so a handler re-added there goes red: Chromium ignores
+  `dropEffect` writes on a constructed `DataTransfer`, so it gets one defined on the instance. Page
+  5 has it straight after the drop, page 6 only once the source has left — hand that one the
+  `ElementHandle` taken before the drop, since by then `[data-page-drag]` is the parent's header.
+  Watch for „nicht gefunden" and the stale-data toast with a `MutationObserver` (a flash between
+  two reads is the failure), and read it once every request about the page has its answer.
+- **The undo of a move is the toast's, and the toast has six seconds** (`toast` in
+  `browser.mjs`): between the toast appearing and its „Rückgängig", read only the server.
+
 ### The announcement overlay (WP-63)
 
 - **It is invisible until you install a payload, and that is deliberate.** There is no fixture in
   `server/src/demo.ts` and no UI that creates one — a card in front of every `npm run demo` would
-  be in the way of every other visual check. Write the key by hand into `.demo/seasons.json`
-  (gitignored), the way the real one is installed:
+  be in the way of every other visual check. Write the key by hand into the demo's `seasons.json`
+  — `.demo/` under `npm run demo`, `.demo-<port>/` under the gate's built mode (`DEMO_DIR`), both
+  gitignored — the way the real one is installed:
   `announcements: [{ id, title, body, date: 'MM-DD', celebrate: true }]`. The registry is re-read
   from disk on every request, so the next `reload()` picks it up — no server restart.
 - **…but write that file the way the server does: to a `.tmp` and `renameSync` over it.** „Re-read
@@ -1200,9 +1408,8 @@ verified by hand, and the gate itself is written from this list.
   `<tbody>` per *top-level* task, holding that task and everything folded under it, so „does this
   subtask sit under that parent" is a containment question and not a distance in row indices. Two
   riders. `data-depth` is a **render position**, not `parent_id` — an orphan (below) is `0` while
-  its `parent_id` is still set — and a bare `tbody` is not the task table's: the Besetzung grid is
-  one, and on `#/project/1` the description's Markdown table is another, both *before* the first
-  group. Neither carries the attribute, which is what makes it the handle;
+  its `parent_id` is still set — and a bare `tbody` is not the task table's: on `#/p/1` the note's
+  Markdown table („Position", „Person") is one, *before* the first group. Neither carries the attribute, which is what makes it the handle;
   `document.querySelectorAll('tbody')` is ahead of the task table by however many that page
   happens to have, exactly as `document.querySelector('table')` is.
 - **A folded subtask has no row at all.** `buildTaskRows` simply does not emit it — nothing is
@@ -1346,11 +1553,11 @@ playwright-core 1.62.1.
   `chooser.setFiles({ name, mimeType, buffer })`.
 - **A conditional request needs `'cache-control': ''`** — the undici entry at the top of this file,
   and `/api/images/:token` is the route it was found on. Without it a 304 reads as a 200.
-- **`.prose-md img` on an artist page is not the note's image.** Every project card renders its own
-  description, so `#/artist/1` has four `<img>` page-wide where the note has two. The artist note is
-  **not a section** either — it lives in the header `Card` (`ArtistPage.tsx`, „the one general
-  free-text field lives inside the header"), so there is no `[data-section="notizen"]` and a
-  selector built on one matches nothing. It is the *first* `.prose-md:not(.rte-content)` on the page.
+- **`.prose-md` on a page is not only the note.** A page's notes live in its header
+  (`[data-page-header]`), not in a Bereich, so there is no `[data-bereich="notizen"]` and a selector
+  built on one matches nothing — while a Notiz Bereich and a subpage card below render `.prose-md`
+  of their own (five on `#/p/21`, whose two `<img>` are both the note's). The note is the *first*
+  `.prose-md:not(.rte-content)` on the page.
 - **„Bild nicht gefunden" latching onto the *next* note (IMG-05) is not reachable through a
   navigation.** The bug needs one `MdImage` instance to render two different notes, and every route
   change remounts the note — the fetch for the other row goes through a loading state, so the
@@ -1375,49 +1582,45 @@ playwright-core 1.62.1.
 
 ### Das Archiv (#113)
 
-Two different mechanisms share `#/archiv`, and only one of them is this section's. The **age-based
-task archive** is a task in the „erledigt" category whose `erledigt_am` has aged past
-`ARCHIVE_AFTER_DAYS`: it leaves every live list and appears in the upper table. The **Papierkorb**
-below it — soft-deleted records, their dependency counts, „Wiederherstellen" and „Endgültig
-löschen" — is unrelated, and its traps are in „Playwright traps" and „Fixture facts" above.
+`#/archiv` is the **age-based task archive** and nothing else: a task in the „erledigt" category
+whose `erledigt_am` has aged past `ARCHIVE_AFTER_DAYS` leaves every live list and appears here. The
+**Papierkorb** is its own page, `#/papierkorb`, by batch — its traps are in „Across seasons, and
+the Papierkorb" and the fixture facts (F1–F4).
 
-- **The archived-task rows carry no `data-task-id`, and there is no `tbody[data-group-id]`.** The
-  upper table is a plain `<table>` + `.map()` in `ArchivePage`, not `TaskTable`, so every handle
-  from „Der Aufgabenbaum" matches nothing here — which reads as „the archive is empty". Address
-  the rows as `table tbody tr` and their four cells by `td` index (Aufgabe · Zuordnung · Erledigt
-  am · Kommentar). It is also the page's **only** `<table>`, which makes
-  `document.querySelectorAll('table').length` the honest „is the list on screen" reading: the
-  `EmptyState` replaces the whole table, so a filtered-to-nothing archive is 0 tables and not 0
-  rows.
-- **An archived row has no control at all** — no `<button>`, no `<input>`, no `div.cursor-text`,
-  no `[contenteditable]` — so „it cannot be edited from here" also passes on a table that never
-  rendered. Pair it; both pairs are within reach. The Papierkorb rows on the *same page* carry two
-  buttons each, and a live done row on `#/project/1` carries eight plus a comment box. Assert the
-  *behaviour* beside the markup: a click on the title and a double click on the Kommentar cell
-  mount nothing, because a missing button is not a missing handler.
-- **Three of the four cells are struck and the Zuordnung cell deliberately is not** (`ArchivePage`
-  — it is where the row came from and how to get back to it). The grey it *does* inherit, its two
-  links included, so „the Zuordnung cell is not treated as done" has to be read off
-  `textDecorationLine`: `oklch(0.708 0 none)` is the colour of every cell in that row and says
-  nothing about which of them is struck. One node is exempt from the grey by design and is worth
-  knowing before writing an „everything is grey" assertion — a Markdown **link inside the
-  Kommentar** keeps its sky palette, exactly as in the task table's done comment — but no demo
-  fixture carries one, so there is nothing to measure it on today.
+- **The archived rows carry `tr[data-archived-task]`, not `data-task-id`.** The table is a plain
+  `<table>` + `.map()` in `ArchivePage`, not `TaskTable`, so every handle from „Der Aufgabenbaum"
+  matches nothing here — which reads as „the archive is empty". Address the four cells by `td`
+  index (Aufgabe · Zuordnung · Erledigt am · Kommentar). The `EmptyState` (`div.bg-neutral-50`
+  inside `[data-archive-page]`) replaces the whole table, so a filtered-to-nothing archive is 0
+  rows *and* a text.
+- **The Zuordnung is the page's path: outer pages as links, the page itself as a chip** (F5). Task
+  58 on page 13 reads `#/p/12 #/p/26` and the chip „KA2"; a task on the root page has no link and
+  the season's root as its chip. The chip is a `<button>` that navigates to the page — it is the
+  one control in the row, so a „no control at all" reading must leave the Zuordnung cell out.
+- **An archived row has no other control** — no `<input>`, no `div.cursor-text`, no
+  `[contenteditable]` — so „it cannot be edited from here" also passes on a table that never
+  rendered. Pair it with a live done row on `#/p/1`, which carries buttons and a comment box, and
+  assert the *behaviour* beside the markup: a click on the title and a double click on the
+  Kommentar cell mount nothing, because a missing button is not a missing handler.
+- **Three of the four cells are struck and the Zuordnung cell deliberately is not** — it is where
+  the row came from and how to get back to it. The grey it *does* take, its path links included;
+  only the chip keeps its colour. So „the Zuordnung cell is not treated as done" has to be read
+  off `textDecorationLine`: the row's grey is the colour of every cell and says nothing about
+  which of them is struck. A Markdown **link inside the Kommentar** keeps its sky palette, exactly
+  as in the task table's done comment — but no demo fixture carries one.
 - **The Zitat inside an archived comment is the one node that paints a colour of its own**, exactly
   as in the task table: `.prose-md blockquote` sets `#6b7280` and `.prose-md--done` hands it back
   to the row. That makes the assertion self-pairing with no second fixture — the quote's computed
   colour must equal the row's **and** differ from `rgb(107, 114, 128)`, which is what it would be
   without the modifier.
-- **The retention number in „Erledigte Aufgaben (älter als 30 Tage)" comes from the server**
+- **The retention number in „Erledigte Aufgaben, älter als 30 Tage." comes from the server**
   (`/api/settings.archive_after_days`, PGS-24), and so does the empty state's „… wandern 30 Tage
   nach Abschluss hierher". Build the expectation from that field: a hardcoded „30" passes against
-  a build that has stopped reading it. Both headings are `<h2>` and CSS-uppercased, so take
-  `textContent`; the page has exactly two of them and `h2.closest('.space-y-3')` is that heading's
-  section, which is how the two „Keine Treffer." are told apart.
-- **The search box narrows *both* lists (PGS-22)**, and „Keine Treffer." is a different empty state
-  from „Noch nichts archiviert": a needle that matches only an archived task leaves the Papierkorb
-  saying „Keine Treffer.", and one that matches only a trashed record does the same to the task
-  table. The box is `input[placeholder="Archiv durchsuchen…"]`, with a real ellipsis.
+  a build that has stopped reading it. The line is `[data-archive-page] h1 + p`, and it goes on
+  („Gelöschtes liegt im Papierkorb."), so compare its start.
+- **The search box is `[data-archive-filter]` and narrows the archive only.** „Keine Treffer." is
+  a different empty state from „Noch nichts archiviert", and clearing the box brings the rows back
+  — assert both halves, or a filter that hides everything passes the first.
 - **To put a task at a chosen distance from the boundary, go through the undo door.** `erledigt_am`
   is server-derived and the only body that may set it is the pair `acceptsErledigtAm` takes:
   `PATCH /api/tasks/:id {status: <the done value>, erledigt_am: 'YYYY-MM-DD HH:MM:SS'}` (SDL-02).
@@ -1440,8 +1643,10 @@ löschen" — is unrelated, and its traps are in „Playwright traps" and „Fix
   anything compared against `deleted_at`'s purge window.
 - **The archive is the pair `(status = the done option) AND (erledigt_am <= cutoff)`, so moving the
   „erledigt" flag to another category empties it.** That is the only path in the UI that takes a
-  task back *out* of the archive, and it is a definition change rather than a write: `erledigt_am`
-  is untouched and the rows simply reappear in the live tables. The door is
+  task back *out* of the archive — and it is a **write** that clears nothing: the tasks that become
+  done are stamped *now* unless they carry a stamp, the ones that stop being done keep theirs
+  (every reader ignores a stamp on an open task). Moving the flag back therefore refills the
+  archive with the same rows under their own dates. The door is
   `#/einstellungen/aufgaben` → „Verwalten" → the Status row's ✎ — **not** the Kategorien tab, which
   holds the other three option lists (Termin-Typen, Projekt-Status, Link-Kategorien) and not this
   one. „erledigt" there is a **radio**, not a checkbox: picking one clears the others
@@ -1449,13 +1654,13 @@ löschen" — is unrelated, and its traps are in „Playwright traps" and „Fix
   behind the editor after it saves — Escape it before navigating, or its backdrop eats the next
   click.
 - **„Fortschritt" is the one number that must see past the edge (CCL-04)**, and the demo makes the
-  difference visible: on a freshly seeded demo `scope: 'all'` is 8/51 where `scope: 'live'` is
-  3/46, so the dashboard tile reads „8/51". A check that compares against only one of the two
-  passes either way — assert the tile against `all` and assert in the same breath that the two
-  really differ.
+  difference visible on page 3's Statistik Bereich (`[data-bereich="statistik"]`): `?page_id=3`
+  with `scope=all` is 1/5 where `scope=live` is 0/4, because task 25 is archived there. A check
+  that compares against only one of the two passes either way — assert the tile against `all` and
+  assert in the same breath that the two really differ.
 - **The global search is not scoped to the live window.** `/api/search` filters `deleted_at` and
   the live parents and nothing else, so an archived task is a hit (`gs-hit-t24` for „Probenraum
-  gebucht"). Following it — like following the Archiv's own Zuordnung link — lands on the page the
+  gebucht"). Following it — like following the Archiv's own Zuordnung chip — lands on the page the
   task belongs to, where the row is not in the table. Both are the behaviour as it stands, and
   worth knowing before reading either as a bug.
 - **Neither print sheet can show the edge**: `PrintArtist` and `PrintProject` filter out *every*
@@ -1465,6 +1670,8 @@ löschen" — is unrelated, and its traps are in „Playwright traps" and „Fix
 
 ### Die Spaltentypen (#114)
 
+Custom columns are season-wide and managed in Einstellungen → Aufgaben („Verwalten"); the table
+under test is page 2's, in a second window (see „„Spalten verwalten" lives in Einstellungen").
 Four types reach `tasks.custom_values` — `text`, `date`, `checkbox`, `select` — and `CustomCell`
 is four hardcoded branches, one input widget each. The seven built-ins are a fifth kind: they bind
 to real `tasks` fields through `key`, and two of them take no input at all.
@@ -1474,7 +1681,7 @@ to real `tasks` fields through `key`, and two of them take no input at all.
   season called „… Spaltentypen" matches **two** buttons and `.first()` is the chip — which opens
   the switcher menu, i.e. a `.fixed.inset-0` click-away layer that `topDialog()` then reports as
   the topmost dialog. Every assertion after that reads an empty dialog and the run looks like „the
-  column manager never opens". Anchor the button („⚙ Spalten", not `/Spalten/`) *and* keep the
+  column manager never opens". Anchor the button by its whole name („Verwalten") *and* keep the
   word out of the fixture's label.
 - **A `route` handler that is still sleeping when its `unroute` runs takes the whole run down.**
   `route.continue()` then rejects with „Route is already handled", and a route callback is not
@@ -1542,50 +1749,26 @@ to real `tasks` fields through `key`, and two of them take no input at all.
   first write. Against localhost the refetch beats the second click, so both versions pass —
   `page.route('**/api/tasks*', …)` with a delay on `GET` opens the window (measured: PATCH 1 at
   +0 ms, its refetch issued at +11 ms and held, PATCH 2 at +61 ms).
-- **A column created in the manager reaches the table while the dialog is still open** — the
-  manager's `onAdded` is `useInvalidateAll` — so „the header appeared" is assertable without a
-  reload, and a script that reloads first cannot tell that apart from a build that only picks the
-  column up on the next load.
-- **The same 👁 writes to two different stores, and which one depends on the list it sits in.** In
-  „Globale Spalten" it is `toggleHere` → this page's `task_columns`; in the page's own scope group
-  below it is `toggleEnabled` → `custom_columns.enabled`, the **season default**, and hiding there
-  asks first („Spalte „…" ausblenden" / „Die vorhandenen Werte bleiben erhalten …"). Showing again
-  never asks. So a case about the per-page map must use a *global* row, and one about the season
-  default a *scoped* row; reading `enabled` after clicking the upper list (or `task_columns` after
-  clicking the lower one) reports „the toggle does nothing".
-- **Hiding the column a header click is sorting by is only reachable from a page's own scope
-  group**, and that is what makes it drivable at all: the manager sits on the page, so the table
-  stays mounted across the write. The override then stops ordering (WP-59 + TTU-18) *and* the ⠿
-  goes back to being draggable — the handle's `title` is the handle: „Spaltensortierung aktiv — …"
-  while an override is in force, the bare „Zum Verschieben ziehen" otherwise. Showing the column
-  again brings the override back: it is suspended, not deleted.
+- **A column created in the manager reaches the table in the other window while the dialog is
+  still open** — the write invalidates and broadcasts — so „the header appeared" is assertable
+  without a reload, and a script that reloads first cannot tell that apart from a build that only
+  picks the column up on the next load. A new column is appended (`sort_order` max + 1), so the
+  four new heads are the four before the actions column.
+- **Hiding the column a header click is sorting by stops the sort without a reload.** The table
+  stays mounted across the manager's write (it is in the other window), so the override stops
+  ordering (WP-59 + TTU-18) *and* the ⠿ goes back from „Ziehen: in einen anderen Bereich …" to the
+  bare „Zum Verschieben ziehen" (Seitenbaum trap 5). Showing the column again brings the override
+  back: it is suspended, not deleted.
 - **A custom „Auswahl" column sorts by its *configured* category order, not alphabetically by the
   stored value** (TTU-19). Pick fixture values whose three candidate orders all differ, or the
   assertion passes on the defect: on demo project 2 the season default is `35 40 34`, and with
   „Vorbereitung"/„Durchführung"/„Nachbereitung" on tasks 34/40/35 the configured order is
   `34 40 35` while a string compare gives `40 35 34`.
-- **Toggling three global columns in one burst is the case the per-page map exists to survive**
-  (SHL-10): every write persists the whole map, so a toggle computed from the pre-first-toggle
-  value silently undoes its predecessor. Hold the entity `PATCH` back
-  (`page.route('**/api/projects/*', …)`) or the writes settle between the clicks and the burst is
-  never exercised. The stored map is keyed by `colId` — `custom:8`, `custom:9`, `custom:10` for the
-  demo's three global custom columns.
-- **…and holding all three by the *same* amount does not make them arrive in that order.** Each
-  `sleep(400)` runs in its own route callback; one stall of ≥400 ms leaves all three timers expired
-  at once, so the three `route.continue()`s go out together on three sockets and nothing decides
-  which the server applies last — and since each carries the whole map, the last one applied is the
-  whole answer. Measured in WP-82 on demo project 2, releasing all three at one instant: **2 of 10
-  runs ended with the server holding write 2's map** (`{custom:8,custom:9}` — one column visibly
-  back on the page), and the response order was PATCH 1 → PATCH 3 → PATCH 2. That, not a stale
-  client, is what made `main` red on 2026-08-27 with 2 of 646 (run `33049630974`): the page was
-  rendering the server's real map, and the map was wrong. The client now sends the burst's writes
-  one at a time (`lib/pending.ts`, `queueWrite`), so **only one `task_columns` `PATCH` is ever parked in a
-  route handler** — `**/api/projects/*` still carries `useEntityLayout`'s layout writes, which are not
-  queued — a repro that waits for a second one before releasing anything will hang.
 
 ### Die Startseite und ihr Konflikt (#111)
 
-`#/` is the one page whose content lives **outside every season**: Notizen, Dokumente, the custom
+`#/saisons` (the season list — `#/` is the root page) is the one page whose content lives
+**outside every season**: Notizen, Dokumente, the custom
 Bereiche and the arrangement are one blob in `seasons.json`, reached through `GET`/`PATCH
 /api/landing` and stamped with a generation (`landing.rev`, WP-53). The two *headings* above them
 are not — they are `labels` in the window's own season `settings`, with a generation of their own
@@ -1676,8 +1859,8 @@ are not — they are `labels` in the window's own season `settings`, with a gene
   `RecordFormModal` closes when `useGuardedAction` returns, `InlineInput` calls `onDone` when the
   write resolves, and `guard`'s error toast is raised after the `finally` that awaits it.
   `invalidate()` refetches every active query of its page **and broadcasts**, so every other open
-  window refetches too; a page on `#/` refetches `seasonStats`, which opens *every* season file.
-  Measured with 24 throttled windows on `#/` and sixteen seasons: the server had the row after
+  window refetches too; a page on `#/saisons` refetches `seasonStats`, which opens *every* season
+  file. Measured with 24 throttled windows on the season list and sixteen seasons: the server had the row after
   ~200 ms and the „Neues Dokument" dialog stayed up **20 s**; a heading rename's input stayed open
   **5.6 s** in one round and **59.7 s** in a harsher one. This is not a defect — the editor does
   close — but a driving script that proceeds when `GET` shows the value is then clicking into a
@@ -1771,6 +1954,8 @@ are not — they are `labels` in the window's own season `settings`, with a gene
 
 ## Print and PDF
 
+The sheet is `#/print/p/:id`, one for every page (the legacy print URLs redirect there).
+
 - **`page.pdf()`'s default `printBackground: false` *is* the SHL-11 repro** — and a screenshot can
   never show that defect, because screenshots always paint backgrounds.
 - **`print-color-adjust: exact` is scoped to `.print-page`**, not to the print block. Chromium's
@@ -1781,31 +1966,30 @@ are not — they are `labels` in the window's own season `settings`, with a gene
 - **The project-code badge cannot tell the two states apart.** The sheet's header carries a
   `border-b-4` in the *same* accent colour, and a border prints under `economy` as happily as
   under `exact` — so that shade is in the PDF either way. Assert on a pure background instead: the
-  status-group pills on the project sheet (`.print-group-head span`) and the `ProjectStatusPill`.
-  Measured on `#/print/project/1`: 19 distinct fill colours with the fix, 18 without, and under
+  status-group pills on the sheet (`.print-group-head span`) and the `StatusPill`.
+  Measured: 19 distinct fill colours with the fix, 18 without, and under
   `economy` Chromium also *darkens* light text (`161,161,161` → `171,171,171`), which is another
   reason not to key on a text colour.
 - **…and the status pill paints the *same* shade as its group heading.** Both come from
-  `DEFAULT_STATUS_OPTIONS`, so on a project whose status is „In Progress" — demo project 1 —
+  `DEFAULT_STATUS_OPTIONS`, so on a page whose status is „In Progress" — demo page 1 —
   `#dbeafe` is on the sheet twice, once in the header and once as the group heading, and a
   document-wide „is this colour in the PDF" is satisfied by the pill while the heading prints
-  white on white. Print such a sheet from a **copied season with the project's `status` PATCHed to
+  white on white. Print such a sheet from a **cloned season with the page's `status` PATCHed to
   `null`**: each group colour is then painted exactly once, which pins the fill to the heading.
   `check:browser` does that rather than keying on the first group's colour, which is only
   accidentally unambiguous.
 - **An embedded image is not `/Subtype /Image`** — that matches **4** times on a sheet with no
-  picture at all, because Skia embeds colour emoji as bitmaps (📍 in the events, 🚐 in artist 1's
-  note). Nor is it `DCTDecode`, which pins the assertion to the fixture happening to be a JPEG.
+  picture at all, because Skia embeds colour emoji as bitmaps (📍 in the events, 🚐 in page 21's
+  notes). Nor is it `DCTDecode`, which pins the assertion to the fixture happening to be a JPEG.
   What identifies the real one is its *stored size*, and Skia writes the keys newline-separated:
   `/Subtype /Image\n/Width 260\n/Height 173` — take the numbers from the DOM
   (`img.naturalWidth/naturalHeight`) and require a `/X<n> Do` in a page's content stream beside
   it, or the picture is embedded but never drawn. **And wait for the bytes before printing**:
   `img.complete && img.naturalWidth > 0`, since `printToPDF` will happily snapshot a layout whose
   image has not arrived, which is a failure that comes and goes with runner load.
-- **No demo artist sets `artists.image`**, so `.print-page header img` on `#/print/artist/1` is
-  *not* the avatar — it is the two pictures inside artist 1's note (WP-37: one in a Zitat, one
-  wrapped in a link), which land inside `<header>` because `PrintHeader` renders the note as its
-  children. A check written against „the avatar" passes while the avatar `<img>` is deleted.
+- **`.print-page header img` on `#/print/p/21` is not an avatar** — it is the two pictures inside
+  page 21's notes (WP-37: one in a Zitat, one wrapped in a link), which land inside `<header>`
+  because `PrintHeader` renders the notes as its children.
 - **`page.pdf()` prints Letter unless told otherwise.** The print block's numbers are A4's — „A4
   inside the 14 mm @page margins leaves ~269 mm" is what `.prose-md img`'s 240 mm cap is derived
   from — and the customer prints A4, so a paging assertion taken at the default measures a page
@@ -1827,10 +2011,10 @@ are not — they are `labels` in the window's own season `settings`, with a gene
   did it land". Text is hex glyph ids against a subset font, and how many glyphs one `Tj` holds is
   a property of the font, so a `Tj` count is only ever comparable against another measurement of
   the *same* document.
-- **Neither sheet prints a done task**, so WP-58's strike is not assertable on paper at all —
-  `PrintArtist` and `PrintProject` both filter on the Status column's done value and say so in the
-  heading. That heading is CSS-uppercased like every other one („AUFGABEN (1 OFFEN)"), so match it
-  case-insensitively.
+- **A sheet prints no done task**, so WP-58's strike is not assertable on paper at all — an
+  Aufgaben Bereich filters on the Status column's done value and says so in its heading
+  („<Titel> (N offen)"). That heading is CSS-uppercased like every other one („AUFGABEN (1 OFFEN)"),
+  so match it case-insensitively.
 - The demo's project sheet only crosses a page boundary at a group header with a tuned fixture
   (55 „new" + 6 „active" tasks); neighbouring counts silently miss it. A sheet built from a
   **fresh** season — no description, no contacts, no events, and therefore no custom columns and
@@ -1847,10 +2031,21 @@ are not — they are `labels` in the window's own season `settings`, with a gene
   end* for two releases: the routes sit outside `Layout`, so there is no header, no Breadcrumbs and
   no season switcher on them, and the packaged app has no browser chrome and no „Zurück" in its
   menu either — the customer could leave the Ein-Pager only by quitting Auftakt (WP-71). Drive the
-  whole walk at least once: click „🖨 Ein-Pager (PDF)" on `#/project/1`, then the sheet's own
-  „Zurück", and assert the **URL on the other side** — the origin page, `#/project/1`, never
-  `#/`. The error sheet (`PrintFallback`) is the one that goes to the start page, deliberately, and
+  whole walk at least once: click the page bar's „🖨 Ein-Pager" (`[data-print-page]`) on `#/p/1`,
+  then the sheet's own „Zurück", and assert the **URL on the other side** — the origin page,
+  `#/p/1`, never `#/`. The error sheet (`PrintFallback`) is the one that goes to the start page, deliberately, and
   it is a different component.
+- **„mit Unterseiten" is on by default** (`[data-print-unterseiten]`, offered only on a page that
+  has any), so a Künstler's sheet is one `[data-print-sheet]` per page — itself, then its
+  Unterseiten in the sidebar's order — and `[data-print-sheets]` holds the count. Unchecking it
+  refetches the print data: wait for `[data-print-sheets="1"]` rather than counting at once.
+- **A sheet follows its page's layout in reading order** (y, then x), a Notiz and a Links Bereich
+  where they stand. An empty Notiz prints nothing, so a heading-per-Bereich comparison needs a page
+  whose Notizen are filled — page 21's „Reiseplanung". Read the headings (`[data-print-sheet] >
+  section > h2`) with `textContent`; they are CSS-uppercased.
+- **The sheet waits for the custom columns as well as for its own data** — without them every task
+  would print as open under „Ohne Status". Show it by holding `/api/custom-columns`, and assert the
+  absence only once `/api/print/:id` has answered; before that, „no sheet yet" is the data in flight.
 - **A control on the sheet cannot be found in the PDF by its own colour.** The save button is
   `bg-neutral-900` and the sheet's body text is `text-neutral-900`, so „is this shade in the bytes"
   is answered by every line of the handout. Mark it instead — set an inline `color` nothing else
@@ -1892,6 +2087,76 @@ are not — they are `labels` in the window's own season `settings`, with a gene
 
 ## Fixture facts about the demo
 
+### The page tree (core v2)
+
+The v1 fixtures below were carried onto pages with **their ids kept**: a task, contact, event,
+link or text keeps its id; project N is page N, artist N is page 20 + N, and a season-level row
+lives on the root page 20. So „task 29 on `#/project/7`" is task 29 on `#/p/7`.
+
+- **The tree.** Root **20** „Demofest 2026" (Festival); Künstler **21–25** = artists 1–5
+  (Nordlicht Quartett, Ana Belém Trio, Kollektiv Halbton, Jonas Wehrmann, Ensemble Weitwinkel);
+  Projekte **1–11** under their Künstler (1–2 under 21, 3–4 under 22, 5–6 under 23, 7–9 under 24,
+  10–11 under 25). The depth chain **20 › 12 „Kammermusik-Akademie" (KA1) › 26 „Lena Sommerfeld"
+  › 13 „Abschlusskonzert Akademie" (KA2)** is depth 0–3. **24 is referenced under 12**
+  (`[data-ref-row="24"][data-ref-under="12"]`). The user type **Spielstätte** (Gruppe in its
+  template) has **27** „Großer Saal" (text 30 „Anfahrt", text 31 „Drehstrom 63 A …" in the Gruppe,
+  contact 40, link 50, task 164) and **28** „Kammermusiksaal" (empty, follows). 21 pages are live;
+  9, 29 and 14 are in the Papierkorb.
+- **`origin` is on 21–25 (`artist:N`) and 1–11 (`project:N`) only** — the legacy URLs resolve by
+  it, and `pageIdOf(q, 'artist:1')` returns 21. 12, 13 and 26–28 have none.
+- **Own layouts: 20, 21, 22, 1, 3, 10, 11, 12; every other page follows its template** (`layout`
+  NULL). Root 20 adds „Saison-Kontakte", the Notiz „Saison-Motto" (`cs1`), the Links „Wichtige
+  Dokumente" (`cs2`) and two Unterseiten lists filtered to Projekte and Spielstätten. Page 3 is
+  arranged by hand and has a **Statistik**; page 10 has two Aufgaben (`aufgaben2` „Technik &
+  Aufbau" shows tasks 100 and 107 with their subtasks), the Gruppe „Organisation" of three Notizen
+  (`cs7`, `cs8`, `cs11`), four Links lists and a Statistik; page 22 has a Termine roll-up; page 12
+  has „Dozierende" (Unterseiten filtered to Künstler) and **F6**'s Termine roll-up
+  `alle-termine`, which takes in 24's subtree through the reference — once.
+- **The seasons**: HOME „Demofest 2026"; „Demofest 2027" holds the same Künstler and Projekte
+  without tasks, its events, and F2's moved contact; „Demofest 2028 (in Planung)" is empty.
+- **HOME's Papierkorb is eleven batches, one per user action** (`GET /api/deleted`, newest first):
+
+  | age | root | took along | purge |
+  |---|---|---|---|
+  | −1 d | link 5 „Veraltetes Angebot" | — | in 29 d |
+  | −2 d | task 54 „Afterparty-Bar planen" (page 6) | subtask 55 | in 28 d |
+  | −3 d | contact 41 „Jarno Vahle" (page 1) — **F2**, `reason: 'moved-out'` | — | in 27 d |
+  | −4 d | page 9 „Gestrichenes Nebenkonzert" | task 52 | in 26 d |
+  | −5 d | link 61 „Absage an die Agentur" (page 9) — **F3** | — | in 25 d |
+  | −5 d | contact 6 „Ehemaliger Fahrer" | — | in 25 d |
+  | −6 d | Bereich `cs5` „Alte Sammlung" (page 1) | link 12 | in 24 d |
+  | −7 d | page 29 „Duo Morgenrot" — **F4** | page 14 „Gartenkonzert", tasks 56–57, contact 42, event 22 | in 23 d |
+  | −8 d | event 9 „Abgesagter Soundcheck" | — | in 22 d |
+  | −28 d | Bereich `cs18` „Frühere Sammlung" (page 11) | link 46 | **in 2 d** |
+  | −33 d | task 11 „Gelöschter Elterntask" — **F1** | — | **none** |
+
+- **F1: task 11 was trashed alone and task 12 stayed live — the orphan.** Stamped
+  `-(PURGE_AFTER_DAYS + 3)`, so the boot purge reaches it and skips it: a live child still points
+  at it. `/api/deleted` gives it `purge_at: null`, and the list names the condition instead of a
+  date. Task 54's batch is the tree batch inside the window, for contrast.
+- **F2: the moved-out batch.** Its note is `{ moved_to: { season, label: „Demofest 2027", page_id } }`
+  and `page_id` is 2027's page for project 1, where contact 41's copy is — page 7 there: 2027's
+  pages have ids of their own, and its root is page 1.
+- **F3: link 61's restore is refused until page 9 is back** — `blocked_by` names „Gestrichenes
+  Nebenkonzert", and restoring it alone answers 409.
+- **F4: one batch, two pages** — the counts read `page 2, task 2, event 1, contact 1`.
+- **F5: task 58 „Saal für die Generalprobe reserviert" is archived on page 13**, four levels down,
+  so the Archiv's page chip has a path to show.
+- **The archive is six rows** (`GET /api/tasks?scope=archive`): 24 and 53 (a subtask of task 1) on page
+  1, 25 on page 3, 26 on Künstler 23, 27 on the root, and F5's 58 on page 13.
+- **The Projekt followers are 2, 4, 5, 6, 7, 8 and 13.** Termine sit on 5 (event 5), 7 (6, past,
+  and 8, „Datum offen"), 8 (7) and 13 (21), so taking Termine out of the template freezes exactly
+  5, 7, 8, 13; 2 and 4 hold none. Of the followers only 7 holds a contact (5, Ines Kubowski), so
+  adopting page 2's layout without Kontakte freezes 7 alone. 2, 4, 7 and 8 hold no links.
+- **The move fixtures:** page 4's task 36 „Studiotermin bestätigen" with subtasks 37, 38; page 8's
+  31 and 32 with subtask 33; page 21's links 13–16 in `links`; page 1's five links in `links` and
+  one in `cs4`. Page 10's `termine` is empty, its `kontakte` holds 18 contacts (11–28), `cs6` the
+  links 18–24; `aufgaben` sits directly above `aufgaben2`.
+- **Counts as seeded**: pages 24 (21 live), tasks 114, contacts 39, events 14, links 48,
+  `trash_batches` 11.
+
+### Carried from v1 (ids as above)
+
 - **Only two contact lists are *interleaved*, and those two are the reorder fixtures**: project 1
   („NQ1 · Eröffnungskonzert") has three contacts and artist 1 („Nordlicht Quartett") has two, and
   their `sort_order` values run through each other (0, 6, 7 and 1, 8), which is the case a reorder
@@ -1899,21 +2164,18 @@ are not — they are `labels` in the window's own season `settings`, with a gene
   below leans on it. Since WP-78 there are two *long* lists as well (project 10 has 18 rows, project
   11 has 8), but those are contiguous and say nothing about the interleave; drive a reorder
   assertion on project 1 or artist 1.
-- **The record delete (WP-34) is inside „✎ Bearbeiten", not on the page header** — „Löschen" in the
-  dialog footer, then a nested confirm, then „In den Papierkorb". A script looking for a 🗑 next to
-  the print link finds nothing, against working code. Useful fixtures: project 2 („NQ2 ·
-  Schulworkshop") has exactly 3 tasks and nothing else, so its confirm reads „3 Aufgaben"; artist 3
-  („Kollektiv Halbton") reaches 2 projects, 1 contact, 14 tasks and 1 event, which is the case that
-  proves the count walks *through* projects rather than stopping at them.
-- **What that confirm actually says has changed, and the old sentences are gone.** It reads
-  „<Name>“ in den Papierkorb legen?", then „Mit dabei: 3 Aufgaben." (`cascadeText`, German list
-  punctuation — the last separator is „und", never a comma), then „Alles wiederherstellbar im
-  Archiv unter „Gelöschte Einträge“." „Gelöscht wird nur dieser Eintrag" and „verschwinden damit
-  aus allen Listen" were deliberately removed (they explained soft delete, which the user never
-  asked about) — a script keyed on either waits for markup that is no longer there.
-  The count is also **fetched when the confirm opens**, so „Wird geprüft, was mitgeht …" is what
-  is on screen first; read the dialog straight after its heading and the assertion lands on the
-  pending state.
+- **A page is deleted from the page bar's 🗑 (`[data-delete-page]`), not from the ⋯ menu** — it
+  opens „Seite „<Name>“ löschen" with `[data-confirm-delete]`. Useful fixtures: page 2 („NQ2 ·
+  Schulworkshop") has exactly 3 tasks and nothing else, so its confirm counts „3 Aufgaben"; Künstler
+  23 („Kollektiv Halbton") reaches 2 Unterseiten, 14 tasks, 1 Termin and 1 contact, which is the
+  case that proves the count walks *through* sub-pages rather than stopping at them. In the
+  Papierkorb, find page 2's batch by its title „NQ2 · Schulworkshop“: the demo's link 5 lies there
+  *on* that page and names it too.
+- **What that confirm says:** „Mit der Seite gehen <cascadeText> in den Papierkorb." (German list
+  punctuation — the last separator is „und", never a comma), then „Gleich danach lässt sich das mit
+  „Rückgängig“ zurückholen." The count is **fetched when the confirm opens**, so „Einen Moment …"
+  is on screen first and `[data-confirm-delete]` stays disabled until it lands; read the dialog
+  straight after its heading and the assertion lands on the pending state.
 
 - **The default `task_sort` is `[status]`, and a rule for a hidden column is inert.** A season
   created before WP-32 still *stores* `[status, priority, due]` and behaves identically — the
@@ -1926,14 +2188,14 @@ are not — they are `labels` in the window's own season `settings`, with a gene
   orders anything. Task 5 („Bühnenplan an Technik schicken") carries a Fällig date, an Abgabe date
   and a comment — the one row that exercises every editable cell — and task 2 has neither date,
   which is the empty cell a half-typed-date repro needs.
-- **The done row with every cell filled is task 29 („Programmtext eingereicht") on `#/project/7`**
+- **The done row with every cell filled is task 29 („Programmtext eingereicht") on `#/p/7`**
   (WP-58) — status and Priorität pills, a Fällig date, a Markdown comment, both timestamps, the
   „Bereich" pill, the „Bestätigt" checkbox and the „Abgabe" date. Its sibling task 28 is the done
   row with *empty* date cells, i.e. the „—" placeholders that must stay unstruck, and task 30 is
   the open control. **Priorität still ships hidden**, so anything about that column has to enable
   it first (`PATCH /api/custom-columns/<id> {"enabled":1}`) and `reload()`. In „Archiv", task 25
   („Technikrider geprüft") is the one archived row carrying a comment.
-- **The coloured-text pair is tasks 29 and 30 on `#/project/7`** (WP-62): both comments carry a
+- **The coloured-text pair is tasks 29 and 30 on `#/p/7`** (WP-62): both comments carry a
   `<span class="tc-rot">` run, task 29 done and task 30 open. The done one has to take the row's
   grey and the open one has to stay red, and the *pair* is the assertion — on the done row alone,
   „grey wins" also passes on a build that never paints the colour at all. The demo's
@@ -1942,60 +2204,49 @@ are not — they are `labels` in the window's own season `settings`, with a gene
   the serializer produces); that description is also what the project print sheet renders, so it is
   the fixture for „what does paper do with it". A short, plain note to colour and un-colour without
   disturbing anything is project 2's description („Vormittagsformat für zwei Schulklassen.").
-- **Exactly one demo column is scoped to a page: „Freigabe" on artist 1** (Nordlicht Quartett,
-  WP-51), with values on that artist's own tasks 16 and 51. It is the fixture for „a scope's
-  columns stay on its own page" — it must be absent from every project page, from the Übersicht
-  and from every other artist.
+- **Every demo column is season-wide, „Freigabe" included.** It was artist 1's own column in v1;
+  the cut-over made it a season column like the rest, so it heads every Aufgaben Bereich, with
+  values on tasks 16 and 51 only. No column belongs to one page any more.
 - **Three of the four custom column *types* have a demo fixture and `text` has none.** „Bereich"
-  (select, id 8), „Bestätigt" (checkbox, 9) and „Abgabe" (date, 10) are the global customs, and
-  „Freigabe" (select, 11) is the scoped one — so `CustomCell`'s fallthrough branch, the one every
-  unrecognised type also lands in, is reachable on the demo only by creating a column. `#/project/2`
+  (select, id 8), „Bestätigt" (checkbox, 9), „Abgabe" (date, 10) and „Freigabe" (select, 11) are
+  the season's custom columns — so `CustomCell`'s fallthrough branch, the one every unrecognised
+  type also lands in, is reachable on the demo only by creating a column. `#/p/2`
   („NQ2 · Schulworkshop") is where to do it: three tasks (34 „Schulen kontaktieren" with a Fällig
   date, 35 and 40 without), none done, none a subtask, and `custom_values` empty on all three — so
   nothing a poll waits for can be satisfied by a value that was already there. Under the season
   default the three render in the order **35 40 34**.
-- **Two demo pages depart from the season's column set, one per direction (WP-59).**
-  `#/project/4` („AB2 · Radio-Session") stores `{"due":false}` and is the only project **without**
-  Fällig — every other project has it, which is the customer's own example and the pair to compare;
-  `#/artist/4` („Jonas Wehrmann") stores `{"priority":true}` and is the one page that **shows**
-  Priorität, which ships hidden everywhere else. Both shift the `td` indices on *those two pages
-  only* (project 4 loses one column, artist 4 gains one), so the documented „Fällig is td 3,
-  Abgabe 8" holds everywhere else and nowhere there. Everything else is `NULL` and follows the
-  default — assert a „follows the season default" case against project 1 or artist 1, never
-  against these two.
+- **No page departs from the season's column set.** Per-page column visibility is gone, so one
+  `enabled` flag per column decides every task table of the season, and a hide in „Spalten
+  verwalten" changes them all. Priorität ships hidden. Count `td` positions off the header row
+  rather than writing them down — a column added earlier in a run shifts them.
 - **A newly created task carries a *negative* `sort_order`** — the transform stamps it one below
   its list's minimum so it lands on top. Assert relative order, never a literal ordinal, and expect
   the newest row first in any list nothing has been dragged in.
 - **Under the default `[status]`, any two open rows of the same status are draggable.** The tuned
   same-rank block in `demo.ts` (tasks 41–45) is no longer the only place a drop is accepted; task 45
   is the odd rank there, and it is odd by *status* now, not by priority. The whole block sits on
-  `#/project/5`, with tasks 46–48 as task 41's children — which makes that one page the place to
+  `#/p/5`, with tasks 46–48 as task 41's children — which makes that one page the place to
   drive all three of the task table's rules: a drop between 41–44 is accepted, one on 45 is refused
   by rank, and one from 46 onto 42 is refused by the *parent* although both are of equal rank.
-- **The orphan is not an orphan in a copied season.** `copySeasonData` re-roots a subtask whose
-  parent stayed behind (`parent_id = null`, db.ts), so in any fixture copy the demo's task 12 is an
-  ordinary top-level row and TTU-14 has nothing to stand on. Build one instead: `POST` a task,
-  `POST` a child naming it, then `DELETE` the parent — the route stamps **one** row, so the child
-  stays live under a trashed parent, which is that state exactly. Give the child the status of the
-  row it is going to be dropped on: `canDrop` tests the effective parent *first* and the rank
-  second, so a child of another status is refused for the wrong reason and the case would prove
-  nothing about the promotion.
-- **Every demo artist has exactly two live projects, artist 5 (WP-78) included.** So a project-card
-  reorder there can be
-  driven but not *asserted*: „and the other cards kept their relative order" is a statement about a
-  list of one. Add a third card over the API (`POST /api/projects`) before opening the page — it
-  arrives with `sort_order: 0`, i.e. tied with the first, so read the starting order off the DOM
-  rather than assuming it. Project `sort_order` is seeded globally (project 1 → 0, project 3 → 2),
-  so the values interleave across artists and „the other artist's cards are untouched" is a real
-  check.
+- **A clone keeps the orphan.** `cloneSeason` copies the Papierkorb with the ids, so F1 — task 11
+  trashed alone, its child 12 live on `#/p/5` — is in every clone, and TTU-14 can be driven there
+  without building anything. Task 12 has task 13's status on purpose: `canDrop` tests the
+  effective parent *first* and the rank second, so a drop partner of another status would be
+  refused for the wrong reason and prove nothing about the promotion.
+- **Every demo Künstler page (21–25) has exactly two live Projekte below it.** So a sibling
+  reorder *under* one can be driven but not *asserted*: „and the others kept their relative order"
+  is a statement about a list of one. Reorder the root's children instead, as case J does, or add a
+  third page first (`POST /api/pages`). Page order is the sidebar's — an Unterseiten card is a drop
+  target only (Seitenbaum trap 21).
 - **The season cards are the registry array itself.** `POST /api/seasons/reorder` rewrites
   `reg.seasons` — there is no column and no per-season database involved — so the assertion is
   `GET /api/seasons`, and the window must **not** have switched season over it (the pin and
   `activeId` are the pair to read). The card's ⠿ sits *outside* its `role="button"`, so the
   wrapper is the handle's container:
   `[data-section="saisons"] div.group.relative:has([aria-label$="„<Label>“ öffnen"])`.
-- **The arranger is the one reorderer that does not arm.** It runs `useDragReorder` in the default
-  `mode: 'always'`, so while „Bereiche bearbeiten" is on, every `[data-section]` carries
+- **The arranger survives only on `#/saisons`, and it is the one reorderer that does not arm.** It
+  runs `useDragReorder` in the default `mode: 'always'`, so while „Bereiche bearbeiten" is on,
+  every `[data-section]` carries
   `draggable="true"` and the ⠿ in the strip is an affordance rather than the trigger — pressing it
   and travelling still works, which is what keeps one drag recipe for all eight surfaces. Outside
   the mode nothing is draggable at all (`enabled: arranging`), which is *this* surface's canary
@@ -2006,26 +2257,25 @@ are not — they are `labels` in the window's own season `settings`, with a gene
   when the arranger's override is taken away. Match the whole token
   (`/(^|\s)opacity-100(\s|$)/`), or read the computed opacity with the pointer parked off the
   strip.
-- **The fixed anchor's neighbouring gaps are illegal drops, on the two pages that have one.**
-  `toolbarAfterKey` is `artists` on the Übersicht and `saisons` on the landing page, and `canDrop`
-  refuses any pairing that names it — so the anchor cannot be carried anywhere *and* nothing can be
-  dropped on it, which is the drag twin of the two disabled ▲▼ (SHL-17). The honest handle for
-  „which section is the anchor" is the toolbar itself: „✓ Fertig" sits in the grid as a cell of its
-  own, and the anchor is the cell before it. An artist or project page passes no `toolbarAfterKey`
-  at all, so every pairing there is legal.
+- **The fixed anchor's neighbouring gaps are illegal drops.** `toolbarAfterKey` is `saisons`, and
+  `canDrop` refuses any pairing that names it — so the anchor can be lifted (it fades) but carried
+  nowhere, *and* nothing can be dropped on it, which is the drag twin of the two disabled ▲▼
+  (SHL-17). The honest handle for „which section is the anchor" is the toolbar itself: „✓ Fertig"
+  sits in the grid as a cell of its own, and the anchor is the cell before it. The arrangement is
+  the registry's (`GET /api/landing` → `layout`), so no fixture season isolates a write to it.
 - **The subtask trees, and which one answers which question.** The showcase is task 1
-  („Instrumente – Anmietung und Transport", `#/project/1`): three *live* children — 2, 3 (coloured)
+  („Instrumente – Anmietung und Transport", `#/p/1`): three *live* children — 2, 3 (coloured)
   and 4 (done three days ago, so still in the live list) — which is why its counter reads **„1/3"**,
   plus an **archived** fourth (task 53, done past `ARCHIVE_AFTER_DAYS`) that the table does not
   render. That gap is the fixture: its delete dialog says „4 Unteraufgaben" over a group of three,
   which is TTU-05 asserted rather than argued, and both numbers change together if a child is added
-  here. Task 31 (`#/project/8`) is the childless row to grow a *first* subtask on — a leaf with no
+  here. Task 31 (`#/p/8`) is the childless row to grow a *first* subtask on — a leaf with no
   chevron and no counter until then — and task 32 beside it already has one (33), which is the
-  folded-parent case. Task 12 („Verwaiste Unteraufgabe", `#/project/5`) is the orphan: its parent
+  folded-parent case. Task 12 („Verwaiste Unteraufgabe", `#/p/5`) is the orphan: its parent
   (task 11) is soft-deleted, so it renders at depth 0 with no connector while `parent_id` still
   says 11, and the pair survives every purge (SDL-01) — the Papierkorb row for the parent says so,
   „bleibt, bis abhängige Einträge entfernt sind". The **widest** tree is task 100 („Bühnenaufbau
-  planen", `#/project/10`) with six live children, which is the field's maximum and the one to use
+  planen", `#/p/10`) with six live children, which is the field's maximum and the one to use
   for anything about the counter pill's width, the connectors or a fold at real depth; its counter
   reads „2/6".
 - **Five archived tasks, one per shape of Zuordnung.** `demo.ts` stamps them at
@@ -2038,66 +2288,35 @@ are not — they are `labels` in the window's own season `settings`, with a gene
   („Save-the-Date verschickt") is season-wide, so that cell is **empty**. The pair that makes the
   boundary visible without naming a date is **4 against 53**: both are done children of task 1, 4
   finished three days ago and is rendered, 53 finished past the cutoff and is not.
-- **The dashboard's „Nächste Termine" has three blocks, and which one a row is in is the
-  assertion**: event 8 under „Datum offen", then 2/5/1/10/11 inside the 14 days, then 4/3/7 under
-  „Danach". Event 10 is the one to check after touching the split: it starts at 23:00 on day 14
-  and ends at 01:00 on day 15, and it belongs to the *near* block, because a row is bucketed by
-  its **start** day. All three blocks cap at 8 rows, but **none of them collapses on the demo** —
-  the largest holds five — so „+ N weitere anzeigen" is not reachable here without POSTing more
-  events first. Event 6 is nine days past and event 9 is soft-deleted; **both must be
-  absent**, and either one appearing is a real bug, not a fixture quirk. Assert on block
-  membership, not on a total — the event fixtures grow. And every offset is relative to the
-  **seed day**, so a `.demo` built days ago drifts rows across the window boundary; rebuild with
-  `npm run demo` first. Event 11 („Team-Sitzung Saisonplanung") is season-level (WP-47): its
-  roll-up row links to `#/dashboard`, not to an artist or project page — a `/artist/null` href
-  there is the regression WP-48 fixed, not a fixture quirk.
-- **The project and artist pages ship `defaultHidden={['stats', …]}`**, so the „Fortschritt" tile
-  is *not on screen* until a layout that names it is written. The dashboard's is.
-- **Artists 2 and 5 and projects 3 and 10 ship their own `layout`; artists 1/3/4 and every other
-  project are `NULL`** and follow the `artist_layout`/`project_layout` template (WP-25). So the two
-  states are both on the demo — and a check that arranges one artist must assert against a
-  *different* one, because asserting against artist 2 proves nothing. Artist 2 also un-hides
-  `stats` **and tombstones `aufmerksamkeit`** (`hidden: true`, WP-45) — so its „+ Bereich" picker
-  starts with „Braucht Aufmerksamkeit" on offer, and `aufmerksamkeit` is *not* in its
-  `[data-section]` list. Artist 5 and project 10 are WP-78's, and they are about *length* rather
-  than about a branch — see „field sizes" below.
-- **The project split (WP-48) is in three states on the demo, and both broken ones are real.**
-  Projects with `layout: NULL` render `kontakte` and `links` as separate half sections side by side
-  (spec order) — the healthy state. Project 3's stored layout predates the split and has **no
-  `links` entry at all**, so the merge appends it **last** in its `[data-section]` list at
-  `data-width="half"` on every load and nothing is written down; that is the state 2 of the
-  customer's 17 pages are in. Project 10's layout (WP-78) has `links` **stored last**, as the merge
-  left it and the next arranger touch froze it; that is the state the other 6 are in, and the
-  difference between the two is only visible in the database (`GET /api/projects/10` vs `/3`). A
-  check that the two sections act independently (🗑 one, keep the other) belongs on a `NULL`-layout
-  project, not on either of these. All three states — plus the artist-page pair, artist 1 against
-  artist 5 — are pinned since WP-78a by `check:browser`'s **AX**, which reads them and writes
-  nothing; that case is the net for the day the merge is ever taught to insert `links` beside
-  `kontakte` instead of appending it.
-- **One arranger touch writes the whole merged array down, tombstones included** — which is how a
-  page in the first state becomes a page in the second, and it takes one ▲. `move()` persists
-  `full`, not the entries the stored layout already had, so a single press on „Kontakte" turns
-  project 3's three stored entries into six: the two reordered ones, the appended `links`, and
-  `stats`/`aufmerksamkeit` as `hidden: true`. The user touched exactly one of the six. Drive it on
-  a *copy*, never on the demo's own project 3 — that row is the fixture the readings above depend
-  on. The strip's ▲ is `[aria-label="Nach oben"]` and it is disabled at index 0, so pick a section
-  that is not first; on the project page there is no toolbar anchor to work around (only the
-  Übersicht passes `toolbarAfterKey`, see AW).
-- **The demo seeds `dashboard_layout` with the season sections opted in** — `termine` full-width
-  after the roll-up, `kontakte`+`links` as a half pair. On any *non-demo* database all three ship
-  `defaultHidden`: not in `[data-section]`, only in the „+ Bereich" picker. To drive the
-  picker-restore path on the demo, blank the layout first
-  (`PATCH /api/settings {"dashboard_layout": []}` — a real JSON array; a string is a 400,
-  „muss eine Liste sein") and reload; the three then start hidden like everywhere else. **Or seed
-  that state instead of patching it: `AUFTAKT_DEMO_FRESH=1 npm run demo`** builds the same
-  fixtures without `dashboard_layout` *and* without `artist_layout_saved` (#70) — the seeder
-  prints „Erstlauf-Modus" when it took that branch, and no other row differs.
-  „Saison-Termine" (`termine`, editable) and
-  „Nächste Termine" (`events`, read-only roll-up) are different sections — asserting a created
-  event into the roll-up or a roll-up row into the editable list fails against working code.
-- **A season contact's GlobalSearch hit navigates to `#/dashboard`** („Greta Simoneit" on the
-  demo) — asserting an artist or project URL there fails against working code (WP-47 rows have
-  no parent to land on).
+- **The root's „Nächste Termine" is one list: page 20's own Termine and the ones rolled up from
+  below.** Rows without a date come first, „Datum offen" in the date column (event 8), then every
+  row by its **start** — so the overnight event 10 (23:00 to 01:00) sorts by the day it begins.
+  There are no blocks and no window: 8, 2, 11, 5, 1, 10, 4, 3, 20, 7, 21, and the fixed-height
+  Bereich shows what fits before „alle 11 anzeigen" (`[data-show-all]`). Event 6 is nine days past
+  and event 9 is in the Papierkorb; **both must be absent**, and either one appearing is a real
+  bug. Event 11 („Team-Sitzung Saisonplanung") is the root's own row — editable, with its ⠿ and no
+  chip. A rolled-up row is read-only and carries its page: the code badge where the page has one
+  (NQ1 → `#/p/1`), else `[data-page-chip]` with the page's icon and name (event 4 → `#/p/22`).
+  Nothing here links to `#/dashboard`. Assert membership and order, not the total — the fixtures
+  grow — and rebuild a `.demo` seeded on another day first: every date is relative to the seed.
+- **The „Fortschritt" tile is a Statistik Bereich's, and two demo pages have one: page 3 and
+  page 10** (`[data-bereich="statistik"]`, both without roll-up). Page 3's is the CCL-04 fixture:
+  archived task 25 sits there, so its `scope=all` and `scope=live` counts differ.
+- **Own layouts are 20, 21, 22, 1, 3, 10, 11 and 12; every other page follows its type's template**
+  (`layout` NULL, see „The page tree" above). Both states are on the demo, and a case that changes
+  one page must read a *different* one: arranging follower 2 and reading page 2 proves nothing
+  about the template — follower 4 must not have moved. Page 22 (Ana Belém Trio) adds a rolled-up
+  „Wichtige Termine" the Künstler template has none of; pages 25 and 10 are WP-78's and are about
+  *length* — see „Field sizes" below.
+- **Root 20 carries its own layout: the Festival template plus „Saison-Kontakte" (`kontakte`), the
+  Notiz „Saison-Motto" (`cs1`), „Wichtige Dokumente" (`cs2`) and two Unterseiten lists
+  („Festival-Projekte", „Spielstätten").** A new season's root follows the template instead. Seed
+  that state rather than patching it: `AUFTAKT_DEMO_FRESH=1 npm run demo` builds the root on the
+  template and leaves out the season-level contact, text and link-list rows only the own layout has
+  a Bereich for — the seeder prints „Erstlauf-Modus" when it took that branch. On the normal demo
+  `PATCH /api/pages/20 {"layout": null}` answers 409: it would hide the season's contact.
+- **A root-page item's search hit navigates to `#/`** (the contact „Greta Simoneit" on the demo):
+  the root page is `#/`, never `#/p/20`, so asserting a `#/p/:id` there fails against working code.
 - **The landing page's three seasons are a three-way fixture, and 2027 is the one that
   discriminates.** „Demofest 2026" is active and populated; **„Demofest 2027"** was copied from it
   *without tasks*, so it shows the same 4 Künstler and 8 Projekte with **0 Offene Aufgaben**, and it
@@ -2113,25 +2332,32 @@ are not — they are `labels` in the window's own season `settings`, with a gene
   whose two rows live inside the section, *not* in `landing.documents` — two rows so the
   within-section drag has somewhere to go (WP-50). The Notiz carries a `**bold**` run, an emoji and
   a Markdown link, so „the note is rendered, not printed as source" is assertable on it.
-- **A layout assertion reads `[data-section]`/`[data-width]`, not the headings** — the arranger
-  stamps both on every rendered section, and in arrange mode the in-card heading is hidden anyway.
-- **The demo seeds `artist_layout_saved` but leaves `artist_layout` unset** (both unset under
-  `AUFTAKT_DEMO_FRESH`), so „Gespeichertes Layout anwenden" is live from the first run while
-  „Auf Standard zurücksetzen" starts disabled.
-  The two are separate stores — asserting one after writing the other is how you prove the split.
-- **The layout menu is a portal at `[role="menu"]`, not a child of the toolbar.** Its rows are
-  `[role="menuitem"]`; the heading and status line are its first two `div`s. It closes on Escape
-  (capture-phase, from `useAnchoredPopover`) and on a click on the `.fixed.inset-0` backdrop.
-- **`Layout · Künstler` is composed from a renameable label** (`dash.artists`, the Übersicht's
-  section title — it was `artist.kicker` until the two ids were joined). A check that the
-  heading is right should rename it via `PATCH /api/settings {"labels":[…]}` and reload — that is
-  the case the non-fused wording exists for, and a hardcoded assertion passes against both.
-- **The artist page's kicker has no `[data-label]` and no ✎.** It renders `dash.artists` as plain
-  text, so `[data-label="dash.artists"]` matches on the Übersicht only, and a script that hovers the
-  kicker waiting for a pencil waits for ever. Rename it on the Übersicht, or by `PATCH`.
-- **An *empty* custom widget's 🗑 deletes straight away** — `nonEmptyKeys` is what routes it to the
-  „Bereich löschen" dialog, so a script that waits for „In den Papierkorb" after binning a fresh
-  widget times out against working code.
+- **A layout assertion reads `[data-tile]` and the server's layout, not the headings.** `[data-tile]`
+  is a top-level tile only — a Gruppe's children are `[data-group-child]`, and `[data-bereich]` is on
+  both (page 10: 13 tiles, 16 Bereiche) — and the stored order is `layoutOf`'s, by `y` then `x`. A
+  heading is the Bereich's title, which the user renames and two Bereiche of one kind can share,
+  and its `innerText` is CSS-uppercased.
+- **A page's layout and its type's template are two stores.** „Auf Vorlage zurücksetzen" writes the
+  page's `layout` NULL; „Als Vorlage für alle … übernehmen" writes the type's `template`
+  (`GET /api/types`) and hands the page back to it. Asserting one after writing the other is how
+  you prove the split. On a page that follows its template both items are disabled (page 4); on
+  one with its own layout both are live (pages 1, 20).
+- **The template marker's menu is a `Panel`**: `[data-template-marker]` opens
+  `[data-panel="template-menu"]` (`role="menu"`, items `[data-menu-item="adopt-template"]` and
+  `[data-menu-item="reset-template"]`), portalled like every menu — Seitenbaum trap 8.
+- **„Künstler" is the Künstler type's name and plural**, renamed on `#/einstellungen/typen`
+  (`[data-type-tab="kuenstler"]`, then `[data-type-field="name"|"plural"]`, which write on Enter or
+  blur). The name reaches the page kicker and the sidebar's type counter (`[data-type-counts]`); the
+  plural reaches an untitled Unterseiten Bereich filtered to the type („Alle <Mehrzahl>" on the
+  root) and the search group. Rename the two to different words, or a place reading the wrong one
+  passes. The season cards on `#/saisons` label their counts with fixed words and do not follow.
+- **The page kicker (`[data-kicker]`) has no ✎ and no `[data-label]`.** It renders the type's name
+  and then the code badge, so read its first text node — and read `textContent`, since it is
+  CSS-uppercased. Rename the type on „Seitentypen", or by `PATCH /api/types/:id`.
+- **An empty Bereich's remove button (`[data-remove="<key>"]`, edit mode) removes it at once** — no
+  dialog, a toast „… entfernt" with Rückgängig. Only a Bereich with entries opens
+  `[data-remove-bereich-dialog]`, so a script that waits for the dialog after removing an empty one
+  times out against working code. Page 10's `termine` is the empty one BE removes.
 - **Project 1's notes contain a Markdown table**, so `thead` first matches *that*, not the task
   table. Project 1 also shares its name with its opening concert, so a text match there hits the
   page heading rather than the event row.
@@ -2220,7 +2446,7 @@ are not — they are `labels` in the window's own season `settings`, with a gene
   `ColorSwatchPicker` (the task row's „Farbe wählen"), `SeasonSwitcher`, `SectionArranger` all
   render `<div className="fixed inset-0 z-30">` — so „a colour picker's click-away layer is a
   second `.fixed.inset-0`" is true of that one and false of this one, and the two are easy to
-  confuse by name. Measured on `#/project/2`: `.fixed.inset-0` counts **0 before and 0 after** the
+  confuse by name. Measured on `#/p/2`: `.fixed.inset-0` counts **0 before and 0 after** the
   palette opens, and the menu's `closest('.rte-root')` is the editor. `topDialog(page)` therefore
   never becomes the palette and stays usable for a real dialog behind it (the Termin editor's
   Notizen). The discriminator for the missing backdrop is not the count, though — a build that
@@ -2311,11 +2537,11 @@ are not — they are `labels` in the window's own season `settings`, with a gene
   in the mounting commit — is silently moved to the end of the note a tick later, and the editor
   looks like it ignores `posAtCoords`. `RichTextEditor` turns the autofocus *off* when it has a
   click to honour rather than racing it (WP-56); `onCreate` would be the other ordering-safe door.
-- **The task table's Kommentar cell is ~2500 px down `#/project/1`.** `wordBox`-style coordinates
+- **The task table's Kommentar cell is ~2200 px down `#/p/1`.** `wordBox`-style coordinates
   read before scrolling are outside the viewport, so `mouse.dblclick` lands on nothing and the run
   reads „the comment editor never opens". `scrollIntoView({ block: 'center' })` first, then
   measure. The demo's one comment worth clicking into is task 5's („… — Monitorwege."), and
-  `document.querySelector('table')` is the Besetzung grid, not the task table.
+  `document.querySelector('table')` is the note's Markdown table, not the task table.
 - **…and it opens on a *double* click, where a note opens on a single one.** `CommentCell` binds
   `onDoubleClick` (plus „+ Kommentar" on an empty cell and the row's „bearbeiten" button);
   `InlineNotes` binds `onClick`. So the recipe that opens a project description silently opens
@@ -2336,7 +2562,7 @@ are not — they are `labels` in the window's own season `settings`, with a gene
 - **A selection built out of counted keystrokes has to be *asserted*, not assumed** — the same
   ~20 ms flush, one step further. `End` pressed straight after a click runs against the caret the
   editor had before it, so the arrows that follow start from the wrong place: measured on
-  `#/project/2`, click → `End` → nine `Shift+ArrowLeft` left the editor with a **five**-character
+  `#/p/2`, click → `End` → nine `Shift+ArrowLeft` left the editor with a **five**-character
   selection, and „Standard" then un-coloured half the run, which reads as „removing a colour is
   broken". A mark applied to an *empty* selection is worse, because it changes nothing at all and
   every assertion after it fails for a reason that is not the one under test. Wait for
@@ -2348,49 +2574,45 @@ are not — they are `labels` in the window's own season `settings`, with a gene
   „fresh" fixture check reads the previous run's edits. Stop the server first (sweep by process),
   then `npm run demo` — and remember any script that edits demo data is not re-runnable against a
   dirty database.
-- **The project-scoped column manager lists nothing on the demo** (there are no project-scoped
-  columns) — drive those cases from `#/artist/1` (which has one) or from Einstellungen. A
-  *scoped* column is also the only way to reach „hide the column a header click is sorting by
-  while the table stays mounted": hiding a global one means going to Einstellungen, which unmounts
-  the table and resets the override. Create one with
-  `POST /api/custom-columns {"name":"…","type":"text","scope":"project","project_id":5}` — and
-  note the scope and its parent id must travel together since WP-51, or the write is a 400.
-  A scoped **list** needs the parent too: `GET /api/custom-columns?scope=project` alone is a 400.
+- **„Hide the column a header click is sorting by" needs two windows.** The manager is only in
+  Einstellungen, so in one window hiding means navigating away, which unmounts the table and resets
+  the override. Keep the table in a second window and let the write reach it by broadcast.
+  `GET /api/custom-columns` is the season's whole list; it takes no scope.
 - **A write straight to `/api/custom-columns` does not refetch the client's column list**, and a
   synthetic `window.focus` event does not either. Toggle through the app's own ⚙ Spalten manager
   when the case depends on the table re-rendering with the new column set.
-- **There are two `type="number"` inputs, one per „Zeitfenster", and since WP-54 they share a
-  tab.** Both are under `#/einstellungen/aufgaben`: „Braucht Aufmerksamkeit" on the
-  „Aufgaben-Übersicht" card, „Termine in der Übersicht" (the „Danach" divider) on the card below
-  it, which moved there out of `#/einstellungen/kategorien`. Scoping to the card is now required
-  rather than merely tidy — a bare `input[type="number"]` is ambiguous, and so is „Speichern".
+- **One `type="number"` input is left on `#/einstellungen/aufgaben`**: „Braucht Aufmerksamkeit" on
+  the „Aufgaben-Übersicht" card. The second Zeitfenster („Termine in der Übersicht",
+  `event_window_days`) is gone. Scope to the card anyway — „Speichern" is on more than one.
 - **`paletteFor('Deadline')` is `#fee2e2`, the same colour `LEGACY_EVENT_COLORS` holds for it**, so
   „Deadline" cannot distinguish the two code paths. „Termin" can (legacy `#e2e8f0` vs palette
   `#dcfce7`).
-- **Removing a *filled* built-in opens the „Bereich entfernen" confirm** (WP-45 — the old
-  „Bereich ist nicht leer" refusal is gone), whose overlay eats every following click until
-  „Entfernen" or „Abbrechen" is pressed. An *empty* built-in skips the dialog and removes at
-  once, with an undo toast. An *empty* custom widget skips the dialog entirely.
-- **„+ Bereich" is in the toolbar *outside* edit mode** (WP-45). A script that infers arrange
-  mode from that button's presence is wrong now — the mode signal is „✓ Fertig" vs
-  „✎ Bereiche bearbeiten", or the strip (`.section-title` hidden, dashed outlines).
-- **An undo toast appears a React tick *before* the section unmounts.** The toast's setState and
-  TanStack's cache notification land in different batches, so asserting a `[data-section]` is
-  gone right after `toast.waitFor()` races the second batch and fails against working code. Wait
-  for the node: `locator.waitFor({ state: 'detached' })` — `gone()` in the shared `drive.mjs`.
-- **The removal toast names the section by its label, not its key.** On the artist page the
-  `termine` 🗑 toasts „Bereich „Wichtige Termine“ entfernt." — asserting „Bereich „Termine““
-  matches nothing (and `getByText` substring matching does not save you, the `„` is in the way).
-  Take the expected name from `labels.ts`' default for that page's label key.
-- **`aufmerksamkeit` is never in `nonEmptyKeys`** — the computed Einblicke sections cannot be
-  „filled" — so it is the one built-in whose 🗑 always removes at once, with no confirm to click
-  through. That makes it the target of choice for anything about removal and its undo.
-- **Whether the undo leaves a `layout` behind is the assertion, not whether the section is back.**
-  Undoing a removal on a template-following page (artists 1/3/4) must put `artists.layout` back to
-  `NULL`; on a page with its own layout (artist 2) it must not. Both look identical on screen —
-  the section returns either way — so read the column: `curl -s localhost:4317/api/artists/1`.
-  Removing anything on a template-following page writes a layout *first*, which is what the undo
-  then has to give back.
+- **Removing a Bereich with entries opens „Bereich entfernen"** (`[data-remove-bereich-dialog="<key>"]`),
+  whose overlay takes every click until `[data-remove-confirm]` or „Abbrechen". It offers moving
+  the entries to another Bereich of the kind (`[data-remove-entries="move"]`, the default, the
+  target in `select[data-remove-to]`) or deleting them; the last Bereich of its kind
+  (`[data-last-of-kind]`) offers only deleting, as one Papierkorb batch. Its count includes archived
+  tasks (Seitenbaum trap 15).
+- **„+ Bereich" (`[data-add-bereich]`) exists only in edit mode.** The mode signal is
+  `[data-grid][data-editing="true"]` (`editingGrid()`), entered by `editMode()` and left by „Fertig"
+  or Escape; the catalog's kinds are `[data-catalog-kind]`.
+- **A Bereich's removal is optimistic: the tile leaves before the server answers, and comes back if
+  it refuses.** Measured: the tile detached about 5 ms before the „… entfernt" toast on pages 4 and
+  20, and removing root 20's `spielstaetten` took the tile out and put it back under „Der Bereich
+  konnte nicht entfernt werden. („Spielstätten“ stünden auf der Übersicht in keiner Liste mehr.)".
+  So a tile gone is not the success signal; the toast or `layoutOf` is.
+- **The removal toast names the Bereich by its title, not its key, and without „Bereich".** It is
+  „„<title>“ entfernt" — the Bereich's own title, else its kind's label (`bereichTitle`): page 4's
+  `links` toasts „„Dokumente“ entfernt", root 20's untitled `aufmerksamkeit` „„Braucht
+  Aufmerksamkeit“ entfernt". An Unterseiten list filtered to one type is named by the type's plural.
+- **A Bereich that holds no rows removes at once, with no dialog** — `aufmerksamkeit` always, a list
+  when it is empty — which makes it the target of choice for anything about removal and its undo.
+  Not an Unterseiten list, though: root 20's `spielstaetten` is refused (above).
+- **Whether the undo leaves a `layout` behind is the assertion, not whether the Bereich is back.**
+  Removing a Bereich on a page that follows its template writes an own layout, and its undo must
+  put `layout` back to NULL; on a page with its own layout it must not. Measured both: page 4's
+  `links` and root 20's `aufmerksamkeit`. They look identical on screen — the tile returns either
+  way — so read `layoutOf` (`GET /api/pages/:id`).
 - **`TextInput` renders a bare `<input>` with no `type` attribute**, so `input[type="text"]`
   matches nothing anywhere in this app — not in the section picker, not in any `RecordFormModal`.
   Scope to the dialog and take `input` (`topDialog(page).locator('input')`).
@@ -2416,11 +2638,11 @@ two projects carrying the field's numbers. It is purely additive — no row, dat
 that existed before it moved — which is why the six entries below are all *new* handles rather than
 corrections to the ones above.
 
-- **`#/project/10` („EW1 · Festivalzentrum") is the field-sized page.** 45 tasks (the customer's
+- **`#/p/10` („EW1 · Festivalzentrum") is the field-sized page.** 45 tasks (the customer's
   busiest project has 46; the demo's had 11), 23 of them subtasks under 11 parents, ids 100–144.
   This is where to look at anything that changes with length: the grouping rail, a header-click
   sort, the ⠿ over a long list, the „mitverschoben" count of a move, and the **print sheet** —
-  `#/print/project/10` prints 18 contacts and 30 open tasks in two status groups, which is the
+  `#/print/p/10` prints 18 contacts and 30 open tasks in two status groups, which is the
   first demo sheet long enough to say anything about how paper handles a real list
   (`check:browser`'s N2 builds its own tuned fixture for the page break itself and does not touch
   this one).
@@ -2432,13 +2654,14 @@ corrections to the ones above.
   Kategorie" is the whole of every link list — which is what those surfaces look like in the field,
   and the opposite of every other page on the demo. What *is* present in field proportion is the
   **comment**: 36 of the 45 carry one, against 149 of 184 in the field.
-- **Its stored layout has 16 entries, ten of them `cs<id>`** — the customer's biggest is 18, and 17
-  of his 30 artist/project pages carry one at all, where the demo had two of 6 and 3. That is the
-  page for „alles zurücksetzen", the arranger's drag rail and the picker at real length. The ten
-  widgets are `custom_sections` 6–15; four of them are `links` widgets holding 26 documents between
-  them (the customer hangs 30 of one season's 44 links off sections, and across his installation
-  sections carry 41 % of every link he files; the demo had four).
-- **`#/project/11` („EW2 · Nachwuchsreihe") is the unsorted, statusless page.** Its `status` is
+- **Its own layout has 13 tiles, and three more Bereiche in the Gruppe „Organisation"**: `aufgaben`,
+  `aufgaben2`, `kontakte`, an empty `termine`, four Links lists (`cs6`, `cs9`, `cs10`, `cs14`,
+  holding links 18–43, 26 between them), three Notizen (`cs12`, `cs13`, `cs15`), the Gruppe `orga`
+  (`cs7`, `cs8`, `cs11`) and a `statistik`. That is the page for the grid at real length — edit
+  mode, the catalog, removal with entries. The customer's biggest page has 18 sections, 17 of his
+  30 artist/project pages carry an arrangement of their own, and he hangs 30 of one season's 44
+  links off sections (41 % of every link across his installation).
+- **`#/p/11` („EW2 · Nachwuchsreihe") is the unsorted, statusless page.** Its `status` is
   **NULL** — 8 of the customer's 10 projects have none, so „every project wears a status pill" was
   a demo artefact, and this is the page to check what a missing pill does to a header or a print
   sheet. And **every row that hangs off it sits at `sort_order = 0`** (6 tasks, 8 contacts, 2 live
@@ -2456,28 +2679,27 @@ corrections to the ones above.
   size („Verwaistes Bild …"), and the only other way to see it is
   `SELECT token, byte_size FROM images`. It is generated at seed time from a fixed seed, so the
   bytes and the content token are the same on every rebuild.
-- **One Papierkorb row can never expire.** `custom_sections` 18 („Frühere Sammlung", on project 11)
-  is soft-deleted **33 days ago** — three days past `PURGE_AFTER_DAYS` — and survives every start
-  because the live link 46 still points at it: `purgeExpired` skips any expired row a remaining row
-  references (SDL-01). So the demo now shows both halves of that trade-off, widget 5 inside the
-  window and this one past it, and „Endgültig löschen" is the only way this one ever leaves.
-  Anything that counts Papierkorb rows has to expect **two** trashed sections, not one.
-  Pinned since WP-78a by `check:browser`'s **AI2**, as an `/api/deleted` reading (`purge_at: null`,
-  one dependent link) paired with the wording the row prints — „bleibt, bis abhängige Einträge
-  entfernt sind" against a leaf row's „wird in … endgültig entfernt".
-- **It is a HOME-only reading, and that is not a preference.** `copySeasonData` copies **live**
-  rows only, so no fixture season carries section 18 at all — a case that took a copy first would
-  find nothing and pass vacuously. The same goes for the *cause*: `purgeExpired` runs at server
-  startup on the registry default, so the thing that makes „it survived the sweep" a caused outcome
-  is the gate's own cold start over a freshly rebuilt `.demo`, not anything the case does.
+- **One Papierkorb batch can never expire: F1.** Task 11 was trashed alone **33 days ago** —
+  three days past `PURGE_AFTER_DAYS` — and survives every start because its child 12 is still live
+  and points at it: `purgeBlocked` keeps a batch any live row depends on (SDL-01). So `/api/deleted`
+  answers `purge_at: null` for it, and the row prints „wird nicht automatisch entfernt" against a
+  counting batch's „wird in … endgültig entfernt" — the line cannot tell a blocked batch from one
+  that never expires, so the reason is not on screen. „Endgültig löschen" is the only way it ever
+  leaves. The countdown's last branch is `cs18` („Frühere Sammlung", page 11), a removed Bereich
+  two days before its purge. Pinned by `check:browser`'s **AI2**.
+- **The sweep is a HOME-only reading, and that is not a preference.** A clone carries the
+  Papierkorb, F1 included — but `purgeExpired` runs at server startup on the registry default, so
+  the thing that makes „it survived the sweep" a caused outcome is the gate's own cold start over a
+  freshly rebuilt `.demo`. A clone made later was never swept, and in it the same reading would
+  pass vacuously.
 
 ## Narrow windows
 
 Since WP-55 the window can go down to **624×560**, which is smaller than anything the interface
 was designed against, and no check ever set a viewport — Playwright's default is 1280×720, so
-nothing would have noticed. `check:browser`'s case L does now, over `#/dashboard`, `#/`,
-`#/artist/1`, `#/project/1`, `#/archiv` and `#/einstellungen`; everything else at this width is
-still by hand.
+nothing would have noticed. `check:browser`'s case L does now, over `#/`, `#/saisons`, `#/p/21`,
+`#/p/1`, `#/p/10`, `#/archiv`, `#/papierkorb`, `#/einstellungen/aufgaben` and
+`#/einstellungen/typen`; everything else at this width is still by hand.
 
 - **The viewport is not the window.** `useContentSize` is false, so `WINDOW_MINIMUM` is the outer
   size and the frame comes off before the renderer sees anything. Driving at 624×560 checks a
@@ -2487,6 +2709,11 @@ still by hand.
   Tailwind's `sm:` is exactly 640 and both must stay under it.
 - **`launch({ viewport })`** in `~/.claude/tools/playwright/lib/drive.mjs` takes it; nothing else
   changes.
+- **The page grid's columns follow the main column's width, not the viewport** (`columnsFor`): ≥ 640
+  → 12, ≥ 420 → 6, else 1, measured after the sidebar has taken its share. So both real narrow
+  windows lay out in 6 or 1 columns, and `[data-edit]` is disabled there: edit mode exists only at
+  12 columns, and leaves itself when the window narrows under it. Read `[data-grid][data-cols]`
+  rather than inferring it from `innerWidth`.
 - **The assertion that catches real breakage is `documentElement.scrollWidth <=
   clientWidth`,** plus a sweep for elements whose `right` exceeds the viewport. Without the second
   half a card that is cut off is invisible — content clipped away never grows the document — and
@@ -2511,7 +2738,7 @@ still by hand.
   `div.overflow-x-auto > div.flex` for the add row matched before that and matches nothing now.
 - **Measure the add row with `offsetWidth`, not `scrollWidth`.** Its content is short; the
   question is how wide the box is, and `scrollWidth` answers the other one.
-- **`#/project/1` needs `waitForSelector('div.overflow-x-auto table tbody tr')`.**
+- **`#/p/1` needs `waitForSelector('div.overflow-x-auto table tbody tr')`.**
   `html[data-app-ready]` fires before the rows are laid out, and a table measured in that window
   reports a *narrower* preferred width than the one the user sees — the same run gave 758 and 1347
   for the same page.
@@ -2543,6 +2770,14 @@ still by hand.
   reports it, and 7 px *inside* a 624 px one, where the sweep has nothing to say while the row
   still overhangs its card (600 px) by 17. „Does the row end inside its card" bites at both widths
   and is the honest question anyway — the card is where the content is cut off.
+- **Sweep each narrow window twice — with the sidebar and without it.** The sidebar is 288 px of a
+  610 px window, so the two are different layouts: beside it the main column is 322 px (one grid
+  column), without it the whole window (six). Hide it with its own toggle (`[data-sidebar-toggle]`):
+  the state is per window, so it survives every `reload()` that follows. Two things only one state
+  shows: the sort editor's `<select>` re-measure needs the room the sidebar takes (beside it the
+  select is capped by its row from the first layout, so assert only that it is filled), and a
+  Papierkorb row's two buttons are wider than the row beside the sidebar — the list's rounded
+  `overflow-hidden` cut them off until the row learnt to wrap.
 - **The season switcher's menu is `div.absolute.left-0.w-64`** — address it by its shape, not its
   layer. It moved off `z-40` onto the shared `POPOVER_LAYER` (`z-[55]`) with #175, so a selector
   keyed on the z-value silently matches nothing after that change; `.left-0.w-64` is the menu and
@@ -2684,6 +2919,19 @@ only. See `CLAUDE.md` on what the ignored data paths protect.
   conclusion inherits the shift.
 
 ## What is not verified this way
+
+The page tree leaves these to a person:
+
+| what | why headless cannot |
+|---|---|
+| a drag's custom data (`application/x-auftakt-move` and its type names) surviving from one Electron window into another | Playwright pages share no drag session; BR records the payload in one window and dispatches it in the other |
+| Alt read live in the *other* window while the drag crosses into it | BR's Alt is set on the dispatched events, not pressed on a keyboard the OS routes |
+| the `dropEffect` the OS puts on a page drag's `dragend` after a drop in another window, and where a late `dragend` goes once its header is gone | BR stands that `dragend` in, before the transfer lands and after the source has left |
+| Esc mid-drag between two windows: nothing transferred, both windows unchanged | no drag session to cancel |
+| macOS Option-copy: the copy cursor, and the drop copying | an OS cursor and an OS modifier |
+| wobble smoothness and its compositing cost | a trace on real hardware, like WP-61b |
+| the Ein-Pager saved by `printToPDF` into a real file | N4 asserts the bridge call only |
+| how converted real seasons look | an upgrade rehearsal at cut-over |
 
 The Electron half — dialogs, relaunch, the packaged app against a real data directory — has its own
 checklist in [BACKUP-TESTING.md](BACKUP-TESTING.md), to be run on macOS **and** Windows before a

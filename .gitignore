@@ -20,8 +20,10 @@ client/dist/
 *.db-shm
 
 # generated demo database — the fixtures live in server/src/demo.ts, this is
-# just its output. Rebuild with `npm run demo:seed`.
+# just its output. Rebuild with `npm run demo:seed`. `.demo-<port>/` and
+# `.demo-<port>-client/` are the browser gate's built mode, one pair per port.
 .demo/
+/.demo-*/
 
 # the Notion importer — a one-off onboarding tool that was never published (it documented a
 # third party's internal template, which is theirs rather than ours) and was retired on

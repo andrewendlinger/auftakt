@@ -1,7 +1,17 @@
-/** AH–AK · the archive and its boundary */
+/**
+ * AH–AK · the archive and its boundary — `#/archiv` and `#/papierkorb` are two pages now.
+ *
+ * AH: the „Festival" list is the root page's Aufgaben, and „Fortschritt" is read on page 3's
+ * Statistik Bereich (the Festival template has none). AI: retired are „each Papierkorb row has two
+ * controls" and the search narrowing the Papierkorb in either direction (PGS-22) — the Papierkorb
+ * is no longer on this page; the Archiv's own filter is still read. AI2: the parked batch is F1,
+ * the orphan's trashed parent, since v2 parks only a batch a live subtask still references.
+ * AJ: the boundary tasks sit on the empty season's root page. AK: moving the done flag clears no
+ * `erledigt_am`, so the flag's round trip puts the row back into the archive under its own date.
+ */
 
 import { sleep } from '../../lib/wait.mjs';
-import { clickIfThere, gone, open, pin, ready, shown, topDialog, until } from '../browser.mjs';
+import { clickIfThere, gone, gotoPage, open, pageView, pin, shown, topDialog, until } from '../browser.mjs';
 import { UI } from '../config.mjs';
 import { handedOver } from '../fixtures.mjs';
 import { check } from '../report.mjs';
@@ -14,78 +24,75 @@ export async function runArchive(fixtures) {
   const { boxOf } = handedOver(fixtures, ['boxOf']);
   // ======================================================================== AH–AK · the archive
   //
-  // Distinct from I/I2, which own the **Papierkorb** — soft-deleted records, their dependency
-  // counts, restore and undo. This is the other mechanism sharing `#/archiv`: a task in the
-  // „erledigt" category whose `erledigt_am` has aged past `ARCHIVE_AFTER_DAYS` leaves every live
-  // list. Nothing drove it — not the views that stop showing an aged task, not what the archived
-  // row can and cannot do from there, and not the boundary itself.
+  // Distinct from I/I2 and BS–BT, which own the **Papierkorb** — soft-deleted batches, restore
+  // and purge. This is the age-based archive: a task in the „erledigt" category whose
+  // `erledigt_am` has aged past `ARCHIVE_AFTER_DAYS` leaves every live list — the views that stop
+  // showing it, what the archived row can and cannot do, and the boundary itself.
   //
-  // No date is written down anywhere below. `demo.ts` stamps its five archived rows relative to
-  // today, so „past the cutoff" holds whenever the gate runs, and AJ's own pair is computed from
-  // `/api/settings.archive_after_days` — the same number the page prints in its heading.
+  // No date is written down anywhere below. `demo.ts` stamps its archived rows relative to today,
+  // so „past the cutoff" holds whenever the gate runs, and AJ's own pair is computed from
+  // `/api/settings.archive_after_days` — the same number the page prints under its title.
 
   /**
    * One row of the archived-task table. `ArchivePage` is a plain `<table>` + `.map()`, not
-   * `TaskTable`, so there is no `data-task-id` and no `tbody[data-group-id]` to address — every
-   * handle from „Der Aufgabenbaum" matches nothing here. `controls` is what makes „this row offers
-   * nothing" a reading rather than an opinion.
+   * `TaskTable`, so there is no `data-task-id` and no `tbody[data-group-id]` to address.
+   * `controls` counts everything but the Zuordnung cell, whose chip is a button that navigates —
+   * the way back, not an edit; `chip` is that button's text.
    */
   const archiveRows = (page) =>
     page.evaluate(() =>
-      [...document.querySelectorAll('table tbody tr')].map((tr) => ({
-        title: (tr.querySelector('td')?.textContent ?? '').trim(),
-        links: [...tr.querySelectorAll('a')].map((a) => a.getAttribute('href') ?? ''),
-        controls: tr.querySelectorAll(
-          'button, input, select, textarea, [contenteditable], div.cursor-text',
-        ).length,
-        taskId: tr.getAttribute('data-task-id'),
-      })),
-    );
-
-  /**
-   * Both halves of `#/archiv`, read **per section**: „Keine Treffer." is the same `EmptyState` in
-   * both, so only the `<h2>` above one tells them apart. `textContent` rather than `innerText`,
-   * because every heading in the app is CSS-uppercased.
-   */
-  const archiveSections = (page) =>
-    page.evaluate(() =>
-      [...document.querySelectorAll('h2')].map((h) => {
-        const sec = h.closest('.space-y-3');
+      [...document.querySelectorAll('tr[data-archived-task]')].map((tr) => {
+        const zuordnung = tr.querySelectorAll('td')[1];
+        const others = [...tr.querySelectorAll('td')].filter((td) => td !== zuordnung);
         return {
-          head: (h.textContent ?? '').trim(),
-          tasks: sec?.querySelectorAll('table tbody tr').length ?? 0,
-          trash: sec?.querySelectorAll('div.divide-y > div').length ?? 0,
-          empty: (sec?.querySelector('div.bg-neutral-50')?.textContent ?? '').trim(),
+          id: tr.getAttribute('data-archived-task'),
+          title: (tr.querySelector('td')?.textContent ?? '').trim(),
+          links: [...(zuordnung?.querySelectorAll('a') ?? [])].map((a) => a.getAttribute('href') ?? ''),
+          chip: [...(zuordnung?.querySelectorAll('button') ?? [])].map((b) => (b.textContent ?? '').trim()).join(' '),
+          controls: others.reduce(
+            (n, td) => n + td.querySelectorAll('button, input, select, textarea, [contenteditable], div.cursor-text').length,
+            0,
+          ),
+          taskId: tr.getAttribute('data-task-id'),
         };
       }),
     );
+
+  /** The Archiv page's state: rows on screen and the `EmptyState` text when there are none. */
+  const archiveState = (page) =>
+    page.evaluate(() => {
+      const root = document.querySelector('[data-archive-page]');
+      return {
+        rows: root?.querySelectorAll('tr[data-archived-task]').length ?? 0,
+        empty: (root?.querySelector('div.bg-neutral-50')?.textContent ?? '').trim(),
+      };
+    });
 
   /** Whatever task table is on screen, as row ids. */
   const rowIds = (page) =>
     page.evaluate(() =>
       [...document.querySelectorAll('tr[data-task-id]')].map((tr) => tr.getAttribute('data-task-id') ?? ''),
     );
+  Object.assign(fixtures, { rowIds });
 
   /**
-   * The dashboard's „Fortschritt" tile as one line — „<pct>% <done>/<total> FORTSCHRITT", the
-   * label CSS-uppercased like every other one.
-   *
-   * The *innermost* `div.rounded-2xl` whose last child is the label: `Card` carries that class too,
-   * and so does every artist card, several of which say „… erledigt" in their chips.
+   * A Statistik Bereich's „Fortschritt" tile as one line — „<pct>% <done>/<total> FORTSCHRITT", the
+   * label CSS-uppercased. The innermost `div` whose last child is the label.
    */
-  const fortschritt = (page) =>
-    page.evaluate(() => {
-      const tile = [...document.querySelectorAll('div.rounded-2xl')].find(
-        (d) => d.querySelector('div.rounded-2xl') === null && d.lastElementChild?.textContent === 'Fortschritt',
+  const fortschritt = (page, key) =>
+    page.evaluate((key) => {
+      const tile = [...document.querySelectorAll(`[data-bereich="${key}"] div`)].find(
+        (d) => d.lastElementChild?.textContent === 'Fortschritt' && d.lastElementChild.children.length === 0,
       );
       return tile ? /** @type {HTMLElement} */ (tile).innerText.replace(/\s+/g, ' ').trim() : '';
-    });
+    }, key);
 
   /** `dayCount` from `client/src/lib/dates.ts` — „1 Tag" / „30 Tage", which the two texts below use. */
   const dayCountDe = (n) => `${n} Tag${n === 1 ? '' : 'e'}`;
 
   /** `YYYY-MM-DD HH:MM:SS`, local — the shape `acceptsErledigtAm` takes and SQLite compares. */
   const pad2 = (n) => String(n).padStart(2, '0');
+  Object.assign(fixtures, { pad2 });
   const stampAt = (ms) => {
     const d = new Date(ms);
     return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
@@ -93,13 +100,13 @@ export async function runArchive(fixtures) {
 
   // ======================================================================== AH · what the lists drop
   //
-  // Read-only, against the demo's own season: the five archived rows are `demo.ts`'s and nothing
-  // here writes. Two surfaces stop showing an aged task — a project's table and the Übersicht's
-  // season-wide list — and „Fortschritt" is the pair, the one number that must *not* stop at that
-  // edge (CCL-04).
+  // Read-only, against the demo's own season: the archived rows are `demo.ts`'s and nothing here
+  // writes. Two surfaces stop showing an aged task — a page's table and the root page's season-wide
+  // list — and „Fortschritt" is the pair, the one number that must *not* stop at that edge (CCL-04).
   console.log('\nAH · Was die Listen verschweigen und was das Archiv zeigt');
-  const arc = await open(context, '/dashboard');
-  await pin(arc, HOME, '/project/1');
+  const arc = await open(context, '/');
+  await pin(arc, HOME, '/p/1');
+  const ROOT = (await api('/pages')).find((p) => p.parent_id === null)?.id;
 
   const archColumns = await api('/custom-columns');
   const archStatus = archColumns.find((c) => c.kind === 'builtin' && c.key === 'status');
@@ -109,27 +116,27 @@ export async function runArchive(fixtures) {
   const allSeason = await api('/tasks?scope=all');
   const liveIds = new Set(liveSeason.map((t) => t.id));
   check(
-    'die Demo pflanzt fünf archivierte Aufgaben: alle erledigt, alle mit Abschlussdatum',
-    agedRows.length === 5 && agedRows.every((t) => t.status === archDone && !!t.erledigt_am),
+    'die Demo pflanzt sechs archivierte Aufgaben: alle erledigt, alle mit Abschlussdatum',
+    agedRows.length === 6 && agedRows.every((t) => t.status === archDone && !!t.erledigt_am),
     agedRows.map((t) => `${t.id}:${t.erledigt_am}`).join(' '),
   );
   // The one server-side reading this case takes, and the fixture fact both halves below lean on:
   // the archive is exactly the difference between the two scopes, so „missing from the table" and
-  // „listed in the Archiv" are about the same five rows and not about two unrelated sets.
+  // „listed in the Archiv" are about the same rows and not about two unrelated sets.
   check(
     '…und sie sind genau das, was der Live-Liste fehlt',
     allSeason.length === liveSeason.length + agedRows.length && agedRows.every((t) => !liveIds.has(t.id)),
     `${allSeason.length} alle, ${liveSeason.length} live, ${agedRows.length} archiviert`,
   );
 
-  const p1Live = await api('/tasks?project_id=1&scope=live');
-  const p1All = await api('/tasks?project_id=1&scope=all');
+  const p1Live = await api('/tasks?page_id=1&scope=live');
+  const p1All = await api('/tasks?page_id=1&scope=all');
   // Polled on the length the assertion then compares: `ready()` also resolves from `BootReady`'s
   // unconditional 700 ms budget, so a one-shot read is an empty table on a loaded runner — and an
   // empty table satisfies „the archived rows are not there" perfectly.
   const p1Rows = await until(() => rowIds(arc), (r) => r.length === p1Live.length, 8000);
   check(
-    'die Projekttabelle zeigt genau die lebende Liste — die beiden archivierten Zeilen fehlen',
+    'die Tabelle der Seite zeigt genau die lebende Liste — die beiden archivierten Zeilen fehlen',
     [...p1Rows].sort().join(' ') === p1Live.map((t) => String(t.id)).sort().join(' '),
     `${p1Rows.join(' ')} statt ${p1Live.map((t) => t.id).join(' ')}`,
   );
@@ -146,32 +153,30 @@ export async function runArchive(fixtures) {
     `4 seit ${youngDone?.erledigt_am} → ${p1Rows.includes('4')}, 53 seit ${agedKid?.erledigt_am} → ${p1Rows.includes('53')}`,
   );
 
-  await arc.goto(`${UI}/#/dashboard`);
-  await arc.reload();
-  await ready(arc);
+  await gotoPage(arc, ROOT);
   // Polled on the *neighbour* the assertion also reads: „the aged row is absent" is true of a
-  // table that has not rendered a single row yet, and `ready()` legitimately resolves there.
+  // table that has not rendered a single row yet.
   const festival = await until(() => rowIds(arc), (r) => r.includes('20'), 8000);
-  // The season-wide „Festival" list is the second table an aged row could turn up in, and task 27
-  // („Save-the-Date verschickt") is the one archived todo that belongs to it. Task 20 is its live
-  // neighbour, so this is not „the list rendered nothing".
+  // The root page's Aufgaben is the second table an aged row could turn up in, and task 27
+  // („Save-the-Date verschickt") is the one archived todo on it. Task 20 is its live neighbour,
+  // so this is not „the list rendered nothing".
   check(
-    'auch die „Festival“-Liste der Übersicht lässt die gealterte Saison-Aufgabe weg',
+    'auch die „Festival“-Liste der Wurzelseite lässt die gealterte Saison-Aufgabe weg',
     !festival.includes('27') && festival.includes('20'),
     festival.join(' '),
   );
 
   // …and the one number that must see *past* the edge. Fed the page's own `scope: 'live'` list,
-  // „Fortschritt" falls as work is finished and ages out — 0 %, 0/0 for a project that is finished
-  // (CCL-04). Both counts are read here, because comparing against only one of them passes either
-  // way: on a freshly seeded demo they are 8/51 and 3/46, and inside this run — case F has added a
-  // task by now — 9/52 and 4/47.
+  // „Fortschritt" falls as work is finished and ages out — 0 %, 0/0 for a page that is finished
+  // (CCL-04). Page 3's Statistik (no roll-up) holds archived task 25, so its two counts differ;
+  // both are read, because comparing against only one of them passes either way.
   const cnt = (rows) => ({ done: rows.filter((t) => t.status === archDone).length, total: rows.length });
-  const allCount = cnt(allSeason);
-  const liveCount = cnt(liveSeason);
-  const tile = await until(() => fortschritt(arc), (t) => /\d+\/[1-9]/.test(t), 8000);
+  const allCount = cnt(await api('/tasks?page_id=3&scope=all'));
+  const liveCount = cnt(await api('/tasks?page_id=3&scope=live'));
+  await gotoPage(arc, 3);
+  const tile = await until(() => fortschritt(arc, 'statistik'), (t) => /\d+\/[1-9]/.test(t), 8000);
   check(
-    'die „Fortschritt“-Kachel zählt über die Archivgrenze hinweg (CCL-04)',
+    'die „Fortschritt“-Kachel einer Statistik zählt über die Archivgrenze hinweg (CCL-04)',
     tile.includes(`${allCount.done}/${allCount.total}`),
     `${tile} — erwartet ${allCount.done}/${allCount.total}`,
   );
@@ -182,32 +187,46 @@ export async function runArchive(fixtures) {
   );
 
   await arc.goto(`${UI}/#/archiv`);
-  await arc.reload();
-  await ready(arc);
+  await shown(arc.locator('[data-archive-page]'));
   const listed = await until(() => archiveRows(arc), (r) => r.length === agedRows.length, 8000);
   check(
-    'das Archiv zeigt genau diese fünf und keine andere Zeile',
+    'das Archiv zeigt genau diese sechs und keine andere Zeile',
     listed.map((r) => r.title).sort().join(' | ') === agedRows.map((t) => t.title).sort().join(' | '),
     listed.map((r) => r.title).join(' | ') || 'leer',
   );
-  // PGS-24: the heading states the policy the server really follows. A hardcoded „30" passes
-  // against a build that has stopped reading the constant.
+  // PGS-24: the line under the title states the policy the server really follows. A hardcoded
+  // „30" passes against a build that has stopped reading the constant.
   const retention = (await api('/settings')).archive_after_days;
-  const archHeads = (await archiveSections(arc)).map((s) => s.head);
+  const archSub = (await arc.locator('[data-archive-page] h1 + p').first().textContent().catch(() => '')) ?? '';
   check(
-    '…unter einer Überschrift, die die Aufbewahrungsfrist des Servers nennt (PGS-24)',
-    archHeads[0] === `Erledigte Aufgaben (älter als ${dayCountDe(retention)})`,
-    `${archHeads.join(' / ')} bei archive_after_days=${retention}`,
+    '…unter einem Titel, der die Aufbewahrungsfrist des Servers nennt (PGS-24)',
+    archSub.startsWith(`Erledigte Aufgaben, älter als ${dayCountDe(retention)}.`),
+    `„${archSub}“ bei archive_after_days=${retention}`,
   );
-  // Three shapes of Zuordnung in one table, which is what those fixtures exist for: a project row
-  // links to both, an artist-only row to one, and the season-wide todo to nothing at all.
-  const linksOf = (title) => listed.find((r) => r.title === title)?.links.join(' ') ?? 'keine Zeile';
+  // The Zuordnung is the page's path below the root: the outer pages as links, the page itself as
+  // a chip. Four depths in one table — the root (27), a Künstler (26), a page under one (24), and
+  // F5's row three levels down (58). The expectation is walked off `/pages`, never written down.
+  const treePages = await api('/pages');
+  const byId = new Map(treePages.map((p) => [p.id, p]));
+  const outerPath = (id) => {
+    const out = [];
+    for (let p = byId.get(byId.get(id)?.parent_id); p && p.parent_id !== null; p = byId.get(p.parent_id)) out.unshift(`#/p/${p.id}`);
+    return out.join(' ');
+  };
+  const zuordnung = [24, 26, 27, 58].map((id) => {
+    const task = agedRows.find((t) => t.id === id);
+    const row = listed.find((r) => r.id === String(id));
+    const page = byId.get(task?.page_id);
+    return {
+      id,
+      ok: !!row && !!page && row.links.join(' ') === outerPath(page.id) && row.chip.includes(page.code || page.name),
+      seen: row ? `${row.links.join(' ') || '–'} [${row.chip}]` : 'keine Zeile',
+    };
+  });
   check(
-    'die Zuordnung nennt Künstler und Projekt, wo es welche gibt — und bleibt leer, wo nicht',
-    linksOf('Probenraum gebucht') === '#/artist/1 #/project/1' &&
-      linksOf('Vorvertrag unterschrieben') === '#/artist/3' &&
-      linksOf('Save-the-Date verschickt') === '',
-    `24: ${linksOf('Probenraum gebucht')} | 26: ${linksOf('Vorvertrag unterschrieben')} | 27: „${linksOf('Save-the-Date verschickt')}“`,
+    'die Zuordnung zeigt den Pfad der Seite: äußere Seiten als Verweis, die Seite selbst als Marke',
+    zuordnung.every((z) => z.ok) && outerPath(agedRows.find((t) => t.id === 58)?.page_id).split(' ').length >= 2,
+    zuordnung.map((z) => `${z.id}: ${z.seen}${z.ok ? '' : ' ✗'}`).join(' | '),
   );
 
   // The archive is a view, not a deletion, and the search is where that becomes visible:
@@ -239,29 +258,21 @@ export async function runArchive(fixtures) {
   // An invariant guard rather than a regression detector, and worth knowing before writing a canary
   // for it: what this line forbids is a control being *added* to the archive table, and no plausible
   // revert of an existing fix takes it red on its own (the `scope: 'all'` canary does, but for the
-  // row count). What bites AI is the strike, the Zitat's colour, the search box and the badge's link.
+  // row count). What bites AI is the strike, the Zitat's colour, the filter and the chip's way back.
+  // Its pair is the live done row on page 1 at the end of this case, which carries all of them.
   const bare = await until(() => archiveRows(arc), (r) => r.length === agedRows.length, 8000);
   check(
     'keine der Zeilen trägt ein Bedienelement — keinen Knopf, kein Feld, keinen Kommentarkasten',
     bare.length === agedRows.length && bare.every((r) => r.controls === 0 && r.taskId === null),
     bare.map((r) => `${r.title}:${r.controls}`).join(' | ') || 'keine Zeilen',
   );
-  // The pair, on the same screen: this page does render controls, this table does not.
-  const trashButtons = await arc
-    .locator('div.divide-y > div')
-    .evaluateAll((els) => els.map((e) => [...e.querySelectorAll('button')].map((b) => b.textContent).join('+')));
-  check(
-    '…während jede Papierkorb-Zeile darunter zwei davon hat',
-    trashButtons.length > 0 && trashButtons.every((t) => t === 'Wiederherstellen+Endgültig löschen'),
-    `${trashButtons.length} Zeilen: ${[...new Set(trashButtons)].join(' / ')}`,
-  );
 
   // A missing button is not a missing handler: `InlineNotes` opens on a single click and
   // `CommentCell` on a double one, and neither surface exists here. Task 25 is the one archived row
   // with a comment, i.e. the only cell a double click could plausibly open. An invariant guard like
   // the line above, and for the same reason: what it forbids is an editor being *added* here.
-  const archCommentRow = arc.locator('table tbody tr').filter({ hasText: 'Technikrider geprüft' });
-  await clickIfThere(arc.locator('table tbody tr').first().locator('td').first());
+  const archCommentRow = arc.locator('tr[data-archived-task]').filter({ hasText: 'Technikrider geprüft' });
+  await clickIfThere(arc.locator('tr[data-archived-task]').first().locator('td').first());
   const archCommentBox = await boxOf(archCommentRow.locator('td').nth(3));
   if (archCommentBox) await arc.mouse.dblclick(archCommentBox.x + 20, archCommentBox.y + 8);
   await sleep(500); // long enough for an editor this must not be mounting
@@ -274,7 +285,7 @@ export async function runArchive(fixtures) {
 
   const look = await arc.evaluate(() => {
     const cs = (el) => (el ? getComputedStyle(el) : null);
-    const row = [...document.querySelectorAll('table tbody tr')].find(
+    const row = [...document.querySelectorAll('tr[data-archived-task]')].find(
       (r) => (r.querySelectorAll('td')[3]?.textContent ?? '').trim().length > 0,
     );
     if (!row) return null;
@@ -306,59 +317,46 @@ export async function runArchive(fixtures) {
     `Zitat ${look?.quote}, Zelle ${look?.cell}`,
   );
 
-  // The box above both lists is labelled for the whole Archiv, so it has to narrow both (PGS-22) —
-  // and „Keine Treffer." is a different empty state from „Noch nichts archiviert", which case AK
-  // reads. Only the `<h2>` above one of them tells the two apart, hence `archiveSections`.
+  // The Archiv's own filter. „Keine Treffer." is a different empty state from „Noch nichts
+  // archiviert", which case AK reads.
   //
   // Every `fill` here is bounded and swallowed for the reason `clickIfThere` exists: a build that
-  // has lost the box would otherwise wait out the default 30 s actionability timeout and then
-  // **throw**, taking the rest of the run down instead of letting three assertions report.
-  const archSearch = arc.locator('input[placeholder="Archiv durchsuchen…"]');
+  // has lost the box would otherwise wait out the default actionability timeout and then **throw**,
+  // taking the rest of the run down instead of letting the assertions report.
+  const archSearch = arc.locator('[data-archive-filter]');
   const search = (text) => archSearch.fill(text, { timeout: 5000 }).catch(() => {});
   await search('Probenraum');
-  const narrowed = await until(() => archiveSections(arc), (s) => s[0]?.tasks === 1, 5000);
+  const narrowed = await until(() => archiveState(arc), (s) => s.rows === 1, 5000);
+  await search('Gelöschter Elterntask');
+  const nothing = await until(() => archiveState(arc), (s) => s.rows === 0, 5000);
   check(
-    'die Suche über dem Archiv verengt auch den Papierkorb (PGS-22)',
-    narrowed[0]?.tasks === 1 && narrowed[1]?.trash === 0 && narrowed[1]?.empty === 'Keine Treffer.',
-    JSON.stringify(narrowed),
-  );
-  await search('Gelöschter');
-  const other = await until(() => archiveSections(arc), (s) => s[1]?.trash === 1, 5000);
-  check(
-    '…und in der anderen Richtung ebenso',
-    other[0]?.tasks === 0 && other[0]?.empty === 'Keine Treffer.' && other[1]?.trash === 1,
-    JSON.stringify(other),
+    'die Suche verengt das Archiv auf die passende Zeile — und sagt es, wenn keine passt',
+    narrowed.rows === 1 && nothing.rows === 0 && nothing.empty === 'Keine Treffer.',
+    `${JSON.stringify(narrowed)} / ${JSON.stringify(nothing)}`,
   );
   await search('');
-  const cleared = await until(() => archiveSections(arc), (s) => s[0]?.tasks === agedRows.length, 5000);
+  const cleared = await until(() => archiveState(arc), (s) => s.rows === agedRows.length, 5000);
   check(
-    '…geleert stehen beide Listen wieder vollständig da',
-    cleared[0]?.tasks === agedRows.length && cleared[1]?.trash === trashButtons.length,
+    '…geleert steht die Liste wieder vollständig da',
+    cleared.rows === agedRows.length,
     JSON.stringify(cleared),
   );
 
-  // What the row *can* do. The Zuordnung cell is where the task came from, and its badge is the way
-  // back — to the page, not to the row: the archive edge is one-way from here, exactly as it is
-  // from the search hit above.
-  // By the row's text, not by position: all five archived rows tie under `TASK_ORDER_DUE` (every
-  // one done, none with a due date), so `first()` is only task 24 by insert order and a sixth
-  // fixture would silently make this the wrong row.
-  const badge = await clickIfThere(
-    arc.locator('table tbody tr').filter({ hasText: 'Probenraum gebucht' }).locator('a[href="#/project/1"]'),
-  );
-  // Guarded, and the fallback is a plain `goto`: a build whose badge is not a link at all must take
-  // the line below red and still let the *pair* underneath report, which is about what the project
-  // page holds and not about how it was reached. An unguarded `waitForURL` throws there and ends
-  // the run — measured, in the canary for exactly this link.
-  if (badge) await arc.waitForURL(/#\/project\/1$/, { timeout: 15_000 }).catch(() => {});
-  else await arc.goto(`${UI}/#/project/1`);
-  await arc.reload();
-  await ready(arc);
+  // What the row *can* do. The Zuordnung's chip is where the task came from and the way back — to
+  // the page, not to the row: the archive edge is one-way from here, exactly as it is from the
+  // search hit above. By the row's id, not by position: the archived rows tie under the order.
+  const badge = await clickIfThere(arc.locator('tr[data-archived-task="24"] td:nth-child(2) button'));
+  // Guarded, and the fallback is a plain navigation: a build whose chip goes nowhere must take the
+  // line below red and still let the *pair* underneath report, which is about what page 1 holds
+  // and not about how it was reached.
+  const arrived = badge && (await shown(pageView(arc, 1), 15_000));
+  if (!arrived) await gotoPage(arc, 1);
   const backHome = await until(() => rowIds(arc), (r) => r.length === p1Live.length, 8000);
+  const backHash = await arc.evaluate(() => location.hash);
   check(
-    'die Projektmarke der Zeile führt dorthin zurück, wo die Aufgabe herkam',
-    badge && (await arc.evaluate(() => location.hash)) === '#/project/1' && backHome.length === p1Live.length,
-    `${badge ? 'geklickt' : 'keine Verknüpfung'}, ${await arc.evaluate(() => location.hash)}, ${backHome.length} Zeilen`,
+    'die Marke der Zeile führt auf die Seite zurück, wo die Aufgabe herkam',
+    arrived && backHash === '#/p/1' && backHome.length === p1Live.length,
+    `${badge ? 'geklickt' : 'keine Marke'}, ${backHash}, ${backHome.length} Zeilen`,
   );
   const liveShape = await arc.evaluate(
     (title) => {
@@ -384,77 +382,50 @@ export async function runArchive(fixtures) {
 
   // ======================================================================== AI2 · the row that never expires
   //
-  // The other retention on this page, and the only fixture in the app that is *past* it. WP-78 put
-  // it there out of the WP-70 audit (F5): `custom_sections` 18 („Frühere Sammlung", on project 11)
-  // was soft-deleted three days beyond `PURGE_AFTER_DAYS` and is still here, because the live link
-  // 46 it holds still references it and `purgeExpired` skips any expired row a remaining row
-  // points at (SDL-01). Widget 5 („Alte Sammlung") is the same pairing *inside* the window; this
-  // is what it looks like once the window has passed, which is the state the customer's data is
-  // really in.
+  // The other retention, and the only fixture in the app that is *past* it: F1, task 11 („Gelöschter
+  // Elterntask"), trashed alone three days beyond `PURGE_AFTER_DAYS`, and still here because its
+  // live child 12 references it — the sweep skips a batch a live row still points into (SDL-01,
+  // `purgeBlocked`). The sweep runs at startup, so the cause is this run's own cold start; nothing
+  // here has to arrange it, and nothing here may write — this is the demo's own season.
   //
-  // The sweep runs at startup, so the cause is this run's own cold start — `stack.mjs` rebuilt
-  // `.demo` and booted the server over it before the first case opened a page. Nothing here has to
-  // arrange that, and nothing here may write: this is the demo's own season, and a fixture season
-  // could not carry the row in any case — `copySeasonData` copies **live** rows only, so no copy
-  // has a section 18 at all.
-  //
-  // What the page must then say is the pair: the parked row names the *condition*, and a row with
-  // nothing hanging off it still counts down. Both are on screen together.
+  // What the page says is the pair: the parked batch promises no date, and a batch nothing hangs
+  // off still counts down. Both on one screen. The Papierkorb no longer says *why* the first one
+  // stays — `purge_at: null` reads the same for a blocked batch and a non-expiring one.
   console.log('\nAI2 · Der Eintrag, der nicht abläuft');
-  await arc.goto(`${UI}/#/archiv`);
-  await arc.reload();
-  await ready(arc);
+  await arc.goto(`${UI}/#/papierkorb`);
+  await shown(arc.locator('[data-trash-page]'));
 
-  /**
-   * The Papierkorb rows as the page prints them — the same `div.divide-y > div` the button reading
-   * above uses. `min-w-0` is the text cell and its two children are the label and the grey line
-   * under it; taken as children rather than by class, because the assertion is about the *wording*
-   * of that line and a class list is not what it is made of.
-   */
-  const trashLines = () =>
-    arc.evaluate(() =>
-      [...document.querySelectorAll('div.divide-y > div')].map((el) => {
-        const lines = [...(el.querySelector('div.min-w-0')?.children ?? [])].map((c) =>
-          (c.textContent ?? '').trim(),
-        );
-        return { label: lines[0] ?? '', meta: lines[1] ?? '' };
-      }),
-    );
-
-  const binned = await api('/deleted');
+  const batches = await api('/deleted');
   const parkRetention = (await api('/settings')).purge_after_days;
   // Naive local time, the app's own convention (`docs/ARCHITECTURE.md`): the space becomes a `T`
   // so the string parses as local rather than as UTC, which is a whole day either way at the edge.
-  const daysGone = (row) =>
-    Math.floor((Date.now() - new Date(String(row.deleted_at).replace(' ', 'T')).getTime()) / 86_400_000);
-  const overdue = binned.filter((d) => daysGone(d) > parkRetention);
-  const parked = binned.find((d) => d.type === 'section' && d.label === 'Frühere Sammlung');
-  // A leaf: `dependents.total === 0` is what „nothing references it" means here, and reading it
-  // rather than naming link 5 keeps the contrast honest if the fixtures grow another one.
-  const counting = binned.find((d) => d.dependents?.total === 0);
-  const lines = await until(() => trashLines(), (r) => r.length === binned.length, 8000);
-  const lineOf = (row) => lines.find((l) => l.label === row?.label)?.meta ?? 'keine Zeile';
+  const daysGone = (b) =>
+    Math.floor((Date.now() - new Date(String(b.at).replace(' ', 'T')).getTime()) / 86_400_000);
+  const overdue = batches.filter((b) => daysGone(b) > parkRetention);
+  const parked = batches.find((b) => b.root?.table === 'tasks' && b.root?.id === 11);
+  const counting = batches.find((b) => b.purge_at !== null && b.id !== parked?.id);
+  const purgeLineOf = async (b) =>
+    b ? ((await arc.locator(`li[data-batch="${b.id}"] [data-purge-line]`).first().textContent().catch(() => null)) ?? 'keine Zeile') : 'kein Stapel';
+  const lines = await until(() => arc.locator('li[data-batch]').count(), (n) => n === batches.length, 8000);
+  const orphan = await api('/tasks/12');
 
   check(
     `genau ein Papierkorb-Eintrag ist älter als die ${parkRetention} Tage — und er hat den Sweep dieses Kaltstarts überlebt (SDL-01)`,
-    overdue.length === 1 && overdue[0]?.type === 'section' && overdue[0]?.label === 'Frühere Sammlung',
-    overdue.map((d) => `${d.type} „${d.label}“ seit ${daysGone(d)} Tagen`).join(' | ') ||
-      `keiner von ${binned.length} Einträgen`,
+    overdue.length === 1 && overdue[0]?.id === parked?.id,
+    overdue.map((b) => `${b.root?.table} ${b.root?.id} „${b.root?.label}“ seit ${daysGone(b)} Tagen`).join(' | ') ||
+      `keiner von ${batches.length} Einträgen (${lines} auf dem Schirm)`,
   );
+  const parkedLine = await purgeLineOf(parked);
   check(
-    '…und er verspricht kein Datum, sondern nennt die Bedingung: ein lebender Link hält ihn',
-    parked?.purge_at === null &&
-      parked?.dependents?.total === 1 &&
-      parked?.dependents?.byType?.link === 1 &&
-      lineOf(parked).endsWith('· bleibt, bis abhängige Einträge entfernt sind'),
-    `purge_at ${String(parked?.purge_at)}, abhängig ${JSON.stringify(parked?.dependents)}, „${lineOf(parked)}“`,
+    '…und er verspricht kein Datum, weil eine lebende Unteraufgabe auf ihn zeigt',
+    parked?.purge_at === null && orphan?.parent_id === 11 && !orphan?.deleted_at && parkedLine === 'wird nicht automatisch entfernt',
+    `purge_at ${String(parked?.purge_at)}, Aufgabe 12 → ${orphan?.parent_id}, „${parkedLine}“`,
   );
+  const countingLine = await purgeLineOf(counting);
   check(
     '…während ein Eintrag, an dem nichts hängt, auf derselben Liste weiter herunterzählt',
-    !!counting &&
-      counting.purge_at !== null &&
-      /· wird in .+ endgültig entfernt$/.test(lineOf(counting)),
-    `${counting?.type ?? 'kein blattloser Eintrag'} „${counting?.label ?? ''}“: purge_at ${String(counting?.purge_at)}, „${lineOf(counting)}“`,
+    !!counting && /^wird in .+ endgültig entfernt$/.test(countingLine),
+    `${counting?.root?.table ?? 'kein Stapel'} „${counting?.root?.label ?? ''}“: purge_at ${String(counting?.purge_at)}, „${countingLine}“`,
   );
 
   // ======================================================================== AJ · the boundary itself
@@ -473,10 +444,8 @@ export async function runArchive(fixtures) {
   const gStatusCol = (await api(G('/custom-columns'))).find((c) => c.kind === 'builtin' && c.key === 'status');
   const gOptions = JSON.parse(gStatusCol?.options ?? '[]');
   const gDone = gOptions.find((o) => o.done)?.value ?? 'done';
-  const gArtist = (await send('POST', G('/artists'), { name: 'Grenzfall', color: '#0b5fe9' })).body;
-  const gProject = (
-    await send('POST', G('/projects'), { artist_id: gArtist.id, code: 'GR1', name: 'Stichtag' })
-  ).body;
+  // On the empty season's root page — the one page it has.
+  const gRoot = (await api(G('/pages'))).find((p) => p.parent_id === null)?.id;
   const TEN_MIN = 600_000;
   // `setDate`, never `Date.now() - N * 86_400_000`. The server's cutoff is
   // `datetime('now', 'localtime', '-N days')` — calendar-day arithmetic on the *naive local*
@@ -490,7 +459,7 @@ export async function runArchive(fixtures) {
   const cutoffMs = cutoff.getTime();
   /** A task completed `offset` ms from the cutoff — or an open one when `offset` is null. */
   const atBoundary = async (title, offset) => {
-    const made = (await send('POST', G('/tasks'), { project_id: gProject.id, title })).body;
+    const made = (await send('POST', G('/tasks'), { page_id: gRoot, title })).body;
     if (offset == null) return { ...made, wanted: null };
     const wanted = stampAt(cutoffMs + offset);
     const patched = await send('PATCH', G(`/tasks/${made.id}`), { status: gDone, erledigt_am: wanted });
@@ -515,8 +484,8 @@ export async function runArchive(fixtures) {
     `${older.erledigt_am} → ${younger.erledigt_am}`,
   );
 
-  const gLive = await api(G(`/tasks?project_id=${gProject.id}&scope=live`));
-  const gArchived = await api(G(`/tasks?project_id=${gProject.id}&scope=archive`));
+  const gLive = await api(G(`/tasks?page_id=${gRoot}&scope=live`));
+  const gArchived = await api(G(`/tasks?page_id=${gRoot}&scope=archive`));
   check(
     'erledigt allein archiviert nichts: die jüngere Zeile steht mit der offenen in der Live-Liste',
     gLive.map((t) => t.id).sort().join(' ') === [younger.id, stillOpen.id].sort().join(' '),
@@ -528,18 +497,17 @@ export async function runArchive(fixtures) {
     gArchived.map((t) => t.id).join(' ') || 'leer',
   );
 
-  const gp = await open(context, '/dashboard');
-  await pin(gp, agedSeason.id, `/project/${gProject.id}`);
+  const gp = await open(context, '/');
+  await pin(gp, agedSeason.id, `/p/${gRoot}`);
   const gRows = await until(() => rowIds(gp), (r) => r.length === gLive.length, 8000);
   check(
-    'die Projekttabelle zeigt die jüngere und die offene Zeile, die ältere nicht',
+    'die Tabelle der Seite zeigt die jüngere und die offene Zeile, die ältere nicht',
     [...gRows].sort().join(' ') === gLive.map((t) => String(t.id)).sort().join(' ') &&
       !gRows.includes(String(older.id)),
     gRows.join(' ') || 'keine Zeilen',
   );
   await gp.goto(`${UI}/#/archiv`);
-  await gp.reload();
-  await ready(gp);
+  await shown(gp.locator('[data-archive-page]'));
   const gArchivePage = await until(() => archiveRows(gp), (r) => r.length === 1, 8000);
   check(
     '…und das Archiv dieser Saison zeigt sie, und nur sie',
@@ -550,9 +518,9 @@ export async function runArchive(fixtures) {
   // ======================================================================== AK · what „erledigt“ means
   //
   // The archive is the pair `(status = the done option) AND (erledigt_am <= cutoff)`, and only the
-  // first half is configurable. Moving the flag to another category is therefore the one path in
-  // the app that takes a task back *out* of the archive — and it is a definition change, not a
-  // write: `erledigt_am` is untouched and the rows simply stop matching.
+  // first half is configurable. Moving the flag to another category takes a task back *out* of the
+  // archive, but no settings change clears `erledigt_am`: the row keeps its date while it is open,
+  // and the round trip puts it back under that date.
   //
   // The door is „Verwalten" on `#/einstellungen/aufgaben`, not the Kategorien tab, which holds the
   // other three option lists (case Q) and not this one.
@@ -560,8 +528,6 @@ export async function runArchive(fixtures) {
   /** Open „Spalten verwalten" → the Status row's ✎, and say whether both really opened. */
   const openStatusEditor = async (page) => {
     await page.goto(`${UI}/#/einstellungen/aufgaben`);
-    await page.reload();
-    await ready(page);
     await clickIfThere(page.getByRole('button', { name: 'Verwalten' }));
     const manager = topDialog(page);
     const managerUp = await shown(manager.getByRole('heading', { name: 'Spalten verwalten' }), 8000);
@@ -629,31 +595,29 @@ export async function runArchive(fixtures) {
   await gp.keyboard.press('Escape');
   await gone(gp.getByRole('heading', { name: 'Spalten verwalten' }), 5000);
 
-  await gp.goto(`${UI}/#/archiv`);
-  await gp.reload();
-  await ready(gp);
-  const archEmpty = await until(() => archiveSections(gp), (s) => (s[0]?.empty ?? '').length > 0, 8000);
+  // Reloaded, both: the flag moved under queries this window already holds.
+  await pin(gp, agedSeason.id, '/archiv');
+  await shown(gp.locator('[data-archive-page]'));
+  const archEmpty = await until(() => archiveState(gp), (s) => s.empty.length > 0, 8000);
   check(
     'das Archiv ist damit leer — und sagt die Frist des Servers dazu, statt „30“ zu behaupten',
-    archEmpty[0]?.tasks === 0 &&
-      archEmpty[0]?.empty ===
+    archEmpty.rows === 0 &&
+      archEmpty.empty ===
         `Noch nichts archiviert. Erledigte Aufgaben wandern ${dayCountDe(retentionDays)} nach Abschluss hierher.`,
-    JSON.stringify(archEmpty[0]),
+    JSON.stringify(archEmpty),
   );
-  await gp.goto(`${UI}/#/project/${gProject.id}`);
-  await gp.reload();
-  await ready(gp);
+  await pin(gp, agedSeason.id, `/p/${gRoot}`);
   const backInTable = await until(() => rowIds(gp), (r) => r.length === 3, 8000);
   check(
-    '…und die gealterte Zeile steht wieder in der Projekttabelle',
+    '…und die gealterte Zeile steht wieder in der Tabelle der Seite',
     backInTable.length === 3 && backInTable.includes(String(older.id)),
     backInTable.join(' ') || 'keine Zeilen',
   );
-  const untouched = await api(G(`/tasks/${older.id}`));
+  const kept = await api(G(`/tasks/${older.id}`));
   check(
-    '…ohne dass ihr „Erledigt am“ angefasst worden wäre: geändert hat sich die Definition, nicht die Zeile',
-    untouched.erledigt_am === older.wanted && untouched.status === gDone,
-    `${untouched.erledigt_am} / ${untouched.status}`,
+    '…mit unverändertem Status und unverändertem Abschluss: das Kennzeichen löscht kein Datum',
+    kept.erledigt_am === older.wanted && kept.status === gDone,
+    `${kept.erledigt_am} / ${kept.status}`,
   );
 
   // And back, because „the archive emptied" is also what a broken archive query looks like.
@@ -662,18 +626,16 @@ export async function runArchive(fixtures) {
     await clickIfThere(flagSecond.editor.locator('[data-option-row]').nth(doneIndex).locator('input[type="radio"]'));
     await clickIfThere(flagSecond.editor.getByRole('button', { name: 'Speichern' }), 8000);
   }
-  const archivedAgain = await until(
-    () => api(G(`/tasks?project_id=${gProject.id}&scope=archive`)).then((r) => r.map((t) => t.id)),
-    (ids) => ids.length === 1,
-    8000,
-  );
+  const archivedAgain = (
+    await until(() => api(G(`/tasks?page_id=${gRoot}&scope=archive`)), (rows) => rows.length > 0, 8000)
+  ).map((t) => t.id);
+  const returned = await api(G(`/tasks/${older.id}`));
   check(
-    'zurückgeschoben liegt sie wieder im Archiv: die Grenze folgt dem Kennzeichen, nicht dem Wort „Erledigt“',
-    archivedAgain.join(' ') === String(older.id),
-    archivedAgain.join(' ') || 'leer',
+    'zurückgeschoben ist sie wieder erledigt — mit ihrem alten Abschluss, also wieder im Archiv',
+    returned.erledigt_am === older.wanted && archivedAgain.join(' ') === String(older.id),
+    `${returned.erledigt_am} (gesetzt ${older.wanted}), Archiv ${archivedAgain.join(' ') || 'leer'}`,
   );
   await gp.keyboard.press('Escape');
-
-  // Handed forward to `columns`, which reuses them unchanged.
-  Object.assign(fixtures, { pad2, rowIds });
+  await gp.close().catch(() => {});
+  await arc.close().catch(() => {});
 }

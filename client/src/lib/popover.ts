@@ -117,9 +117,10 @@ export function useAnchoredPopover<A extends HTMLElement, M extends HTMLElement>
       if (menuRef.current && e.target instanceof Node && menuRef.current.contains(e.target)) return;
       const now = anchorRef.current?.getBoundingClientRect();
       const was = anchorAtRef.current;
-      // Half a pixel, so sub-pixel layout noise cannot take a menu away mid-choice. No anchor at
-      // all means the trigger is gone: close.
-      if (now && was && Math.abs(now.left - was.left) < 0.5 && Math.abs(now.top - was.top) < 0.5) return;
+      // Under a whole pixel: the clamp snaps `scrollLeft` to whole pixels while the width it
+      // compensates is fractional, so a stationary anchor can land up to (not quite) a pixel off.
+      // No anchor at all means the trigger is gone: close.
+      if (now && was && Math.abs(now.left - was.left) < 1 && Math.abs(now.top - was.top) < 1) return;
       closePopover();
     };
     /**

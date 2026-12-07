@@ -6,11 +6,12 @@ import {
   useRef,
   useState,
   type ComponentType,
+  type ReactNode,
 } from 'react';
 import { api } from '../api/client';
 import type {
-  ColumnOverrides,
   CustomColumn,
+  ID,
   CustomColumnOption,
   Task,
   TaskSortRule,
@@ -34,8 +35,8 @@ import { Markdown } from './Markdown';
 import { caretPointIn, RichTextEditor, type CaretPoint } from './RichTextEditor';
 import { ColorSwatchPicker } from './ColorSwatchPicker';
 import { CHILD_BAND, TREE, TreeGutterCell, spineColorFor } from './TaskTreeGutter';
-import { MoveIcon, PlusIcon, TrashIcon } from './icons';
-import { MoveTaskDialog } from './MoveTaskDialog';
+import { PlusIcon, TrashIcon } from './icons';
+import type { ItemMoveRequest } from './page/arrangeCtx';
 import { PillSelect } from './PillSelect';
 import { InlineInput } from './InlineInput';
 import { EmptyState, Btn, DragHandle, IconButton } from './ui';
@@ -43,14 +44,15 @@ import { Modal, onEnterKey } from './fields';
 import {
   useAllTasks,
   useCommitOnUnmount,
+  useCurrentSeasonId,
   useGuardedAction,
   useInvalidateAll,
-  useSaison,
   useTaskSortRules,
   useUndoableDelete,
   useUndoablePatch,
   resourceUndo,
 } from '../hooks';
+import { RowMoveButton } from './page/MovePickers';
 
 /** Shared modern inline-edit input style (soft border, focus ring). */
 const INLINE_INPUT =
@@ -95,11 +97,10 @@ const DONE_PILL = 'opacity-60 grayscale';
 const doneCell = (done: boolean, filled: boolean) =>
   !done ? '' : filled ? DONE_STRUCK : DONE_MUTED;
 
-export interface TaskTableParent {
-  artist_id?: number;
-  project_id?: number;
-  /** Season-wide todos: created with neither artist nor project, chipped with the season name. */
-  general?: boolean;
+/** Where the composer creates a task: a page, and the Bereich on it (NULL = the primary). */
+export interface TaskTarget {
+  page_id: ID;
+  bereich_key: string | null;
 }
 
 /** null = follow the configured automatic hierarchy; a rule = a temporary header-click override. */
@@ -153,7 +154,10 @@ interface TaskTableApi {
   toggleExpand: (id: number) => void;
   /** Expand the row and open its inline subtask composer. */
   startSubtask: (id: number) => void;
-  startMove: (task: Task) => void;
+  /** A marker after the title — the page chip of a row rolled up from another page. */
+  titleAside?: (task: Task) => ReactNode;
+  /** What a row's move button moves: the row, in the list it shows in here. */
+  moveRequest: (task: Task) => ItemMoveRequest;
 }
 
 const TaskTableCtx = createContext<TaskTableApi | null>(null);
@@ -276,23 +280,21 @@ function sortTasks(
 export function TaskTable({
   tasks,
   customColumns,
-  columnOverrides,
-  parent,
+  target,
+  titleAside,
 }: {
   tasks: Task[];
   /** The full, ordered set of columns (built-in + custom). Hidden ones are filtered out below. */
   customColumns: CustomColumn[];
-  /**
-   * This page's departures from the season default (WP-59). Absent on the Übersicht, which *is*
-   * the global scope and therefore has no page to depart from.
-   */
-  columnOverrides?: ColumnOverrides;
-  parent?: TaskTableParent;
+  /** Where „Neue Aufgabe" creates; absent = no composer. */
+  target?: TaskTarget;
+  titleAside?: (task: Task) => ReactNode;
 }) {
   const invalidate = useInvalidateAll();
   const del = useUndoableDelete();
   const undoablePatch = useUndoablePatch();
   const sortRules = useTaskSortRules();
+  const season = useCurrentSeasonId() ?? null;
   const [sort, setSort] = useState<SortState>(null);
   // Effective ordering: a header click (`sort`) is a temporary single-key override; otherwise
   // follow the configured automatic hierarchy from Settings (empty → leave server order).
@@ -307,24 +309,18 @@ export function TaskTable({
   // read `sort !== null` and refused every drop — with the header whose third click clears the
   // override (TTU-18) no longer rendered, leaving no way out but a navigation. So an override
   // whose column went away *is* no override, for the ordering and for dragging alike.
-  //
-  // „Visible" is per page since WP-59, so the overrides travel into both filters: the same rule
-  // orders one project's table and not the next one's, which is WP-32's rule staying exactly as
-  // it was while the question it asks becomes a per-page question.
-  const override = sort && sortRuleState(sort.id, customColumns, columnOverrides) === 'active' ? sort : null;
+  const override = sort && sortRuleState(sort.id, customColumns) === 'active' ? sort : null;
   const activeRules = useMemo(
-    () => (override ? [override] : activeSortRules(sortRules, customColumns, columnOverrides)),
-    [override, sortRules, customColumns, columnOverrides],
+    () => (override ? [override] : activeSortRules(sortRules, customColumns)),
+    [override, sortRules, customColumns],
   );
   // Subtask UI state: collapsed parents, the parent currently getting a new subtask,
   // and the parent awaiting a delete-with-children confirmation.
   const [collapsed, setCollapsed] = useState<Set<number>>(new Set());
   const [addingChildFor, setAddingChildFor] = useState<number | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<{ task: Task; children: Task[] } | null>(null);
-  // The task whose move dialog is open. Depth-0 only — subtasks travel with their parent.
-  const [moveTask, setMoveTask] = useState<Task | null>(null);
 
-  // Live + archived, shared with MoveTaskDialog — the only list that shows the whole subtree.
+  // Live + archived — the only list that shows the whole subtree.
   const { tasks: allTasks, loaded: treeLoaded } = useAllTasks();
 
   const doneValue = useMemo(() => doneValueOf(customColumns), [customColumns]);
@@ -442,13 +438,32 @@ export function TaskTable({
   );
   const drag = useDragReorder<number>({
     mode: 'armed',
-    // `sort_order` may only ever be renumbered against an ordering the user actually configured.
-    // A header click is a temporary *view*: dragging under it renumbered every top-level task to
-    // match the peeked-at order, so clicking „Titel" to eyeball the list alphabetically and then
-    // nudging one row permanently replaced a hand-curated order with the alphabetical one — no
-    // undo entry, unrecoverable (TTU-04). The third header click (TTU-18) is the way back.
-    enabled: override === null,
+    // Under a header-click sort a row may still be carried away (no order involved) — only the
+    // in-table reorder is off, in `canDrop` (TTU-04). Without a target there is nowhere to carry it.
+    enabled: override === null || !!target,
+    // The same grab also carries the row onto another Bereich or page (`components/page/dropTargets.ts`).
+    payload: target
+      ? (id) => {
+          const t = byId.get(id);
+          if (!t) return null;
+          return {
+            v: 1,
+            what: { kind: 'task', id },
+            season,
+            page_id: t.page_id,
+            bereich_key: t.page_id === target.page_id ? target.bereich_key : t.bereich_key,
+            sub: t.parent_id !== null,
+            label: t.title,
+          };
+        }
+      : undefined,
     canDrop: (fromId, toId) => {
+      // `sort_order` may only ever be renumbered against an ordering the user actually configured.
+      // A header click is a temporary *view*: dragging under it renumbered every top-level task to
+      // match the peeked-at order, so clicking „Titel" to eyeball the list alphabetically and then
+      // nudging one row permanently replaced a hand-curated order with the alphabetical one — no
+      // undo entry, unrecoverable (TTU-04). The third header click (TTU-18) is the way back.
+      if (override) return false;
       const from = byId.get(fromId);
       const to = byId.get(toId);
       if (!from || !to) return false;
@@ -457,12 +472,14 @@ export function TaskTable({
       // counts it as one, but no drop target ever highlighted, so it snapped back at opacity-40
       // and stayed stuck wherever sort_order had left it, with no explanation (TTU-14).
       if (effectiveParent(from) !== effectiveParent(to)) return false;
+      if (from.page_id !== to.page_id) return false;
       return compareByRules(from, to, rankRules, getSortValue, doneValue) === 0;
     },
     onReorder: async (fromId, toId) => {
       const from = byId.get(fromId);
       if (!from) return;
-      const siblings = siblingsOf(from);
+      // A roll-up shows several pages' tasks; the renumber stays within the dragged one's page.
+      const siblings = siblingsOf(from).filter((t) => t.page_id === from.page_id);
       const next = arrayMoveTo(
         siblings,
         siblings.findIndex((t) => t.id === fromId),
@@ -496,8 +513,7 @@ export function TaskTable({
    * soft-deleted. When *every* child was archived it was worse — `kids.length === 0`, so the
    * parent went with no dialog at all and the user was never told subtasks existed (TTU-05).
    *
-   * The scope-all list is the same query MoveTaskDialog uses, so opening either dialog warms it
-   * for the other. Until it lands, the live map is the fallback: it can undercount, but the
+   * Until the scope-all list lands, the live map is the fallback: it can undercount, but the
    * server recomputes the closure for the actual delete, so it can never half-delete.
    */
   const requestDelete = useCallback(
@@ -514,10 +530,7 @@ export function TaskTable({
     [allTasks, treeLoaded, childrenByParent, del],
   );
 
-  const visibleCols = useMemo(
-    () => visibleColumns(customColumns, columnOverrides),
-    [customColumns, columnOverrides],
-  );
+  const visibleCols = useMemo(() => visibleColumns(customColumns), [customColumns]);
 
   const colById = useMemo(
     () => new Map(visibleCols.map((c) => [colId(c), c])),
@@ -561,7 +574,14 @@ export function TaskTable({
     requestDelete,
     toggleExpand,
     startSubtask,
-    startMove: setMoveTask,
+    titleAside,
+    moveRequest: (t) => ({
+      what: { kind: 'task', id: t.id },
+      page_id: t.page_id,
+      bereich_key: target && t.page_id === target.page_id ? target.bereich_key : t.bereich_key,
+      label: t.title,
+      sub: t.parent_id !== null,
+    }),
   };
 
   // The rendered rows: the sorted tree flattened depth-first, minus whatever is folded away.
@@ -611,7 +631,8 @@ export function TaskTable({
 
   return (
     <TaskTableCtx.Provider value={cellApi}>
-    <div className="overflow-x-auto rounded-2xl bg-white shadow-sm ring-1 ring-black/5">
+    {/* No card of its own: the Bereich around it is the card. */}
+    <div className="overflow-x-auto">
       {/* `min-w-min` = min-width: min-content, which is the table's own minimum — so the add row
           above it stretches to the width the table actually took instead of stopping at the
           container's edge, and scrolling right no longer leaves „Neue Aufgabe" and its bottom
@@ -620,9 +641,9 @@ export function TaskTable({
           has to. On a display with room, min-content is under the container and nothing changes. */}
       <div className="min-w-min">
         {/* Add row at the top so new tasks don't require scrolling past the done items. */}
-        {parent && (
+        {target && (
           <AddTaskRow
-            parent={parent}
+            target={target}
             defaultStatus={defaultStatus}
             defaultPriority={defaultPriority}
             onAdded={invalidate}
@@ -719,10 +740,15 @@ export function TaskTable({
                           // longer orders anything, so a handle explaining itself with „Spalten-
                           // sortierung aktiv" would point at a header that is not on screen to
                           // click a third time.
-                          override ? (
+                          override && !target ? (
                             <DragHandle
                               disabled
                               title="Spaltensortierung aktiv — zum Verschieben die Sortierung zurücksetzen (Spaltenkopf erneut klicken)"
+                            />
+                          ) : override ? (
+                            <DragHandle
+                              title="Ziehen: in einen anderen Bereich oder auf eine Seite — umsortieren erst ohne Spaltensortierung (Spaltenkopf erneut klicken)"
+                              {...drag.handleProps(row.original.id)}
                             />
                           ) : (
                             <DragHandle {...drag.handleProps(row.original.id)} />
@@ -757,7 +783,6 @@ export function TaskTable({
 
       {tasks.length === 0 && <div className="p-3"><EmptyState>Keine Aufgaben.</EmptyState></div>}
 
-      {moveTask && <MoveTaskDialog task={moveTask} onClose={() => setMoveTask(null)} />}
 
       {confirmDelete && (
         <Modal
@@ -883,7 +908,7 @@ function DataCell({ row, columnId }: TaskCellProps) {
   );
 }
 
-/** Trailing row actions: add subtask, move, colour, delete. */
+/** Trailing row actions: add subtask, move, colour, to another season, delete. */
 function ActionsCell({ row }: TaskCellProps) {
   const api = useTaskTableApi();
   const task = row.original;
@@ -906,13 +931,7 @@ function ActionsCell({ row }: TaskCellProps) {
           <PlusIcon className="h-4 w-4" />
         </IconButton>
       )}
-      {/* Depth, not `parent_id`: subtasks travel with their parent, but an orphan renders at
-          depth 0 and moving it is how the user repairs it (TTU-30). */}
-      {row.depth === 0 && (
-        <IconButton size="sm" title="Verschieben" onClick={() => api.startMove(task)}>
-          <MoveIcon className="h-4 w-4" />
-        </IconButton>
-      )}
+      <RowMoveButton dense req={api.moveRequest(task)} />
       <ColorSwatchPicker
         value={task.color}
         onChange={(color) => api.commit(task, { color }, 'Farbänderung')}
@@ -1018,6 +1037,7 @@ function TitleCell({
   onCommit: (v: string) => void | Promise<void>;
 }) {
   const [editing, setEditing] = useState(false);
+  const aside = useTaskTableApi().titleAside?.(task);
   if (editing) {
     // `empty: 'ignore'` — a task may not lose its title, which is what this cell hand-rolled
     // before it shared the input (WP-43): same trim-and-commit-if-changed, plus the Escape
@@ -1032,7 +1052,7 @@ function TitleCell({
       />
     );
   }
-  return (
+  const title = (
     <button
       className={`min-w-48 max-w-md text-left ${
         done ? DONE_STRUCK : isChild ? 'text-neutral-600' : 'font-medium text-neutral-800'
@@ -1041,6 +1061,13 @@ function TitleCell({
     >
       {task.title}
     </button>
+  );
+  if (!aside) return title;
+  return (
+    <span className="inline-flex items-start gap-2">
+      {title}
+      {aside}
+    </span>
   );
 }
 
@@ -1300,23 +1327,22 @@ function EditableDateCell({
 }
 
 function AddTaskRow({
-  parent,
+  target,
   defaultStatus,
   defaultPriority,
   onAdded,
 }: {
-  parent: TaskTableParent;
+  target: TaskTarget;
   defaultStatus: string;
   defaultPriority: string;
   onAdded: () => Promise<void>;
 }) {
-  const saison = useSaison();
   const { title, setTitle, submit } = useTaskComposer(
     (title) =>
       api.tasks.create({
         title,
-        artist_id: parent.artist_id ?? null,
-        project_id: parent.project_id ?? null,
+        page_id: target.page_id,
+        bereich_key: target.bereich_key,
         priority: defaultPriority,
         status: defaultStatus,
       }),
@@ -1329,16 +1355,12 @@ function AddTaskRow({
     <div className="flex items-center gap-2 border-b border-neutral-100 px-3 py-2">
       <PlusIcon className="h-4 w-4 shrink-0 text-neutral-300" />
       {/* No `autoFocus`, deliberately (WP-43): this row is permanently visible, so focusing it on
-          mount would take the caret on every artist and project page the user opened to read —
+          mount would take the caret on every page the user opened to read —
           and scroll it into view besides. Escape therefore clears the draft rather than closing
           anything; there is nothing here to close. */}
       <input
         className="flex-1 bg-transparent px-1 py-1 text-sm outline-none placeholder:text-neutral-300"
-        placeholder={
-          parent.general
-            ? `Neue allgemeine Aufgabe${saison ? ` (${saison})` : ''} … (Enter)`
-            : 'Neue Aufgabe … (Enter)'
-        }
+        placeholder="Neue Aufgabe … (Enter)"
         value={title}
         onChange={(e) => setTitle(e.target.value)}
         onKeyDown={(e) => {
@@ -1405,14 +1427,13 @@ function SubtaskAddRow({
   onAdded: () => Promise<void>;
   onClose: () => void;
 }) {
-  // A subtask inherits its parent's project/artist so it lands in the same list.
+  // The server puts a subtask on its parent's page and Bereich; `page_id` only satisfies `required`.
   const { title, setTitle, submit } = useTaskComposer(
     (title) =>
       api.tasks.create({
         title,
         parent_id: parentTask.id,
-        artist_id: parentTask.artist_id ?? null,
-        project_id: parentTask.project_id ?? null,
+        page_id: parentTask.page_id,
         priority: defaultPriority,
         status: defaultStatus,
       }),

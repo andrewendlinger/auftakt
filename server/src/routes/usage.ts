@@ -17,7 +17,7 @@ import { transaction } from '../lib/sqlite';
  * the client's own list-based tallies could not do:
  *  - a live-only count let a category be removed out from under a soft-deleted event that is
  *    restorable for 30 days, orphaning it the moment it came back (PGS-02);
- *  - a `project_id`-filtered count missed values on tasks that were moved out of the project,
+ *  - a page-filtered count missed values on tasks that were moved to another page,
  *    which MoveTaskDialog deliberately keeps (TTU-10).
  *
  * Reassignment lives here rather than in the client for the same reason: `crudRouter.patch`
@@ -61,7 +61,7 @@ export const usageRouter = Router();
 usageRouter.get('/', (_req, res) => {
   res.json({
     event_types: countColumn('events', 'type'),
-    project_statuses: countColumn('projects', 'status'),
+    page_statuses: countColumn('pages', 'status'),
     link_categories: countColumn('links', 'category'),
     task_status: countColumn('tasks', 'status'),
     task_priority: countColumn('tasks', 'priority'),
@@ -72,7 +72,7 @@ usageRouter.get('/', (_req, res) => {
 /** The allowlist of what may be rewritten — a client never names a table or column. */
 const REASSIGN_FIELDS = {
   event_type: { table: 'events', column: 'type' },
-  project_status: { table: 'projects', column: 'status' },
+  page_status: { table: 'pages', column: 'status' },
   link_category: { table: 'links', column: 'category' },
   task_status: { table: 'tasks', column: 'status' },
   task_priority: { table: 'tasks', column: 'priority' },

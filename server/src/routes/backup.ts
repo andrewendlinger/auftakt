@@ -184,11 +184,9 @@ function hasData(): boolean {
   } catch {
     return true;
   }
-  for (const table of ['artists', 'projects', 'tasks']) {
-    const row = db.prepare(`SELECT 1 FROM ${table} WHERE deleted_at IS NULL LIMIT 1`).get();
-    if (row) return true;
-  }
-  return false;
+  // The root page exists in every season, so it says nothing about content.
+  if (db.prepare('SELECT 1 FROM pages WHERE parent_id IS NOT NULL AND deleted_at IS NULL LIMIT 1').get()) return true;
+  return !!db.prepare('SELECT 1 FROM tasks WHERE deleted_at IS NULL LIMIT 1').get();
 }
 
 export const backupRouter = Router();

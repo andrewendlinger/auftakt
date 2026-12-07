@@ -1,39 +1,31 @@
-import { useMemo } from 'react';
-import type { Task } from '../api/types';
-import { computeStats, type TaskMetric, type TaskStats } from '../lib/taskStats';
-import { useDoneValue, useTaskStatsConfig } from '../hooks';
+import type { TaskStats } from '../api/types';
+import type { TaskMetric } from '../lib/taskStats';
+import { useTaskStatsConfig } from '../hooks';
 import { ProgressBar } from './ui';
 
 /**
- * Renders the configured task metrics for a set of tasks. `variant="chips"` is the compact,
- * inline form for card footers; `variant="tiles"` is the larger KPI row on the dashboard. Which
- * metrics appear comes from `useTaskStatsConfig()` unless overridden via `metrics`. Nothing is
- * rendered when the user has turned every metric off.
- *
- * `tasks` must be the entity's slice of `useAllTasks()`, not the page's `scope: 'live'` list —
- * „Fortschritt" counts finished work, and the live list is missing everything archived (CCL-04).
+ * Renders the configured task metrics for a set of numbers the **server** computed
+ * (`/api/dashboard`) — never recounted here. `variant="chips"` is the compact, inline form for
+ * cards; `variant="tiles"` the larger KPI row of a Statistik Bereich. Which metrics appear comes
+ * from `useTaskStatsConfig()` unless overridden via `metrics`. Nothing is rendered when the user
+ * has turned every metric off.
  */
 export function TaskStatChips({
-  tasks,
+  stats,
   variant = 'chips',
   metrics: metricsProp,
 }: {
-  tasks: Task[];
+  stats: TaskStats;
   variant?: 'chips' | 'tiles';
   metrics?: TaskMetric[];
 }) {
   const cfg = useTaskStatsConfig();
-  const doneValue = useDoneValue();
   const metrics = metricsProp ?? cfg.metrics;
-  const stats = useMemo(
-    () => computeStats(tasks, doneValue, cfg.windowDays),
-    [tasks, doneValue, cfg.windowDays],
-  );
   if (metrics.length === 0) return null;
 
   if (variant === 'tiles') {
     return (
-      <div className="flex flex-wrap gap-3">
+      <div className="flex flex-wrap gap-2.5">
         {metrics.map((m) => (
           <StatTile key={m} metric={m} stats={stats} />
         ))}
@@ -77,9 +69,9 @@ function StatChip({ metric, stats }: { metric: TaskMetric; stats: TaskStats }) {
   );
 }
 
-/** Larger KPI box for the dashboard. */
+/** Larger KPI box for a Statistik Bereich. */
 function StatTile({ metric, stats }: { metric: TaskMetric; stats: TaskStats }) {
-  const box = 'flex min-w-28 flex-col gap-1 rounded-2xl bg-white px-4 py-3 shadow-sm ring-1 ring-black/5';
+  const box = 'flex min-w-24 flex-1 flex-col gap-1 rounded-xl bg-neutral-50 px-3 py-2.5 ring-1 ring-black/[0.03]';
   const labelCls = 'text-xs font-medium uppercase tracking-wide text-neutral-400';
   if (metric === 'fortschritt') {
     return (

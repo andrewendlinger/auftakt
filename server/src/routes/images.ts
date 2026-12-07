@@ -12,6 +12,8 @@ export const imagesRouter = Router();
 
 /** sha256 truncated to 32 hex chars — 128 bits, and the exact shape `imageRef.ts` validates. */
 const TOKEN_RE = /^[0-9a-f]{32}$/;
+/** Every 404 here, malformed token included: the picture is not in this season. */
+const NOT_HERE = 'Das Bild gibt es in dieser Saison nicht.';
 
 /**
  * Response `Content-Type` comes from this map, never from the stored string — today always
@@ -49,17 +51,17 @@ interface ImageRow {
  */
 imagesRouter.get('/:token', (req, res) => {
   const token = req.params.token;
-  if (!TOKEN_RE.test(token)) return res.status(404).json({ error: 'not found' });
+  if (!TOKEN_RE.test(token)) return res.status(404).json({ error: NOT_HERE });
 
   // Metadata first, blob second: the ETag is the token, so a 304 — the common answer, since ⌘R
   // revalidates each `<img>` despite `immutable` — never touches `bytes`.
   const meta = getDb().prepare('SELECT token, mime FROM images WHERE token = ?').get(token) as
     | Pick<ImageRow, 'token' | 'mime'>
     | undefined;
-  if (!meta) return res.status(404).json({ error: 'not found' });
+  if (!meta) return res.status(404).json({ error: NOT_HERE });
 
   const contentType = SERVEABLE[meta.mime];
-  if (!contentType) return res.status(404).json({ error: 'not found' });
+  if (!contentType) return res.status(404).json({ error: NOT_HERE });
 
   res.setHeader('Content-Type', contentType);
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -74,7 +76,7 @@ imagesRouter.get('/:token', (req, res) => {
   const row = getDb().prepare('SELECT bytes FROM images WHERE token = ?').get(token) as
     | Pick<ImageRow, 'bytes'>
     | undefined;
-  if (!row) return res.status(404).json({ error: 'not found' });
+  if (!row) return res.status(404).json({ error: NOT_HERE });
   return res.send(row.bytes);
 });
 

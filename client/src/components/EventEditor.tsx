@@ -4,7 +4,7 @@ import { PillSelect } from './PillSelect';
 import { RichTextEditor } from './RichTextEditor';
 import { Btn } from './ui';
 import { api } from '../api/client';
-import type { CustomColumnOption, EventItem } from '../api/types';
+import type { CustomColumnOption, EventItem, ID } from '../api/types';
 import { formatEventWhen } from '../lib/dates';
 import {
   eventTimeProblem,
@@ -17,20 +17,20 @@ import {
 } from '../lib/eventTime';
 import { useGuardedAction, useInvalidateAll, useUndoablePatch } from '../hooks';
 
-/** Where a new event hangs: exactly one id, or neither — the empty object is season-level (WP-47). */
-export interface EventParent {
-  artist_id?: number;
-  project_id?: number;
+/** Where a new event lands: a page, and the Termine Bereich on it (NULL = the primary). */
+export interface ItemTarget {
+  page_id: ID;
+  bereich_key: string | null;
 }
 
 export function EventEditor({
   event,
-  parent,
+  target,
   eventTypes,
   onClose,
 }: {
   event: EventItem | null;
-  parent: EventParent;
+  target: ItemTarget;
   eventTypes: CustomColumnOption[];
   onClose: () => void;
 }) {
@@ -141,8 +141,6 @@ export function EventEditor({
     if (blocker || busy) return;
     setBusy(true);
     const payload = {
-      artist_id: event ? event.artist_id : (parent.artist_id ?? null),
-      project_id: event ? event.project_id : (parent.project_id ?? null),
       type,
       title: title.trim(),
       ...when,
@@ -156,7 +154,7 @@ export function EventEditor({
       const ok = await guard('Der Termin konnte nicht gespeichert werden.', () =>
         event
           ? undoablePatch({ res: api.events, row: event, patch: payload, label: 'Änderung am Termin' })
-          : api.events.create(payload).then(invalidate),
+          : api.events.create({ ...payload, ...target }).then(invalidate),
       );
       if (ok) onClose();
     } finally {

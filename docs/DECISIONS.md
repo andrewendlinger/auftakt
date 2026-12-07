@@ -3860,3 +3860,107 @@ build tooling this gate lets through.
 Dependabot's version updates moved from weekly to monthly the same day: dependency chores were
 ten of the last fourteen merged PRs. Security updates are not on that schedule and still arrive
 as soon as an advisory has a fix.
+
+## The core is a page tree (2026-12-07, core v2)
+
+Generation 2 of the season database replaces the fixed artists → projects hierarchy with a tree of
+typed pages, each laying its content out in Bereiche. `docs/ARCHITECTURE.md` describes what is
+there; this records why it has this shape, and what was left out on purpose. The C-numbers tag the
+core calls the way code comments cite them.
+
+**A generic tree, not more fixed kinds.** Generation 1 knew two page kinds and a season level, each
+with its own tables, foreign-key pair, routes, section catalog and print sheet; every new kind of
+thing would have been a third copy of all of it. One `pages` table with a type gives any depth and
+any kind the user names, and collapses the FK pairs — and the CHECKs that kept them consistent —
+into one `page_id` (C1). The conversion keeps every id it can, a project's becoming its page's (C5),
+so custom values, sort rules and subtask parents need no rewrite and each project keeps the colour
+shade its id seeds.
+
+**One home plus references.** A page has exactly one parent, because ownership needs one answer: the
+breadcrumb, what a delete takes, where a copy lands, which colour is inherited. A page with several
+parents gives several. What users want from a second parent is to *see* the page there, and
+`page_refs` („Erscheint auch hier") gives exactly that without owning anything: references are never
+trashed, and every walk over them is deduplicated, because they may loop.
+
+**Typed pages with templates** (C2). A type carries a template; a page that never arranged itself
+stores NULL and follows it, so a template edit reaches every such page — v1's per-kind „Standard"
+generalised to any type. „Als Vorlage für alle" (adopt) is how a page's arrangement becomes the
+standard. Types match across seasons by a stable key, not by name, because users rename the
+built-ins (C8).
+
+**Any Bereich on any page, several of one kind, keys stored explicitly** (C1). v1 had a fixed section
+catalog per page kind, and its custom sections were already the escape hatch for anything else — a
+second link list, a page's main text. Any kind on any page, several of one kind, is the general
+form. On read, NULL or an unknown `bereich_key` means the first Bereich of its kind, so a removed or
+renamed Bereich can never hide an item. But NULL is only that read-time safety net: every write —
+conversion, create, transfer, carry — stores the key the item shows in, because „the first of its
+kind" changes with the next gesture. Left NULL, an item follows whichever list reads first: a second
+link list dragged above „Dokumente" took its links, and an Aufgaben Bereich added at the top of a
+template took every follower's tasks. Moving a list must never move its content. Text is content, not layout (C3): it lives
+in `texts`, searchable and trashable, and the layout holds only its heading.
+
+**The 12-column grid.** v1's two columns (full, half) map onto it exactly, and 12 divides by 2, 3, 4
+and 6, so the new templates' 8 + 4 and 7 + 5 rails need no other unit. `y` is an order key of a
+masonry flow, not a row: a short Bereich lets the next one in its column move up.
+
+**One batch per delete** (C4). A delete stamps everything it takes — a page's whole subtree and
+every row on it — with one batch, and a restore brings the batch back whole. That is the cure
+„Cascading the soft-delete" deferred: a live row now always has live ancestors, so every read is
+`deleted_at IS NULL` and nothing else, and the purge no longer parks trees.
+
+**Seasons stay separate files.** Everything built on one file per season stays true: a window pins
+its season, backups and imports are per file, a season is deleted by deleting it, and a file from a
+newer build is refused for that season alone. A season column in one database would buy nothing the
+transfer does not give, at the cost of all of that. The conversion keeps WP-70's rule — a season
+converts when a window first opens it, snapshot first, all in one transaction (C6). The price of
+separate files is that cross-season work cannot be one transaction; see „duplicate, never lose".
+
+**A copy to a season gets fresh tasks; a move keeps everything.** A copy is next year's festival
+starting from this year's structure: the work starts over — open tasks only, and only when asked;
+first open status, no due date, no completion — and Termine never come along, since they are dated.
+A move is the thing itself changing season, so it takes everything, done tasks and dates included.
+Ids are always fresh in the target, which is never empty.
+
+**Duplicate, never lose.** Two SQLite files cannot commit as one, so every cross-season write orders
+its two commits such that a failure between them leaves the content in *both* seasons: a transfer
+commits the target first and only then trashes the source as a `moved-out` batch („Verschoben nach
+…", 30 days in the Papierkorb), and its undo brings the source back before it removes the target's
+copy. A duplicate is visible and fixable by hand; a loss is neither.
+
+**The cut-over adopts the new standard layouts** (Andre's call, 2026-12-07: „move to the new layout.
+why would you keep the existing one?"). The conversion's mechanism stays a faithful translation of
+every page's arrangement (C7) — the standing rule that rearranging a customer's pages is a decision,
+never a line in a plan, is why the faithful version was built and shown first. On top of it every
+converted page moves onto its type's new template. Content is never lost: a page's own texts and
+link lists, and items of a kind the template lacks, stay below it as Bereiche of their own. View
+Bereiche the template lacks (Statistik, a Künstler page's Termine roll-up) go, and „+ Bereich"
+brings them back. Kept faithfully, every page arranged differently from the old standard would have
+kept an own layout that no later template edit reaches. This is a rearrangement every customer sees
+on first start, so the release notes name it.
+
+**The text-slot rule.** The new Projekt template has one Notiz slot, and converted texts keep their
+own names, so a slot under a generic name would match none of them: a plain cut-over would have
+shown an empty Notiz on top of every page and its actual text appended below. So the slot takes the
+season's most common recurring text name — one on at least two pages and on at least half of the
+type's live pages; only one, since a second named slot would stay empty on every page carrying just
+one of the two. A page without that name puts its first own text into the slot, under its own title;
+a page with no text keeps the empty slot. A link list fills an otherwise empty Links slot the same
+way.
+
+**Left out on purpose:**
+
+- **Per-page column visibility** (WP-59's `task_columns`): the real data showed it unused. `enabled`
+  is the one visibility; a per-page override would have had to survive every type, template and
+  transfer, for nothing.
+- **Saved layouts** (`*_layout_saved`, „Layout speichern / anwenden"): unset everywhere in the real
+  data. Templates and adopt cover what they were for.
+- **Artist- and project-scoped columns** (WP-51): the real data showed none. A scope pinned to a
+  page kind has no meaning on a tree; columns are season-wide.
+- **The `fakten` key**: the „Allgemeines / Beschreibung" section moved into the page header long ago
+  (WP-S); stored layouts still carried the dead key, and the conversion drops it.
+- **Tombstones and hidden entries**: a layout can no longer hold content out of sight, so a removed
+  Bereich is simply absent — back through „+ Bereich", or with its entries from the Papierkorb.
+
+For the stored model this supersedes „Cascading the soft-delete — deferred", „Season scope parity"
+(WP-47), „Spalten je Kontext" (WP-51), „Sichtbarkeit wird lokal" (WP-59), „The saved layout is a
+second store" and the tombstone half of „One 🗑, one outcome" (WP-45).

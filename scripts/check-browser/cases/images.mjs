@@ -1,8 +1,11 @@
-/** AD–AG · images in the text */
+/**
+ * AD–AG · images in the text — page 2's notes, Künstler page 21's notes, page 3's notes, task 30's
+ * comment on page 7; AG trashes page 3 and restores it by batch. All four carried; nothing retired.
+ */
 
 import { fetch } from '../../lib/http.mjs';
 import { sleep } from '../../lib/wait.mjs';
-import { LINE_END, clickIfThere, open, pin, ready, shown, until } from '../browser.mjs';
+import { LINE_END, clickIfThere, gotoPage, open, pin, shown, until } from '../browser.mjs';
 import { API, RUN, UI } from '../config.mjs';
 import { handedOver } from '../fixtures.mjs';
 import { check } from '../report.mjs';
@@ -37,7 +40,7 @@ export async function runImages(fixtures) {
   // „refused" from „the keystroke reached nothing". Everything else below has no counterpart there
   // at all: whether the bytes come back, and whether the picture on screen survives a save.
   //
-  // In a copy from the first line: three of the four write.
+  // In the clone from the first line: three of the four write.
 
   const PIC = scoped(pictures.id);
   /** The one path images are served from, and the shape `imageRef.ts` validates. */
@@ -48,9 +51,8 @@ export async function runImages(fixtures) {
   /** Every picture in the note being read, as the reader draws it. */
   const notePictures = (page) =>
     page.evaluate(() => {
-      // The **first** `.prose-md:not(.rte-content)`: an artist's note lives in the header card
-      // rather than in a `[data-section]`, and every project card below it renders its own
-      // description — page-wide there are four `<img>` on `#/artist/1` where the note has two.
+      // The **first** `.prose-md:not(.rte-content)`: a page's notes sit in its header, above every
+      // Bereich, and a Notiz Bereich or a subpage card below renders text of its own.
       const note = document.querySelector('.prose-md:not(.rte-content)');
       return Array.from(note?.querySelectorAll('img') ?? []).map((i) => ({
         src: i.getAttribute('src'),
@@ -66,13 +68,15 @@ export async function runImages(fixtures) {
 
   // ======================================================================== AD · a picture goes in
   console.log('\nAD · Ein Bild kommt in die Notiz');
-  const pic = await open(context, '/dashboard');
-  await pin(pic, pictures.id, '/project/2');
+  const pic = await open(context, '/');
+  await pin(pic, pictures.id, '/p/2');
 
   const picReader = pic.locator('.prose-md:not(.rte-content)').first();
   const picEditorImg = pic.locator('.rte-content img:not(.ProseMirror-separator)');
-  /** Project 2's description as the demo seeds it — the short plain note AD and AE grow. */
-  const PIC_NOTE = String((await api(PIC('/projects/2'))).description ?? '');
+  /** A page's notes, off `/pages/:id` because the list omits them (trap 11). */
+  const notesOf = (id) => api(PIC(`/pages/${id}`)).then((p) => String(p.notes ?? ''));
+  /** Page 2's notes as the demo seeds them — the short plain note AD and AE grow. */
+  const PIC_NOTE = await notesOf(2);
 
   /**
    * The source file, built by the page itself.
@@ -177,7 +181,7 @@ export async function runImages(fixtures) {
 
   await saveNote(pic, picReader);
   const storedPic = await until(
-    () => api(PIC('/projects/2')).then((p) => String(p.description ?? '')),
+    () => notesOf(2),
     (d) => IMAGE_REF.test(d),
     8000,
   );
@@ -453,7 +457,7 @@ export async function runImages(fixtures) {
 
   await saveNote(pic, picReader);
   const storedPastes = await until(
-    () => api(PIC('/projects/2')).then((p) => String(p.description ?? '')),
+    () => notesOf(2),
     (d) => (d.match(/\/api\/images\//g) ?? []).length === 3,
     8000,
   );
@@ -486,9 +490,7 @@ export async function runImages(fixtures) {
   // rather than byte-identity, so a text diff reports „the editor rewrote my note" against working
   // code. What must hold byte-for-byte is narrower: the same tokens, and no pin.
   console.log('\nAF · Was eine Notiz mit ihren Bildern macht');
-  await pic.goto(`${UI}/#/artist/1`);
-  await pic.reload();
-  await ready(pic);
+  await gotoPage(pic, 21);
 
   const beforeSave = await until(() => notePictures(pic), (p) => p.length === 2 && p.every((x) => x.loaded), 10_000);
   check(
@@ -507,7 +509,7 @@ export async function runImages(fixtures) {
     JSON.stringify(beforeSave),
   );
 
-  const notesBefore = String((await api(PIC('/artists/1'))).notes ?? '');
+  const notesBefore = await notesOf(21);
   await openNote(pic);
   const inEditor = await pic.evaluate(() =>
     Array.from(document.querySelectorAll('.rte-content img:not(.ProseMirror-separator)')).map((i) => ({
@@ -526,7 +528,7 @@ export async function runImages(fixtures) {
   await pic.keyboard.type(` Nachtrag ${RUN}.`);
   await saveNote(pic, picReader);
   const notesAfter = await until(
-    () => api(PIC('/artists/1')).then((a) => String(a.notes ?? '')),
+    () => notesOf(21),
     (n) => n.includes(`Nachtrag ${RUN}`),
     8000,
   );
@@ -549,12 +551,10 @@ export async function runImages(fixtures) {
 
   // A reference whose image did not travel — a note pasted in from another season. Written with
   // the **stale one first**, which is what the second half below needs.
-  await send('PATCH', PIC('/projects/3'), {
-    description: `![Verlorener Plan](/api/images/${STALE_TOKEN})\n\n![Guter Plan](/api/images/${token}?w=192)`,
+  await send('PATCH', PIC('/pages/3'), {
+    notes: `![Verlorener Plan](/api/images/${STALE_TOKEN})\n\n![Guter Plan](/api/images/${token}?w=192)`,
   });
-  await pic.goto(`${UI}/#/project/3`);
-  await pic.reload();
-  await ready(pic);
+  await gotoPage(pic, 3);
   /** What the note being read shows: the pictures that arrived, and the places that say one did not. */
   const noteState = () =>
     pic.evaluate(() => {
@@ -592,15 +592,15 @@ export async function runImages(fixtures) {
   //
   // **A navigation cannot show that and a reload certainly cannot**: both remount the note, the
   // second one through the loading state a fetch for another row goes through. Measured against the
-  // reverted fix, a hash navigation to a second project draws the picture perfectly while this does
-  // not. So the note is replaced *under* the component: the row is patched out of band and the
+  // reverted fix, a hash navigation to a second page draws the picture perfectly while this does
+  // not. So the note is replaced *under* the component: the page is patched out of band and the
   // window is asked to refresh itself, which keeps the tree standing.
   //
   // Focus is dispatched from inside the poll rather than once: `staleTime` is 5 s, so a focus
   // sooner than that refetches nothing at all, and the wait then ends as early as it can instead of
   // on a fixed sleep. The predicate counts *nodes* — the note above renders two, a picture and a
   // message, and the one below renders one — so it cannot resolve on the pre-write note.
-  await send('PATCH', PIC('/projects/3'), { description: `![Anderer Plan](/api/images/${token}?w=128)` });
+  await send('PATCH', PIC('/pages/3'), { notes: `![Anderer Plan](/api/images/${token}?w=128)` });
   const next = await until(
     async () => {
       await pic.evaluate(() => window.dispatchEvent(new Event('focus'))).catch(() => {});
@@ -618,9 +618,7 @@ export async function runImages(fixtures) {
   // ======================================================================== AG · a cell, and the bin
   console.log('\nAG · Das Bild in der Zelle, und was der Papierkorb damit macht');
   await send('PATCH', PIC('/tasks/30'), { comment: `Saalplan: ![Zellbild](/api/images/${token}?w=96)` });
-  await pic.goto(`${UI}/#/project/7`);
-  await pic.reload();
-  await ready(pic);
+  await gotoPage(pic, 7);
   const cellRow = pic.locator('[data-task-id="30"]');
   await cellRow.scrollIntoViewIfNeeded().catch(() => {}); // a missing row must report AG, not abort the run
   const cellReader = cellRow.locator('.prose-md:not(.rte-content)').first();
@@ -682,11 +680,11 @@ export async function runImages(fixtures) {
   // foreign key describes — so `purgeExpired`, which walks `DELETE_ORDER`, can never reach a row
   // here. Adding the table there would read as a tidy-up and behave as data loss. What the customer
   // meets is this: a note that spent a while in the Papierkorb still has its pictures.
-  const trashed = await send('DELETE', PIC('/projects/3'));
+  const trashed = await send('DELETE', PIC('/pages/3'));
   check(
-    'das Projekt mit der Bildnotiz liegt im Papierkorb',
-    trashed.status === 200 && (await send('GET', PIC('/projects/3'))).status === 404,
-    `HTTP ${trashed.status}`,
+    'die Seite mit der Bildnotiz liegt im Papierkorb',
+    trashed.status === 200 && !!trashed.body?.batch && (await send('GET', PIC('/pages/3'))).status === 404,
+    `HTTP ${trashed.status}, Stapel ${trashed.body?.batch ?? 'keiner'}`,
   );
   // An invariant guard rather than a regression detector, and worth knowing before writing a canary
   // for it: the change this line forbids is putting `images` into `DELETE_ORDER`, and a *soft* delete
@@ -698,12 +696,11 @@ export async function runImages(fixtures) {
     stillServed === 200,
     `HTTP ${stillServed}`,
   );
-  const restored = await send('POST', PIC('/deleted/project/3/restore'));
-  check('das Wiederherstellen holt den Eintrag zurück', restored.status === 200 && (await send('GET', PIC('/projects/3'))).status === 200, `HTTP ${restored.status}`);
-  await pic.goto(`${UI}/#/project/3`);
-  await pic.reload();
-  await ready(pic);
-  // One `<img>`: the IMG-05 step above patched this description down to a single reference, so the
+  const restored = await send('POST', PIC(`/trash/${trashed.body?.batch}/restore`));
+  check('das Wiederherstellen holt den Eintrag zurück', restored.status === 200 && (await send('GET', PIC('/pages/3'))).status === 200, `HTTP ${restored.status}`);
+  // Reloaded onto the page: the restore came from outside and broadcast nothing.
+  await pin(pic, pictures.id, '/p/3');
+  // One `<img>`: the IMG-05 step above patched this note down to a single reference, so the
   // stale one is long gone — the count is right for that reason and not because a second picture is
   // failing somewhere. And the wait is on **loaded**, not on the element: a `reload()` revalidates
   // every `<img>` over the network (see the 304 above), so „the node is there" resolves a round trip

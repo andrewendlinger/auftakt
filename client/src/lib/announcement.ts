@@ -5,7 +5,7 @@ import { changelogAnnouncement } from './changelog';
  * The announcement overlay's pure half (WP-63): what to show, and how the body is set out.
  *
  * Kept out of the component so `check:unit` reaches it without React — the same reason
- * `lib/sectionSpecs.ts` and `lib/taskColumns.ts` are where they are. The overlay itself then
+ * `lib/taskColumns.ts` is where it is. The overlay itself then
  * holds only the canvas, the focus handling and the markup.
  */
 

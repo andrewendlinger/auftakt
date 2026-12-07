@@ -1,16 +1,19 @@
-/** L–N4 · the two pure render assurances: the smallest window (incl. the toast/menu layer, #175), and paper */
+/**
+ * L, L2, M, N–N5 · the two pure render assurances: the smallest window (incl. the toast/menu
+ * layer, #175), and paper — the Ein-Pager of one page and of a page with its Unterseiten.
+ */
 
 import { stubElectron } from '../bridge.mjs';
-import { NARROW, PLACEHOLDER_SELECT_PX, cardWith, clickIfThere, open, pin, ready, scrollSettled, shown, toast, topDialog, until, windowContext } from '../browser.mjs';
+import { NARROW, PLACEHOLDER_SELECT_PX, cardWith, clickIfThere, gone, open, pin, ready, scrollSettled, shown, tile, toast, topDialog, until, windowContext } from '../browser.mjs';
 import { UI } from '../config.mjs';
 import { painted, paintedAt, paintedTimes, printPdf, sheet, where, withoutPrintRule } from '../pdf.mjs';
 import { overflowReport, sweepWithProbe } from '../probes.mjs';
 import { check } from '../report.mjs';
-import { api, scoped, send } from '../stack.mjs';
+import { api, layoutOf, scoped, send } from '../stack.mjs';
 
 /** @param {import('../fixtures.mjs').Fixtures} fixtures */
 export async function runRender(fixtures) {
-  const { PAGE_BREAK_FIRST, PAGE_BREAK_TRIES, chrome, context, menuToast, pageBreak, sheets } = fixtures;
+  const { PAGE_BREAK_FIRST, PAGE_BREAK_TRIES, chrome, context, heldRoutes, menuToast, pageBreak, sheets } = fixtures;
   // ======================================================================== L · the smallest window
   //
   // WP-55 took the window minimum from 1024×680 to 624×560 so two of them fit side by side, and
@@ -29,110 +32,147 @@ export async function runRender(fixtures) {
   // requires the sweep to see it — otherwise „no offenders" is also what a sweep that silently
   // matches nothing reports, which is the failure mode the whole file exists to avoid.
   console.log('\nL · Das kleinste Fenster (WP-55)');
-  // Every page the WP-55 pass covered: the header search and the season switcher are on all of
-  // them, the task table is on three, and „Archiv" is where `SectionTitle` meets a w-64 search box.
+  // Every route of the shell: the header search, the season switcher and the sidebar are on all of
+  // them, the task table is on the four pages, and the Papierkorb's rows carry two buttons each.
   //
-  // `#/einstellungen` joined the list in WP-64c, together with the fix that made it pass: the add
-  // row of `TaskSortEditor` is a `<select>` beside „+ Hinzufügen", and a `<select>`'s automatic
-  // minimum width is its longest option — 465 px here — so as a flex item it refused to shrink and
-  // pushed the button 7 px past a 610 px window. `min-w-0` lets it shrink again. Why the overhang
-  // looked intermittent (WP-64b measured it 2 in 12), and what this page therefore needs before it
-  // can be measured at all, is on the precondition below.
-  const NARROW_PAGES = ['/dashboard', '/', '/artist/1', '/project/1', '/archiv', '/einstellungen'];
-  const WITH_TABLE = new Set(['/dashboard', '/artist/1', '/project/1']);
+  // The settings' Aufgaben tab is on the list for WP-64c's fix: the add row of `TaskSortEditor` is
+  // a `<select>` beside „+ Hinzufügen", and a `<select>`'s automatic minimum width is its longest
+  // option — 465 px here — so as a flex item it refused to shrink and pushed the button 7 px past a
+  // 610 px window. `min-w-0` lets it shrink again. What this page needs before it can be measured
+  // at all is on the precondition below.
+  //
+  // **Each window is swept twice — with the sidebar, and without it.** It is 288 px of a 610 px
+  // window, so the two are different layouts: the main column is 322 px with it (one grid column)
+  // and the whole window without it (six, trap 6). It is hidden by its own toggle, which is per
+  // window, so the state survives every reload below.
+  const NARROW_PAGES = ['/', '/saisons', '/p/21', '/p/1', '/p/10', '/archiv', '/papierkorb', '/einstellungen/aufgaben', '/einstellungen/typen'];
+  const WITH_TABLE = new Set(['/', '/p/21', '/p/1', '/p/10']);
+  const SORT_TAB = '/einstellungen/aufgaben';
 
   for (const vp of NARROW) {
     const ctx = await windowContext(chrome, vp);
-    const n = await open(ctx, NARROW_PAGES[0]);
-    for (const hash of NARROW_PAGES) {
-      if (hash !== NARROW_PAGES[0]) {
+    const n = await open(ctx, '/');
+    for (const sidebar of [true, false]) {
+      const state = sidebar ? 'mit Seitenbaum' : 'ohne Seitenbaum';
+      if (sidebar) {
+        check(`${vp.label}: der Seitenbaum steht auch im kleinsten Fenster`, await shown(n.locator('[data-sidebar]')));
+      } else {
+        await clickIfThere(n.locator('[data-sidebar-toggle]'));
+        check(`${vp.label}: …und lässt sich dort ausblenden`, await gone(n.locator('[data-sidebar]')));
+      }
+      for (const hash of NARROW_PAGES) {
         await n.goto(`${UI}/#${hash}`);
         await n.reload(); // a `goto` to a different hash keeps data-app-ready — see `ready`
         await ready(n);
-      }
-      // Measured only once a row is laid out. `data-app-ready` also arrives from BootReady's
-      // unconditional 700 ms budget, and a table measured in that window reports a *narrower*
-      // preferred width than the one the user sees — the same run gave 758 and 1347 for
-      // `#/project/1`.
-      /** Geometry of the sort editor's add row — filled in below, on the one page that has one. */
-      let addRule = { options: 0, rowRight: 0, cardRight: 0 };
-      if (WITH_TABLE.has(hash)) {
-        check(
-          `${hash} hat eine Aufgabentabelle, bevor gemessen wird`,
-          await shown(n.locator('div.overflow-x-auto table tbody tr')),
-        );
-      }
-      // The same rule for the same reason, one layer down — and with a twist that is the whole
-      // reason this page looked flaky. The sort editor's `<select>` is `PLACEHOLDER_SELECT_PX` wide
-      // while it holds nothing but „Spalte wählen…", and **Chromium does not re-measure it when
-      // React fills the options in**: the width is decided at the select's first layout and then
-      // simply stays, whichever value it took. Waiting for the options is therefore not enough —
-      // measured after a `reload()` the box is 181 px in six loads out of six, and the page is
-      // clean whatever the CSS says. What does re-run the intrinsic sizing is a `change` on the
-      // select, i.e. the thing a user does before pressing „+ Hinzufügen": 24 of 24 (WP-64c).
-      //
-      // Everything here is scoped to the sort card. A page-wide `select` is one element today and
-      // a strict-mode violation the day this tab grows a second one — thrown from inside the
-      // check, past `check()` (which does not throw) and into the outer catch, i.e. every case
-      // after L silently skipped.
-      if (hash === '/einstellungen') {
-        const sortRow = cardWith(n, 'Automatische Aufgaben-Sortierung').locator('select');
-        const options = await until(() => sortRow.locator('option').count(), (c) => c > 1);
-        // Guarded, because `check` does not throw and `selectOption` does: a page that no longer
-        // renders this editor at all would abort the whole run instead of failing one assertion.
-        let sized = 0;
-        if (options > 1) {
-          await sortRow.selectOption({ index: 1 });
-          // „It grew past the placeholder", not „it is at least N px": the healthy width is a
-          // layout number (412 px at 610, 424 at 624) and would have to be re-tuned by anyone who
-          // changes the card's padding, while the invariant under test is only that the box
-          // re-measured itself at all.
-          sized = await until(
-            () => sortRow.evaluate((el) => Math.round(el.getBoundingClientRect().width)),
-            (w) => w > PLACEHOLDER_SELECT_PX + 50,
-            5000,
+        // Measured only once a row is laid out. `data-app-ready` also arrives from BootReady's
+        // unconditional 700 ms budget, and a table measured in that window reports a *narrower*
+        // preferred width than the one the user sees — the same run gave 758 and 1347 for
+        // `#/project/1`.
+        /** Geometry of the sort editor's add row — filled in below, on the one page that has one. */
+        let addRule = { options: 0, rowRight: 0, cardRight: 0 };
+        if (WITH_TABLE.has(hash)) {
+          check(
+            `${hash} ${state} hat eine Aufgabentabelle, bevor gemessen wird`,
+            await shown(n.locator('div.overflow-x-auto table tbody tr')),
           );
-          addRule = await sortRow.evaluate((el) => {
-            const select = /** @type {HTMLSelectElement} */ (el);
-            const button = select.parentElement?.querySelector('button') ?? null;
-            const card = select.closest('div.rounded-2xl');
-            return {
-              options: select.options.length,
-              rowRight: Math.round(button?.getBoundingClientRect().right ?? 0),
-              cardRight: Math.round(card?.getBoundingClientRect().right ?? 0),
-            };
-          });
         }
+        // The same rule for the same reason, one layer down — and with a twist that is the whole
+        // reason this page looked flaky. The sort editor's `<select>` is `PLACEHOLDER_SELECT_PX` wide
+        // while it holds nothing but „Spalte wählen…", and **Chromium does not re-measure it when
+        // React fills the options in**: the width is decided at the select's first layout and then
+        // simply stays, whichever value it took. Waiting for the options is therefore not enough —
+        // measured after a `reload()` the box is 181 px in six loads out of six, and the page is
+        // clean whatever the CSS says. What does re-run the intrinsic sizing is a `change` on the
+        // select, i.e. the thing a user does before pressing „+ Hinzufügen": 24 of 24 (WP-64c).
+        //
+        // Everything here is scoped to the sort card. A page-wide `select` is one element today and
+        // a strict-mode violation the day this tab grows a second one — thrown from inside the
+        // check, past `check()` (which does not throw) and into the outer catch, i.e. every case
+        // after L silently skipped.
+        //
+        // With the sidebar shown the card is narrower than the placeholder width, so the select is
+        // capped by its row either way and the re-measure has no room to show: there the
+        // precondition is the filled list, and the row-in-card check below carries the case.
+        if (hash === SORT_TAB) {
+          const sortRow = cardWith(n, 'Automatische Aufgaben-Sortierung').locator('select');
+          const options = await until(() => sortRow.locator('option').count(), (c) => c > 1);
+          // Guarded, because `check` does not throw and `selectOption` does: a page that no longer
+          // renders this editor at all would abort the whole run instead of failing one assertion.
+          let sized = 0;
+          if (options > 1) {
+            await sortRow.selectOption({ index: 1 });
+            // „It grew past the placeholder", not „it is at least N px": the healthy width is a
+            // layout number (412 px at 610, 424 at 624) and would have to be re-tuned by anyone who
+            // changes the card's padding, while the invariant under test is only that the box
+            // re-measured itself at all.
+            sized = await until(
+              () => sortRow.evaluate((el) => Math.round(el.getBoundingClientRect().width)),
+              (w) => sidebar || w > PLACEHOLDER_SELECT_PX + 50,
+              5000,
+            );
+            addRule = await sortRow.evaluate((el) => {
+              const select = /** @type {HTMLSelectElement} */ (el);
+              const button = select.parentElement?.querySelector('button') ?? null;
+              const card = select.closest('div.rounded-2xl');
+              return {
+                options: select.options.length,
+                rowRight: Math.round(button?.getBoundingClientRect().right ?? 0),
+                cardRight: Math.round(card?.getBoundingClientRect().right ?? 0),
+              };
+            });
+          }
+          check(
+            sidebar
+              ? `${hash} ${state}: die Spaltenauswahl ist gefüllt, bevor die Seite gemessen wird`
+              : `${hash} ${state}: die Spaltenauswahl ist gefüllt und vermessen, bevor die Seite gemessen wird`,
+            options > 1 && (sidebar ? sized > 0 : sized > PLACEHOLDER_SELECT_PX + 50),
+            `${options} Optionen, Auswahl ${sized} px breit`,
+          );
+        }
+        const at = `${vp.label} ${vp.width}×${vp.height} ${state} ${hash}`;
+        // Trap 6: the grid counts the main column, not the window, and arranging needs all twelve.
+        if (hash === '/p/1') {
+          const want = sidebar ? '1' : '6';
+          const cols = await until(
+            () => n.locator('[data-grid]').first().getAttribute('data-cols').catch(() => null),
+            (c) => c === want,
+            3000,
+          );
+          check(`${at}: das Raster hat ${want} Spalte${want === '1' ? '' : 'n'}`, cols === want, `data-cols ${cols}`);
+          const edit = await n
+            .locator('[data-edit]')
+            .evaluate((el) => ({ disabled: /** @type {HTMLButtonElement} */ (el).disabled, title: el.getAttribute('title') }))
+            .catch(() => null);
+          check(
+            `${at}: „Anordnen“ ist gesperrt und sagt, warum`,
+            !!edit && edit.disabled && edit.title === 'Zum Anordnen das Fenster breiter ziehen',
+            JSON.stringify(edit),
+          );
+        }
+        const m = await n.evaluate(overflowReport);
         check(
-          `${hash}: die Spaltenauswahl ist gefüllt und vermessen, bevor die Seite gemessen wird`,
-          options > 1 && sized > PLACEHOLDER_SELECT_PX + 50,
-          `${options} Optionen, Auswahl ${sized} px breit`,
+          `${at}: das Dokument ist nicht breiter als das Fenster`,
+          m.scrollWidth <= m.clientWidth,
+          `scrollWidth ${m.scrollWidth}, clientWidth ${m.clientWidth}`,
         );
-      }
-      const m = await n.evaluate(overflowReport);
-      const at = `${vp.label} ${vp.width}×${vp.height} ${hash}`;
-      check(
-        `${at}: das Dokument ist nicht breiter als das Fenster`,
-        m.scrollWidth <= m.clientWidth,
-        `scrollWidth ${m.scrollWidth}, clientWidth ${m.clientWidth}`,
-      );
-      check(
-        `${at}: nichts ragt außerhalb eines Scroll-Containers hinaus`,
-        m.offenders.length === 0,
-        m.offenders.slice(0, 4).join(' · '),
-      );
-      // …and the same row against its *card* rather than against the window, because the window
-      // question is only asked in one of the two: without `min-w-0` the row ends at 617 px in
-      // **both** — 7 px past a 610 px viewport, where the sweep reports it, and 7 px inside a
-      // 624 px one, where the sweep has nothing to say while the row still overhangs its card
-      // (600 px) by 17. The card is where the content is actually cut off, so this is the
-      // assertion that bites at both widths (WP-64c).
-      if (hash === '/einstellungen') {
         check(
-          `${at}: die Sortier-Regel-Zeile endet in ihrer Karte`,
-          addRule.rowRight > 0 && addRule.rowRight <= addRule.cardRight + 1,
-          `„+ Hinzufügen“ bis ${addRule.rowRight}, Karte bis ${addRule.cardRight}, ${addRule.options} Optionen`,
+          `${at}: nichts ragt außerhalb eines Scroll-Containers hinaus`,
+          m.offenders.length === 0,
+          m.offenders.slice(0, 4).join(' · '),
         );
+        // …and the same row against its *card* rather than against the window, because the window
+        // question is only asked in one of the two: without `min-w-0` the row ends at 617 px in
+        // **both** — 7 px past a 610 px viewport, where the sweep reports it, and 7 px inside a
+        // 624 px one, where the sweep has nothing to say while the row still overhangs its card
+        // (600 px) by 17. The card is where the content is actually cut off, so this is the
+        // assertion that bites at both widths (WP-64c).
+        if (hash === SORT_TAB) {
+          check(
+            `${at}: die Sortier-Regel-Zeile endet in ihrer Karte`,
+            addRule.rowRight > 0 && addRule.rowRight <= addRule.cardRight + 1,
+            `„+ Hinzufügen“ bis ${addRule.rowRight}, Karte bis ${addRule.cardRight}, ${addRule.options} Optionen`,
+          );
+        }
       }
     }
 
@@ -140,12 +180,12 @@ export async function runRender(fixtures) {
     // in one `min-w-min` box, so „Neue Aufgabe" and its bottom border are as wide as the table
     // instead of ending in mid-air as soon as the table is scrolled. `offsetWidth`, never
     // `scrollWidth` — the add row's content is short, and the question is how wide its *box* is.
-    await n.goto(`${UI}/#/project/1`);
+    await n.goto(`${UI}/#/p/1`);
     await n.reload();
     await ready(n);
-    await shown(n.locator('div.overflow-x-auto table tbody tr'));
+    await shown(n.locator('[data-tile="aufgaben"] div.overflow-x-auto table tbody tr'));
     const box = await n.evaluate(() => {
-      const scroller = /** @type {HTMLElement | null} */ (document.querySelector('div.overflow-x-auto'));
+      const scroller = /** @type {HTMLElement | null} */ (document.querySelector('[data-tile="aufgaben"] div.overflow-x-auto'));
       const table = /** @type {HTMLElement | null} */ (scroller?.querySelector('table') ?? null);
       const addRow = /** @type {HTMLElement | null} */ (scroller?.querySelector('div.flex.items-center') ?? null);
       return {
@@ -174,7 +214,7 @@ export async function runRender(fixtures) {
   // The sweep's own control, one probe per verdict it has to reach — „0 offenders" is also what a
   // sweep that has quietly stopped matching anything reports.
   const probe = await windowContext(chrome, NARROW[0]);
-  const g = await open(probe, '/dashboard');
+  const g = await open(probe, '/');
 
   const wide = await sweepWithProbe(g, '<div id="probe-weit" style="width:3000px;height:8px"></div>');
   check(
@@ -259,8 +299,8 @@ export async function runRender(fixtures) {
   console.log('\nL2 · Ein Toast verdeckt kein offenes Menü (#175)');
   const macNarrow = NARROW.find((v) => v.width === 624) ?? NARROW[NARROW.length - 1];
   const tctx = await windowContext(chrome, macNarrow);
-  const tp = await open(tctx, '/project/1');
-  await pin(tp, menuToast.id, '/project/1');
+  const tp = await open(tctx, '/p/1');
+  await pin(tp, menuToast.id, '/p/1');
   await shown(tp.locator('div.overflow-x-auto table tbody tr[data-task-id]'));
 
   // A fresh 6 s undo toast, raised by deleting the *last* task so the top pills this loop opens keep
@@ -394,14 +434,14 @@ export async function runRender(fixtures) {
   console.log('\nM · Erledigte Zeilen: Strich, Grau und Farbe (WP-58, WP-62)');
   const statusCol = (await api('/custom-columns')).find((c) => c.kind === 'builtin' && c.key === 'status');
   const done = JSON.parse(statusCol?.options ?? '[]').find((o) => o.done)?.value ?? 'done';
-  const seven = await api('/tasks?project_id=7');
+  const seven = await api('/tasks?page_id=7');
   // Picked by their fixture properties rather than by id, so a renumbered demo fails loudly here
   // instead of asserting about whatever row happens to carry that number.
   const doneRow = seven.find((t) => t.status === done && (t.comment ?? '').includes('tc-'));
   const openRow = seven.find((t) => t.status !== done && (t.comment ?? '').includes('tc-'));
   const emptyRow = seven.find((t) => t.status === done && !t.due_date);
   check(
-    'die Fixture-Zeilen stehen auf #/project/7 (WP-58)',
+    'die Fixture-Zeilen stehen auf #/p/7 (WP-58)',
     !!doneRow && !!openRow && !!emptyRow,
     `erledigt ${doneRow?.id}, offen ${openRow?.id}, ohne Datum ${emptyRow?.id}`,
   );
@@ -412,7 +452,7 @@ export async function runRender(fixtures) {
   const doneId = doneRow?.id ?? 0;
   const doneTitle = doneRow?.title ?? '';
 
-  const h = await open(context, '/project/7');
+  const h = await open(context, '/p/7');
   await shown(h.locator('div.overflow-x-auto table tbody tr'));
   // One evaluate for every reading: two round trips can straddle a background refetch's
   // re-render and compare styles from different commits.
@@ -511,21 +551,21 @@ export async function runRender(fixtures) {
   // fix. Measured: the `.print-page` colours are 19 with the fix and 18 without.
   //
   // Two things decide *which* colour may carry that assertion, and both rule out the obvious one.
-  // The project-code badge is out because the header's `border-b-4` carries the same accent and a
+  // The page-code badge is out because the header's `border-b-4` carries the same accent and a
   // border prints under `economy` too. And the status-group pills are only unambiguous once the
-  // project has **no status**: `ProjectStatusPill` paints „In Progress" in exactly the shade its
-  // group heading uses (`DEFAULT_STATUS_OPTIONS`), and demo project 1 carries that status — so on
+  // page has **no status**: `StatusPill` paints „In Progress" in exactly the shade its group
+  // heading uses (`DEFAULT_STATUS_OPTIONS`), and demo page 1 carries that status — so on
   // the demo, half of this assertion is satisfiable by a pill in the header while the group
   // heading prints white on white. Hence the copied season and the one PATCH: in it each group
   // colour is painted **exactly once**, which pins the fill to the heading rather than merely
   // finding it somewhere on the sheet.
   console.log('\nN · Druckbögen als PDF (SHL-11, WP-62)');
   const P = scoped(sheets.id);
-  const stripped = await send('PATCH', P('/projects/1'), { status: null });
-  check('das Fixture-Projekt trägt keine Status-Pille mehr', stripped.body?.status === null, `HTTP ${stripped.status}`);
+  const stripped = await send('PATCH', P('/pages/1'), { status: null });
+  check('die Fixture-Seite trägt keine Status-Pille mehr', stripped.body?.status === null, `HTTP ${stripped.status}`);
 
-  const p1 = await open(context, '/dashboard');
-  await pin(p1, sheets.id, '/print/project/1');
+  const p1 = await open(context, '/');
+  await pin(p1, sheets.id, '/print/p/1');
   await p1.locator('.print-group-head').first().waitFor({ timeout: 10_000 });
   const ink = await p1.evaluate(() => {
     // Looked up once and kept: a fixture that lost its coloured runs must fail the one check
@@ -555,7 +595,7 @@ export async function runRender(fixtures) {
     ink.groups.length > 0 && ink.groups.every((c) => paintedTimes(paper, c) === 1),
     ink.groups.map((c) => `${c} ×${paintedTimes(paper, c)}`).join(' | '),
   );
-  // WP-62's document-sized fixture is project 1's description: a `tc-gruen` list item and a
+  // WP-62's document-sized fixture is page 1's notes: a `tc-gruen` list item and a
   // `**<u><span class="tc-rot">…</span></u>**` run, i.e. the nesting the serializer produces.
   check('die Schriftfarben auch (WP-62)', painted(paper, ink.rot) && painted(paper, ink.gruen), `${ink.rot} / ${ink.gruen}`);
 
@@ -574,16 +614,16 @@ export async function runRender(fixtures) {
   );
   await p1.close();
 
-  // The artist sheet's image, which is **not** an avatar: no demo artist sets `artists.image`, so
-  // what prints here are the two pictures in artist 1's note (WP-37 — one in a Zitat, one wrapped
-  // in a link), rendered inside `<header>` because `PrintHeader` takes the note as its children.
+  // The Künstler sheet's image, which is **not** an avatar: what prints here are the two pictures
+  // in page 21's notes (WP-37 — one in a Zitat, one wrapped in a link), rendered inside `<header>`
+  // because `PrintHeader` takes the notes as its children.
   //
   // „It printed" is asserted as an image XObject of the *stored* dimensions plus a `Do` that draws
   // it. Both halves are needed and neither may be loosened: a bare `/Subtype /Image` count is 4 on
   // a sheet with **no** picture at all, because Skia embeds colour emoji as bitmaps (📍 in the
   // events, 🚐 in the note), and `DCTDecode` would pin the assertion to this fixture being a JPEG.
   // The dimensions come from the DOM, so the check follows the fixture rather than repeating it.
-  const p2 = await open(context, '/print/artist/1');
+  const p2 = await open(context, '/print/p/21');
   await p2.locator('.print-page table').first().waitFor({ timeout: 10_000 });
   // An `<img>` that has not arrived yet leaves the layout intact and the paper empty, and
   // `printToPDF` will happily snapshot that — the one-run-in-ten failure mode this gate must not
@@ -619,13 +659,13 @@ export async function runRender(fixtures) {
   // asserted on the table above and not here: a done row never reaches paper at all. Read from the
   // same copied season the sheet is pinned to, so the count and the sheet cannot disagree about
   // which database they are describing.
-  const p3 = await open(context, '/dashboard');
-  await pin(p3, sheets.id, '/print/project/7');
+  const p3 = await open(context, '/');
+  await pin(p3, sheets.id, '/print/p/7');
   await p3.locator('.print-page table').first().waitFor({ timeout: 10_000 });
   // Section headings are CSS-uppercased, so `innerText` says „AUFGABEN (1 OFFEN)" — a
   // case-sensitive match here finds nothing on a sheet that is counting correctly.
   const sheetText = (await p3.locator('.print-page').innerText()).toLowerCase();
-  const openCount = (await api(P('/tasks?project_id=7'))).filter((t) => t.status !== done).length;
+  const openCount = (await api(P('/tasks?page_id=7'))).filter((t) => t.status !== done).length;
   check(
     `der Bogen zählt „(${openCount} offen)“`,
     sheetText.includes(`(${openCount} offen)`),
@@ -655,8 +695,8 @@ export async function runRender(fixtures) {
   // paint order: content is emitted in DOM order, so „nothing before it on its page" means it
   // heads that page, and „n text runs after it" is how much of its group came along.
   console.log('\nN2 · Der Gruppenkopf am Seitenumbruch');
-  const p4 = await open(context, '/dashboard');
-  await pin(p4, pageBreak.seasonId, `/print/project/${pageBreak.project.id}`);
+  const p4 = await open(context, '/');
+  await pin(p4, pageBreak.seasonId, `/print/p/${pageBreak.page.id}`);
   await p4.locator('.print-group-head').first().waitFor({ timeout: 10_000 });
   const heads = await p4.evaluate(() =>
     Array.from(document.querySelectorAll('.print-group-head span')).map((s) => ({
@@ -728,10 +768,10 @@ export async function runRender(fixtures) {
   // sheet really was a one-way door.
   //
   // **Why N and N2 could not see it.** Both `pin()` a window straight onto `#/print/…` and then
-  // read the bytes; nothing in this file had ever walked *in* through the link on the page or
-  // tried to walk out again. So this case is the walk, in both directions and on both sheets, and
-  // the assertion is the URL on the other side: the page the sheet belongs to, never the start
-  // page — `PrintFallback`'s „Zur Startseite" is the error case and stays what it is.
+  // read the bytes; nothing in this file had ever walked *in* through the page bar's „Ein-Pager"
+  // or tried to walk out again. So this case is the walk, in both directions, on a Projekt and on
+  // a Künstler page, and the assertion is the URL on the other side: the page the sheet belongs
+  // to, never the start page — `PrintFallback`'s „Zur Startseite" is the error case.
   //
   // The paper half is the other property the control has to keep: it is `no-print`, and a button
   // printed onto a handout is exactly what that class exists to prevent. Asserted by *marking*
@@ -739,50 +779,51 @@ export async function runRender(fixtures) {
   // Tailwind shades — `bg-neutral-900` is also the sheet's body text, so „is it in the bytes"
   // would be answered by every line of it.
   console.log('\nN3 · Der Weg auf den Bogen und wieder herunter (WP-71)');
-  const p5 = await open(context, '/project/1');
-  await clickIfThere(p5.getByRole('link', { name: /Ein-Pager/ }));
-  const onProjectSheet = await until(() => p5.url(), (u) => u.endsWith('#/print/project/1'), 8000);
+  const taskRows = (page) => tile(page, 'aufgaben').locator('div.overflow-x-auto table tbody tr');
+  const p5 = await open(context, '/p/1');
+  await clickIfThere(p5.locator('[data-print-page]'));
+  const onProjectSheet = await until(() => p5.url(), (u) => u.endsWith('#/print/p/1'), 8000);
   const projectSheet = await shown(p5.locator('.print-page'));
   check(
-    'die Projektseite führt über ihren eigenen Link auf den Bogen',
-    onProjectSheet.endsWith('#/print/project/1') && projectSheet,
+    'die Projektseite führt über ihren „Ein-Pager“ auf den Bogen',
+    onProjectSheet.endsWith('#/print/p/1') && projectSheet,
     onProjectSheet,
   );
   const backLink = p5.getByRole('link', { name: /^Zurück/ });
   check('der Bogen trägt einen Weg zurück', await shown(backLink));
   await clickIfThere(backLink);
-  const backOnProject = await until(() => p5.url(), (u) => u.endsWith('#/project/1'), 8000);
+  const backOnProject = await until(() => p5.url(), (u) => u.endsWith('#/p/1'), 8000);
   // The table, not just the URL: a hash that changed while nothing rendered is the shape a broken
-  // back link would have, and this page is one of the three that has a task table (case L).
-  const projectPage = await shown(p5.locator('div.overflow-x-auto table tbody tr'));
+  // back link would have.
+  const projectPage = await shown(taskRows(p5));
   check(
     '…und er führt auf das Projekt zurück, nicht auf die Startseite',
-    backOnProject.endsWith('#/project/1') && projectPage,
+    backOnProject.endsWith('#/p/1') && projectPage,
     backOnProject,
   );
 
-  await p5.goto(`${UI}/#/artist/1`);
+  await p5.goto(`${UI}/#/p/21`);
   await p5.reload();
   await ready(p5);
-  await clickIfThere(p5.getByRole('link', { name: /Ein-Pager/ }));
-  const onArtistSheet = await until(() => p5.url(), (u) => u.endsWith('#/print/artist/1'), 8000);
+  await clickIfThere(p5.locator('[data-print-page]'));
+  const onArtistSheet = await until(() => p5.url(), (u) => u.endsWith('#/print/p/21'), 8000);
   check(
     'der Künstlerbogen ist genauso zu erreichen',
-    onArtistSheet.endsWith('#/print/artist/1') && (await shown(p5.locator('.print-page'))),
+    onArtistSheet.endsWith('#/print/p/21') && (await shown(p5.locator('.print-page'))),
     onArtistSheet,
   );
   await clickIfThere(p5.getByRole('link', { name: /^Zurück/ }));
-  const backOnArtist = await until(() => p5.url(), (u) => u.endsWith('#/artist/1'), 8000);
+  const backOnArtist = await until(() => p5.url(), (u) => u.endsWith('#/p/21'), 8000);
   check(
     '…und genauso wieder zu verlassen',
-    backOnArtist.endsWith('#/artist/1') && (await shown(p5.locator('div.overflow-x-auto table tbody tr'))),
+    backOnArtist.endsWith('#/p/21') && (await shown(taskRows(p5))),
     backOnArtist,
   );
 
   // Marked on the elements themselves, not on the row: both carry a `text-*` class of their own,
   // so a colour set on the container would be inherited by neither.
   const MARK = 'rgb(1, 254, 3)';
-  await p5.goto(`${UI}/#/print/artist/1`);
+  await p5.goto(`${UI}/#/print/p/21`);
   await p5.reload();
   await ready(p5);
   await p5.locator('.print-page table').first().waitFor({ timeout: 10_000 });
@@ -832,11 +873,11 @@ export async function runRender(fixtures) {
       };
     });
   const printCount = (page) => page.evaluate(() => /** @type {any} */ (window).__printed);
-  const p6 = await open(context, '/project/1', async (page) => {
+  const p6 = await open(context, '/p/1', async (page) => {
     await stubElectron(page);
     await watchPrint(page);
   });
-  await clickIfThere(p6.getByRole('link', { name: /Ein-Pager/ }));
+  await clickIfThere(p6.locator('[data-print-page]'));
   await shown(p6.locator('.print-page'));
   await clickIfThere(p6.getByRole('button', { name: 'Als PDF speichern' }));
   const pdfs = await until(
@@ -845,9 +886,9 @@ export async function runRender(fixtures) {
     5000,
   );
   // Read back from the API rather than written down here: the title *is* the proposed file name,
-  // so it has to be this project's own, and a renamed fixture must redden this line instead of
+  // so it has to be this page's own, and a renamed fixture must redden this line instead of
   // being what the expectation was copied from.
-  const printedProject = await api('/projects/1');
+  const printedProject = await api('/pages/1');
   const named = [printedProject.code, printedProject.name].filter(Boolean).join(' ');
   check(
     '„Als PDF speichern“ reicht den Titel des Bogens an die Bridge',
@@ -861,7 +902,7 @@ export async function runRender(fixtures) {
   // is „Als PDF speichern" — the degradation every bridge call in this app makes, and what keeps
   // the one label honest in both environments. No stub at all here, which is the state every other
   // case in this gate runs in.
-  const p7 = await open(context, '/print/project/1', watchPrint);
+  const p7 = await open(context, '/print/p/1', watchPrint);
   const controls = (await p7.locator('.print-page .no-print').innerText()).replace(/\s+/g, ' ').trim();
   check(
     'die Leiste des Bogens trägt genau „Zurück“ und „Als PDF speichern“ — „Drucken“ nicht mehr',
@@ -872,4 +913,91 @@ export async function runRender(fixtures) {
   const printed = await until(() => printCount(p7), (n) => n > 0, 5000);
   check('ohne Bridge bleibt der Druckdialog des Browsers die Rückfallebene', printed === 1, `${printed}×`);
   await p7.close();
+
+  // ======================================================================== N5 · the Ein-Pager
+  //
+  // A page prints as laid out — its Bereiche in reading order, a Notiz and a Links Bereich where
+  // they stand rather than in fixed sections — and „mit Unterseiten" every page below it after it,
+  // in the sidebar's order. The headings are matched by the titles the layout gives them; an
+  // untitled Bereich's heading is derived and only its position counts.
+  console.log('\nN5 · Der Ein-Pager mit Unterseiten');
+  const below = (await api('/pages'))
+    .filter?.((x) => x.parent_id === 21)
+    .sort((a, b) => a.sort_order - b.sort_order || a.id - b.id)
+    .map((x) => x.id);
+  const expectSheets = [21, ...(below ?? [])];
+  const p8 = await open(context, '/p/21');
+  await clickIfThere(p8.locator('[data-print-page]'));
+  const onBook = await until(() => p8.url(), (u) => u.endsWith('#/print/p/21'), 8000);
+  check(
+    '„Ein-Pager“ auf einer Seite mit Unterseiten druckt sie mit',
+    onBook.endsWith('#/print/p/21') && expectSheets.length > 1 && (await shown(p8.locator(`[data-print-sheets="${expectSheets.length}"]`))),
+    `${onBook} — erwartet ${expectSheets.length} Bögen`,
+  );
+  const toggle = p8.locator('[data-print-unterseiten]');
+  check('„mit Unterseiten“ ist vorab an', await toggle.isChecked().catch(() => false));
+  const sheetIds = await p8
+    .locator('[data-print-sheet]')
+    .evaluateAll((els) => els.map((el) => Number(el.getAttribute('data-print-sheet'))));
+  check('die Unterseiten folgen in der Reihenfolge des Seitenbaums', JSON.stringify(sheetIds) === JSON.stringify(expectSheets), sheetIds.join(' '));
+
+  const own = await layoutOf((x) => x, 21);
+  const reading = [...(own?.layout ?? [])].sort((a, b) => a.y - b.y || a.x - b.x);
+  // textContent, not innerText: the headings are CSS-uppercased.
+  const headings = await p8.locator('[data-print-sheet="21"] > section > h2').allTextContents();
+  check(
+    'der Bogen folgt der Lesereihenfolge der Seite — Notiz und Links an ihrem Platz',
+    reading.some((b) => b.kind === 'notiz' && b.title) &&
+      reading.some((b) => b.kind === 'links' && b.title) &&
+      headings.length === reading.length &&
+      reading.every((b, i) => !b.title || headings[i]?.startsWith(b.title)),
+    `${headings.join(' | ')} — Layout ${reading.map((b) => b.title ?? b.kind).join(' | ')}`,
+  );
+
+  await toggle.uncheck().catch(() => {});
+  check(
+    'ohne „mit Unterseiten“ steht nur die Seite selbst auf dem Bogen',
+    (await shown(p8.locator('[data-print-sheets="1"]'))) && (await p8.locator('[data-print-sheet]').count()) === 1 && (await p8.locator('[data-print-sheet="21"]').count()) === 1,
+  );
+  await p8.goto(`${UI}/#/print/p/1`);
+  await p8.reload();
+  await ready(p8);
+  check(
+    'eine Seite ohne Unterseiten bietet den Schalter gar nicht an',
+    (await shown(p8.locator('[data-print-sheets="1"]'))) && (await p8.locator('[data-print-unterseiten]').count()) === 0,
+  );
+  await p8.close();
+
+  // Without the columns every task would print as open under „Ohne Status", and the PDF is
+  // whatever is on screen when it is saved — so the sheet waits for them. Asserted with the
+  // sheet's own data already in, so the hold is the only thing keeping it back.
+  const columnsHeld = { release: /** @type {(v?: unknown) => void} */ (() => {}) };
+  const columnsGate = new Promise((r) => {
+    columnsHeld.release = r;
+  });
+  heldRoutes.push(columnsHeld);
+  /** @type {Promise<boolean>} */
+  let dataIn = Promise.resolve(false);
+  const p9 = await open(context, '/print/p/21', async (page) => {
+    dataIn = page
+      .waitForResponse((r) => /\/api\/print\/21(\?|$)/.test(r.url()) && r.ok(), { timeout: 15_000 })
+      .then(() => true)
+      .catch(() => false);
+    await page.route(
+      (url) => url.pathname === '/api/custom-columns',
+      async (route) => {
+        await columnsGate;
+        await route.continue().catch(() => {}); // the page may be gone by the time it is released
+      },
+    );
+  });
+  const arrived = await dataIn;
+  check(
+    'solange die Spalten fehlen, wartet der Bogen — seine Daten sind schon da',
+    arrived && (await p9.locator('[data-print-sheets]').count()) === 0,
+    arrived ? `${await p9.locator('[data-print-sheets]').count()} Bögen gezeigt` : 'Druckdaten nicht angekommen',
+  );
+  columnsHeld.release();
+  check('…und steht, sobald sie ankommen', await shown(p9.locator(`[data-print-sheets="${expectSheets.length}"]`)));
+  await p9.close();
 }

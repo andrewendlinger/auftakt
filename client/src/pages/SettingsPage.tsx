@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { NavLink, Outlet } from 'react-router-dom';
+import { NavLink, Outlet, useLocation, useMatch, useNavigate } from 'react-router-dom';
 import { api } from '../api/client';
 import type { CustomColumnOption, ReassignField, Season, WritableSettings } from '../api/types';
 import {
@@ -33,16 +33,15 @@ import { getWindowSeason } from '../lib/season';
 import {
   useErrorToast,
   useEventTypeOptions,
-  useEventWindowDays,
-  useGlobalColumns,
   useGuardedAction,
   useInvalidateAll,
   useLinkCategoryOptions,
   useOptionUsage,
-  useProjectStatusOptions,
+  usePageStatusOptions,
   useSeasons,
   useSeasonTerm,
   useSettings,
+  useTaskColumns,
   useTaskSort,
   useTaskStatsConfig,
 } from '../hooks';
@@ -58,15 +57,18 @@ import {
  */
 export function SettingsPage() {
   const term = useSeasonTerm();
+  // A template is arranged on the page grid, which needs a page's width.
+  const wide = useMatch('/einstellungen/typen') !== null;
   const tabs = [
     { to: 'aufgaben', label: 'Aufgaben & Übersicht' },
+    { to: 'typen', label: 'Seitentypen' },
     { to: 'kategorien', label: 'Kategorien' },
     { to: 'daten', label: `${term.singular} & Daten` },
     { to: 'hilfe', label: 'Programm & Hilfe' },
   ];
   return (
-    <div className="max-w-3xl space-y-8">
-      <Breadcrumbs trail={[{ label: 'Übersicht', to: '/dashboard' }, { label: 'Einstellungen' }]} />
+    <div className={`${wide ? 'max-w-[1180px]' : 'max-w-3xl'} space-y-8`}>
+      <Breadcrumbs trail={[{ label: 'Startseite', to: '/' }, { label: 'Einstellungen' }]} />
       <div className="space-y-4">
         <h1 className="text-2xl font-bold text-neutral-800">Einstellungen</h1>
         <nav className="flex flex-wrap gap-1">
@@ -117,11 +119,7 @@ function usePatchSettings(): (p: Partial<WritableSettings>) => Promise<boolean> 
     });
 }
 
-/**
- * Tab „Aufgaben & Übersicht": global columns, automatic sort rules, and the two windows the
- * Übersicht reads — task metrics and, since WP-54, the event window that used to sit with
- * the categories.
- */
+/** Tab „Aufgaben & Übersicht": the season's columns, automatic sort rules, and the task metrics. */
 export function SettingsTasksTab() {
   const { data: settings, isLoading, isError, refetch } = useSettings();
   const patch = usePatchSettings();
@@ -130,9 +128,18 @@ export function SettingsTasksTab() {
   // lands. `useTaskSort`'s write publishes the new array to the query cache first, so the second
   // click computes from it instead of from the array this render was built with (PGS-10).
   const taskSort = useTaskSort();
-  const [managingColumns, setManagingColumns] = useState(false);
+  const term = useSeasonTerm();
+  // A page's „Spalten" (`ColumnsDoor`) arrives with `state.columns`. The state is dropped once
+  // read, so a reload or Back onto this tab does not open the manager again.
+  const location = useLocation();
+  const navigate = useNavigate();
+  const doorOpened = !!(location.state as { columns?: boolean } | null)?.columns;
+  const [managingColumns, setManagingColumns] = useState(doorOpened);
+  useEffect(() => {
+    if (doorOpened) navigate(location.pathname, { replace: true, state: null });
+  }, [doorOpened, location.pathname, navigate]);
 
-  const globalCols = useGlobalColumns();
+  const columns = useTaskColumns();
 
   if (isLoading) return <Spinner />;
   // Settings have no "not found" case — they either load or they don't (PGS-05).
@@ -142,7 +149,7 @@ export function SettingsTasksTab() {
     );
   }
 
-  const userCols = globalCols.filter((c) => c.kind === 'custom');
+  const userCols = columns.filter((c) => c.kind === 'custom');
 
   return (
     <div className="space-y-8">
@@ -151,18 +158,13 @@ export function SettingsTasksTab() {
           Aufgaben-Spalten
         </SectionTitle>
         <p className="mt-1 text-xs text-neutral-400">
-          Zusätzliche <span className="font-medium">globale</span> Spalten, die in allen
-          Aufgaben-Tabellen erscheinen. Projektspezifische Spalten legst du auf der jeweiligen
-          Projektseite an.
+          Zusätzliche Spalten, die in allen Aufgaben-Bereichen der {term.singular} erscheinen.
         </p>
-        {/* Only the user's own columns: the query has no `kind` filter and ensureBuiltinColumns()
-            inserts every built-in with scope 'global', so this list used to name Status, Aufgabe,
-            Priorität, Fällig, Kommentar, Zuletzt bearbeitet and Erstellt am under copy calling
-            them extra columns the user added — and the empty state below could never render
-            (PGS-18). CustomColumnManager still gets the full list; it manages built-ins too. */}
+        {/* Only the user's own columns: the list also carries the built-ins, which are not
+            „zusätzlich" (PGS-18). CustomColumnManager still gets the full list. */}
         <p className="mt-2 text-sm text-neutral-500">
           {userCols.length === 0
-            ? 'Noch keine globalen Spalten angelegt.'
+            ? 'Noch keine eigenen Spalten angelegt.'
             : userCols.map((c) => c.name).join(', ')}
         </p>
       </Card>
@@ -180,8 +182,8 @@ export function SettingsTasksTab() {
       <Card className="p-5">
         <SectionTitle>Aufgaben-Übersicht</SectionTitle>
         <p className="mt-1 mb-3 text-xs text-neutral-400">
-          Welche Kennzahlen auf den Projekt- und Künstlerkarten sowie in der Übersicht angezeigt
-          werden, und ab wann eine fällige Aufgabe unter „Braucht Aufmerksamkeit“ auftaucht.
+          Welche Kennzahlen in den Statistik-Bereichen angezeigt werden, und ab wann eine fällige
+          Aufgabe unter „Braucht Aufmerksamkeit“ auftaucht.
         </p>
         {/* String(): the setting is a scalar, and the server stores every non-array value via
             String(v) — so the stored and returned shape is text, which is what the type says.
@@ -193,25 +195,8 @@ export function SettingsTasksTab() {
         />
       </Card>
 
-      {/* Moved here from the category tab in WP-54: it is a display window, not a category,
-          and this tab is now named for the Übersicht it feeds. It used to sit beside the
-          event types precisely to keep the two „Zeitfenster" fields off one screen — they
-          are on one screen now, so this card stays last and the two labels have to keep
-          naming what they window („Braucht Aufmerksamkeit" vs „Danach"). */}
-      <Card className="p-5">
-        <SectionTitle>Termine in der Übersicht</SectionTitle>
-        <p className="mt-1 mb-3 text-xs text-neutral-400">
-          Wie weit die Übersicht nach vorn schaut. Spätere Termine verschwinden dadurch nicht – sie
-          stehen darunter unter „Danach“, der Rest hinter „weitere anzeigen“. Termine ohne Datum
-          stehen immer ganz oben; Vergangenes steht auf der Künstler- und Projektseite.
-        </p>
-        {/* String(): scalar settings are stored via String(v) server-side, and `useEventWindowDays`
-            parses them back with Number() — same round trip as attention_window_days. */}
-        <EventWindowSetting onSave={(days) => patch({ event_window_days: String(days) })} />
-      </Card>
-
       {managingColumns && (
-        <CustomColumnManager columns={globalCols} onClose={() => setManagingColumns(false)} />
+        <CustomColumnManager columns={columns} onClose={() => setManagingColumns(false)} />
       )}
     </div>
   );
@@ -222,14 +207,11 @@ export function SettingsCategoriesTab() {
   const patch = usePatchSettings();
 
   const eventTypeOptions = useEventTypeOptions();
-  const projectStatusOptions = useProjectStatusOptions();
+  const pageStatusOptions = usePageStatusOptions();
   const linkCategoryOptions = useLinkCategoryOptions();
 
-  // Counted server-side over *every* row. The previous tally listed live events/projects/links,
-  // and crudRouter's default list hard-filters `deleted_at IS NULL` — so a category used only by
-  // a soft-deleted row read as unused, was deletable, and orphaned that row the moment it was
-  // restored from the Papierkorb 30 days later. The same hole existed during the initial-load
-  // window, where the `= []` default also read as „unused" (PGS-02).
+  // Counted server-side over every row, soft-deleted ones included — a category used only from
+  // the Papierkorb must not read as unused (PGS-02).
   const { usage, ready } = useOptionUsage();
 
   return (
@@ -252,19 +234,19 @@ export function SettingsCategoriesTab() {
       </Card>
 
       <Card className="p-5">
-        <SectionTitle>Projekt-Status</SectionTitle>
+        <SectionTitle>Seiten-Status</SectionTitle>
         <p className="mt-1 mb-3 text-xs text-neutral-400">
-          Auswahlmöglichkeiten für den Status eines Projekts, jeweils mit eigener Farbe. Umbenennen
-          ändert nur die Anzeige – bestehende Projekte behalten ihren Status.
+          Auswahlmöglichkeiten für den Status einer Seite, jeweils mit eigener Farbe. Umbenennen
+          ändert nur die Anzeige – bestehende Seiten behalten ihren Status.
         </p>
         <SelectOptionsSetting
-          options={projectStatusOptions}
-          usage={usage?.project_statuses ?? {}}
+          options={pageStatusOptions}
+          usage={usage?.page_statuses ?? {}}
           ready={ready}
-          field="project_status"
-          usageNoun={{ one: 'Projekt', many: 'Projekten' }}
+          field="page_status"
+          usageNoun={{ one: 'Seite', many: 'Seiten' }}
           addLabel="+ Status"
-          onSave={(v) => patch({ project_statuses: v })}
+          onSave={(v) => patch({ page_statuses: v })}
         />
       </Card>
 
@@ -711,10 +693,8 @@ function UpdateCard() {
 }
 
 /**
- * A „Zeitfenster" draft as a number, or null while it is empty or unparseable. Shared by both
- * window editors on this page — „Braucht Aufmerksamkeit" and „Termine in der Übersicht". Clamped
- * to the same [1, 365] `useTaskStatsConfig` and `useEventWindowDays` clamp on read, so a bad value
- * cannot escape at either end.
+ * A „Zeitfenster" draft as a number, or null while it is empty or unparseable. Clamped to the same
+ * [1, 365] `useTaskStatsConfig` clamps on read, so a bad value cannot escape at either end.
  */
 function parseWindowDays(draft: string): number | null {
   const n = Number(draft.trim());
@@ -818,59 +798,9 @@ function TaskStatsSetting({
 }
 
 /**
- * Editor for the „Nächste Termine" window. Same mechanics as the field above and for the same
- * reason: the draft is a *string*, clamped on blur and on save rather than per keystroke, because
- * clamping each keystroke wrote `''` back as 1 and appended the next digits to it (PGS-04).
- */
-function EventWindowSetting({ onSave }: { onSave: (windowDays: number) => Promise<unknown> }) {
-  const current = useEventWindowDays();
-  const [draft, setDraft] = useState<string>(() => String(current));
-  const [busy, setBusy] = useState(false);
-  useEffect(() => setDraft(String(current)), [current]);
-
-  const windowDays = parseWindowDays(draft);
-  const dirty = windowDays !== null && windowDays !== current;
-
-  const save = async () => {
-    setBusy(true);
-    try {
-      await onSave(windowDays ?? current);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <div className="space-y-4">
-      <div>
-        <Label>Zeitfenster bis „Danach“ (Tage)</Label>
-        <TextInput
-          type="number"
-          min={1}
-          max={365}
-          className="w-24"
-          invalid={windowDays === null}
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          onBlur={() => setDraft(String(windowDays ?? current))}
-          onKeyDown={onEnterKey(() => {
-            if (dirty && !busy) void save();
-          })}
-        />
-      </div>
-      <div className="flex justify-end">
-        <Btn variant="primary" onClick={save} disabled={busy || !dirty}>
-          Speichern
-        </Btn>
-      </div>
-    </div>
-  );
-}
-
-/**
- * The coloured-options editor for `event_types` / `project_statuses` (WP-I). Local draft state so
+ * The coloured-options editor for `event_types` / `page_statuses` (WP-I). Local draft state so
  * label/colour edits don't hit the server per keystroke — one PATCH on „Speichern", exactly like
- * the task-column editor. Removing a value still used by an event/project can never orphan data
+ * the task-column editor. Removing a value still used by an event/page can never orphan data
  * (the whole point of this WP): the rows are counted first and moved to a replacement category.
  * Renaming is free because `normalizeOptions` keeps each option's stored `value` stable and edits
  * only its label.

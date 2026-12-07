@@ -1,4 +1,4 @@
-import type { ColumnOverrides, CustomColumn, TaskSortRule } from '../api/types';
+import type { CustomColumn, TaskSortRule } from '../api/types';
 import { colId, columnVisible, customColId } from './taskColumns';
 
 /**
@@ -33,31 +33,20 @@ export type SortRuleState = 'active' | 'hidden' | 'gone';
  * A column you cannot see does not order the table (WP-32; docs/DECISIONS.md under that heading):
  * a rule is in effect only while its column is visible. Filtered, never rewritten, so showing the
  * column wakes the rule again. `manual` is exempt — it has no column to be hidden by.
- *
- * The caller's columns and `overrides` define the scope, since visibility belongs to the (column,
- * page) pair (WP-59): Settings asks about the global columns, a project table about its own, so the
- * same rule can be `'gone'` in one and `'active'` in the other. `columnVisible` is the one decider.
+ * `columnVisible` is the one decider.
  */
-export function sortRuleState(
-  id: string,
-  columns: CustomColumn[],
-  overrides: ColumnOverrides = {},
-): SortRuleState {
+export function sortRuleState(id: string, columns: CustomColumn[]): SortRuleState {
   if (id === MANUAL_SORT_ID) return 'active';
   // One lookup for both halves: `colId` yields the built-in key or `custom:<id>`, so an unknown
   // id — a deleted built-in, an imported rule for a column that never arrived — finds nothing.
   const col = columns.find((c) => colId(c) === id);
   if (!col) return 'gone';
-  return columnVisible(col, overrides) ? 'active' : 'hidden';
+  return columnVisible(col) ? 'active' : 'hidden';
 }
 
 /** The rules that actually order the table, in their configured order. Never mutates its input. */
-export function activeSortRules(
-  rules: TaskSortRule[],
-  columns: CustomColumn[],
-  overrides: ColumnOverrides = {},
-): TaskSortRule[] {
-  return rules.filter((r) => sortRuleState(r.id, columns, overrides) === 'active');
+export function activeSortRules(rules: TaskSortRule[], columns: CustomColumn[]): TaskSortRule[] {
+  return rules.filter((r) => sortRuleState(r.id, columns) === 'active');
 }
 
 /**
@@ -65,10 +54,8 @@ export function activeSortRules(
  * `custom_columns` row (docs/ARCHITECTURE.md), so a renamed built-in reads the same here as in the
  * table (CCL-18, TTU-20).
  *
- * An empty `columns` means „not loaded", not „all deleted" — `useGlobalColumns()` returns `[]` in
- * flight and on failure — so say nothing rather than report every rule `'gone'`. The one caller,
- * `TaskSortEditor`, passes no overrides on purpose: `task_sort` is season-wide, so this is the
- * season default's state, and `'hidden'` reads „sorts only where the column is shown".
+ * An empty `columns` means „not loaded", not „all deleted" — `useTaskColumns()` returns `[]` in
+ * flight and on failure — so say nothing rather than report every rule `'gone'`.
  */
 export function describeSortColumn(
   id: string,

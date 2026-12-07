@@ -1,17 +1,21 @@
-import { useState } from 'react';
-import { SectionTitle, Btn, DragHandle, EmptyState } from './ui';
+import { useState, type ReactNode } from 'react';
+import { Btn, DragHandle, EmptyState, HOVER_ACTIONS } from './ui';
 import { RecordFormModal, type FieldDef } from './fields';
 import { useListReorder } from '../lib/dragReorder';
+import { useFitCount } from '../lib/fitCount';
 import { api } from '../api/client';
-import type { Contact, ContactCreate } from '../api/types';
+import type { Contact, ContactUpdate, ID } from '../api/types';
+import type { ItemTarget } from './EventEditor';
 import { linkify } from '../lib/linkify';
 import { withAlpha } from '../lib/colors';
 import { InlineNotes } from './InlineNotes';
 import { ColorSwatchPicker } from './ColorSwatchPicker';
 import { PencilIcon, TrashIcon } from './icons';
-import { EditableLabel } from './EditableLabel';
-import type { LabelKey } from '../lib/labels';
-import { useInvalidateAll, useUndoableDelete, useUndoablePatch, resourceUndo } from '../hooks';
+import { useCurrentSeasonId, useInvalidateAll, useUndoableDelete, useUndoablePatch, resourceUndo } from '../hooks';
+
+/** Rolled-up rows past this collapse behind „alle N anzeigen". */
+const PREVIEW_ROWS = 8;
+import { RowMoveButton } from './page/MovePickers';
 
 const FIELDS: FieldDef[] = [
   { name: 'name', label: 'Name', required: true },
@@ -27,26 +31,34 @@ const FIELDS: FieldDef[] = [
  * all-optional target vacuously, so nothing at all would be checked. `?? ''` is unreachable —
  * `name` is `required: true` and RecordFormModal refuses to submit while it is blank.
  */
-function contactPayload(v: Record<string, string | null>): ContactCreate {
+function contactPayload(v: Record<string, string | null>): ContactUpdate & { name: string } {
   return { name: v.name ?? '', role: v.role, email: v.email, phone: v.phone };
 }
 
+/**
+ * A Kontakte Bereich's list: `contacts` are its own rows (editable, draggable); `rolledUp` are
+ * other pages' rows from „inkl. Unterseiten", read-only and chipped with their page. „+ Kontakt"
+ * lives in the Bereich's header, so `creating` is the caller's state.
+ */
 export function ContactList({
-  titleKey,
   contacts,
-  parent,
+  rolledUp = [],
+  target,
+  creating,
+  onCreatingDone,
+  pageChip,
 }: {
-  /** Heading id — the text itself lives in `lib/labels.ts` and is user-renameable. */
-  titleKey: LabelKey;
   contacts: Contact[];
-  /** Where a new contact hangs: exactly one id, or neither — the empty object is season-level (WP-47). */
-  parent: { artist_id?: number; project_id?: number };
+  rolledUp?: Contact[];
+  target: ItemTarget;
+  creating: boolean;
+  onCreatingDone: () => void;
+  pageChip?: (pageId: ID) => ReactNode;
 }) {
   const invalidate = useInvalidateAll();
   const undoablePatch = useUndoablePatch();
   const del = useUndoableDelete();
   const [editing, setEditing] = useState<Contact | null>(null);
-  const [creating, setCreating] = useState(false);
 
   const save = async (values: Record<string, string | null>) => {
     if (editing) {
@@ -58,11 +70,7 @@ export function ContactList({
       });
       return;
     }
-    await api.contacts.create({
-      ...contactPayload(values),
-      artist_id: parent.artist_id ?? null,
-      project_id: parent.project_id ?? null,
-    });
+    await api.contacts.create({ ...contactPayload(values), ...target });
     await invalidate();
   };
 
@@ -70,24 +78,29 @@ export function ContactList({
     await undoablePatch({ res: api.contacts, row: c, patch: { color }, label: 'Farbänderung' });
   };
 
-  // `contacts` is the whole list of one parent — `api.contacts.list` is filtered by exactly one of
-  // artist_id/project_id — so the renumbering `useListReorder` sends covers every row it may touch.
+  // Only the Bereich's own rows: a renumber of rolled-up rows would reorder another page's list.
   // No `canDrop`: unlike links, contacts are not rendered in groups, so every pairing is legal.
-  const drag = useListReorder(contacts, api.contacts.reorder);
+  const season = useCurrentSeasonId() ?? null;
+  const byId = new Map(contacts.map((c) => [c.id, c]));
+  const drag = useListReorder(contacts, api.contacts.reorder, undefined, (id) => {
+    const c = byId.get(id);
+    return c ? { v: 1, what: { kind: 'contact', id }, season, page_id: c.page_id, bereich_key: target.bereich_key, label: c.name } : null;
+  });
+  const [expanded, setExpanded] = useState(false);
+  const cappable = rolledUp.length > PREVIEW_ROWS;
+  const fit = useFitCount<HTMLUListElement>(PREVIEW_ROWS, cappable && !expanded);
+  const shownRolledUp = rolledUp.slice(0, fit.limit);
 
   return (
     <div>
-      <SectionTitle right={<Btn onClick={() => setCreating(true)}>+ Kontakt</Btn>}>
-        <EditableLabel k={titleKey} />
-      </SectionTitle>
-      {contacts.length === 0 ? (
+      {contacts.length === 0 && rolledUp.length === 0 ? (
         <EmptyState>Keine Kontakte.</EmptyState>
       ) : (
-        <ul className="space-y-1">
+        <ul ref={fit.ref} className="space-y-1">
           {contacts.map((c) => (
             <li
               key={c.id}
-              className={`group flex items-start gap-3 rounded-lg px-3 py-1.5 shadow-sm ring-1 ring-black/5 transition ${
+              className={`group relative flex items-start gap-3 rounded-lg px-3 py-1.5 shadow-sm ring-1 ring-black/5 transition ${
                 c.color ? 'border-l-4' : 'bg-white'
               } ${drag.isDropTarget(c.id) ? 'ring-2 ring-neutral-500' : ''} ${
                 drag.isDragging(c.id) ? 'opacity-40' : ''
@@ -120,8 +133,9 @@ export function ContactList({
                   />
                 </div>
               </div>
-              <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition group-hover:opacity-100">
+              <div className={HOVER_ACTIONS}>
                 <ColorSwatchPicker value={c.color} onChange={(color) => setColor(c, color)} />
+                <RowMoveButton req={{ what: { kind: 'contact', id: c.id }, page_id: c.page_id, bereich_key: target.bereich_key, label: c.name }} />
                 <Btn variant="ghost" title="Bearbeiten" onClick={() => setEditing(c)}>
                   <PencilIcon className="h-4 w-4" />
                 </Btn>
@@ -135,6 +149,31 @@ export function ContactList({
               </div>
             </li>
           ))}
+          {shownRolledUp.map((c) => (
+            <li key={c.id} className="flex items-start gap-3 rounded-lg bg-white px-3 py-1.5 shadow-sm ring-1 ring-black/5">
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-sm">
+                  <span className="font-medium text-neutral-800">{c.name}</span>
+                  {c.role && <span className="text-xs text-neutral-500">{c.role}</span>}
+                  {c.email && <span className="text-neutral-600">{linkify(c.email)}</span>}
+                  {c.phone && <span className="text-neutral-600">{c.phone}</span>}
+                </div>
+              </div>
+              {pageChip?.(c.page_id)}
+            </li>
+          ))}
+          {cappable && (expanded || shownRolledUp.length < rolledUp.length) && (
+            <li>
+              <button
+                type="button"
+                data-show-all
+                onClick={() => setExpanded((x) => !x)}
+                className="px-3 py-1 text-xs font-medium text-neutral-500 transition hover:text-neutral-800"
+              >
+                {expanded ? 'Weniger anzeigen' : `alle ${rolledUp.length} anzeigen`}
+              </button>
+            </li>
+          )}
         </ul>
       )}
 
@@ -145,7 +184,7 @@ export function ContactList({
           initial={editing ?? undefined}
           onSubmit={save}
           onClose={() => {
-            setCreating(false);
+            onCreatingDone();
             setEditing(null);
           }}
         />
