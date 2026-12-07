@@ -161,7 +161,7 @@ export async function runLanding(fixtures) {
   const lpRegistry = await api('/seasons');
   const lpStats = await api('/seasons/stats');
   // The predicate carries the tiles as well as the count: `Stat` renders „–" until `seasonStats`
-  // has answered, and a card read in that state reports three dashes for a season that has rows.
+  // has answered, and a card read in that state reports a dash for a season that has rows.
   const lpAllCards = await until(
     () => lpCards(lp),
     (c) => c.length === lpRegistry.seasons.length && c.every((x) => !x.stats.includes('–')),
@@ -217,17 +217,17 @@ export async function runLanding(fixtures) {
     lpTrio.every(
       (s, i) =>
         lpTrioCards[i]?.stats.join('/') ===
-        `${lpStats[s?.id]?.artists}/${lpStats[s?.id]?.projects}/${lpStats[s?.id]?.openTasks}`,
+        [...(lpStats[s?.id]?.types ?? []).map((t) => t.n), lpStats[s?.id]?.openTasks].join('/'),
     ),
     lpTrio.map((s, i) => `${s?.label}: ${lpTrioCards[i]?.stats.join('/')}`).join(' | '),
   );
   // The discriminator: a build that renders one season's numbers on every card passes the line
   // above wherever the seasons agree. 2027 is seeded *without* tasks (and without the page-tree
-  // fixtures 2026 has), so the three cards are three different rows — and the copy's third is 0.
+  // fixtures 2026 has), so the three cards are three different rows — and the copy's last is 0.
   check(
     'die kopierte Saison zeigt keine einzige offene Aufgabe, die volle schon — keine zwei Karten zeigen dieselben Zahlen',
-    lpC1?.stats[2] !== '0' &&
-      lpC2?.stats[2] === '0' &&
+    lpC1?.stats.at(-1) !== '0' &&
+      lpC2?.stats.at(-1) === '0' &&
       new Set(lpTrioCards.map((c) => c?.stats.join('/'))).size === 3,
     `${lpC1?.stats.join('/')} gegen ${lpC2?.stats.join('/')} gegen ${lpC3?.stats.join('/')}`,
   );
@@ -380,7 +380,7 @@ export async function runLanding(fixtures) {
     'die leere Saison dieses Laufs startet auf beiden Ersatztexten',
     lpOwnBefore?.subtitle === `Angelegt am ${lpDay(lpOwnSeason?.createdAt)}` &&
       lpOwnBefore?.period === 'Noch keine Termine' &&
-      lpOwnBefore?.stats.join('/') === '0/0/0',
+      lpOwnBefore?.stats.join('/') === '0',
     `${lpOwnBefore?.subtitle} · ${lpOwnBefore?.period} · ${lpOwnBefore?.stats.join('/')}`,
   );
   const lpCardEl = lp
