@@ -17,7 +17,9 @@ import { GlobalErrorSurface } from './components/GlobalErrorSurface';
 import { ToastProvider } from './components/Toast';
 import { UndoProvider } from './components/UndoProvider';
 import { LandingPage } from './pages/LandingPage';
+import { ArchivePage } from './pages/ArchivePage';
 import { NotFound } from './pages/NotFound';
+import { TrashPage } from './pages/TrashPage';
 import {
   SettingsPage,
   SettingsTasksTab,
@@ -189,8 +191,8 @@ createRoot(document.getElementById('root')!).render(
                       <Route path="daten" element={<SettingsDataTab />} />
                       <Route path="hilfe" element={<SettingsHelpTab />} />
                     </Route>
-                    <Route path="archiv" element={<ComingSoon what="Archiv" />} />
-                    <Route path="papierkorb" element={<ComingSoon what="Papierkorb" />} />
+                    <Route path="archiv" element={<ArchivePage />} />
+                    <Route path="papierkorb" element={<TrashPage />} />
                     <Route path="print/*" element={<ComingSoon what="Drucken" />} />
                     {/* Under Layout so the header navigation stays reachable from a dead link. */}
                     <Route path="*" element={<NotFound />} />

@@ -32,7 +32,7 @@ export function useShell(): ShellContext {
 }
 
 /**
- * The app frame: the dark top bar (sidebar toggle, brand, season switch, Saisons, Einstellungen),
+ * The app frame: the dark top bar (sidebar toggle, brand, season switch, Archiv, Papierkorb, Saisons, Einstellungen),
  * the page tree on the left, and the scrolling content on the right. The tree is read once here
  * and handed down, so the sidebar and the page view never disagree about it.
  */
@@ -67,6 +67,12 @@ export function Layout() {
         {/* Fixed page names, deliberately not `EditableLabel`: renaming the app's own
             navigation only obscures where a link leads. */}
         <nav className="ml-auto flex items-center gap-1">
+          <NavLink to="/archiv" className={navClass}>
+            Archiv
+          </NavLink>
+          <NavLink to="/papierkorb" className={navClass}>
+            Papierkorb
+          </NavLink>
           <NavLink to="/saisons" className={navClass}>
             Saisons
           </NavLink>
