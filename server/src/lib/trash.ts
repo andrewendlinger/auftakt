@@ -1,5 +1,5 @@
 import { PURGE_AFTER_DAYS } from '../db';
-import { KIND_META, findBereich, validateLayout, type Bereich } from './bereiche';
+import { KIND_META, findBereich, flatBereiche, validateLayout, type Bereich } from './bereiche';
 import { CHILD_EDGES, DELETE_ORDER, TABLE_TYPE, collect, type Collected } from './cascade';
 import { appendBereich, ensureVisible, getPage, layoutOf, writeLayout } from './pages';
 import { HttpError } from './query';
@@ -133,6 +133,18 @@ export function blockingPage(db: Database, batchId: number): { id: number; name:
   return page?.deleted_at ? { id: page.id, name: page.name } : null;
 }
 
+/** The batch's texts whose Notiz key a live text on the same page holds now. */
+function displacedTexts(db: Database, batchId: number): Array<{ id: number; page_id: number; bereich_key: string }> {
+  return db
+    .prepare(
+      `SELECT t.id, t.page_id, t.bereich_key FROM texts t
+        WHERE t.del_batch = ? AND EXISTS (SELECT 1 FROM texts o
+          WHERE o.page_id = t.page_id AND o.bereich_key = t.bereich_key AND o.deleted_at IS NULL)
+        ORDER BY t.id`,
+    )
+    .all(batchId) as Array<{ id: number; page_id: number; bereich_key: string }>;
+}
+
 /** Clear a batch's rows back to live and drop the batch — no layout work; `restoreBatch` is the user's restore. */
 export function untrash(db: Database, batchId: number): Record<string, number> {
   const counts: Record<string, number> = {};
@@ -158,7 +170,8 @@ function dropEmptyBatches(db: Database, ids: Iterable<number>): void {
  * page. A batch carrying a Bereich (a removed Bereich, a trashed text or link list) puts it back
  * into its page's layout — into its Gruppe if that still exists, under a new key if the page
  * meanwhile uses the old one (the batch's rows follow). Rows that come back to a page lacking a
- * Bereich of their kind get one appended, so a restore never brings back something invisible.
+ * Bereich of their kind get one appended, so a restore never brings back something invisible; a
+ * text whose Notiz holds a newer one since gets a Notiz of its own.
  */
 export function restoreBatch(db: Database, batchId: unknown): { restored: Record<string, number>; bereich: { page_id: number; key: string } | null } {
   const batch = getBatch(db, batchId);
@@ -189,7 +202,9 @@ export function restoreBatch(db: Database, batchId: unknown): { restored: Record
       if (b.title) titles.set(b.key, b.title);
       const layout = layoutOf(db, getPage(db, pageId)!);
       const present = findBereich(layout, b.key);
-      if (present?.b.kind === b.kind) {
+      // A Notiz that meanwhile holds a newer text cannot take this one back: one text per Notiz.
+      const occupied = b.kind === 'notiz' && !!db.prepare('SELECT 1 FROM texts WHERE page_id = ? AND bereich_key = ? AND deleted_at IS NULL').get(pageId, b.key);
+      if (present?.b.kind === b.kind && !occupied) {
         bereich = { page_id: pageId, key: b.key };
       } else {
         const group = note.group ? findBereich(layout, note.group) : undefined;
@@ -215,6 +230,22 @@ export function restoreBatch(db: Database, batchId: unknown): { restored: Record
         }
       }
       touched.add(pageId);
+    }
+
+    // A text whose Notiz holds a newer one since comes back in a Notiz of its own, under the title
+    // it had — never stuck in the Papierkorb behind the one-text-per-Notiz key.
+    for (const t of displacedTexts(db, batch.id)) {
+      const holder = flatBereiche(layoutOf(db, getPage(db, t.page_id)!)).find((x) => x.key === t.bereich_key && x.kind === 'notiz');
+      const title = titles.get(t.bereich_key) ?? holder?.title;
+      const { placed } = appendBereich(
+        db,
+        t.page_id,
+        { key: t.bereich_key, kind: 'notiz', x: 0, w: KIND_META.notiz.w, y: 0, ...(title ? { title } : {}) },
+        { exceptBatch: batch.id },
+      );
+      db.prepare('UPDATE texts SET bereich_key = ? WHERE id = ?').run(placed.key, t.id);
+      if (title) titles.set(placed.key, title);
+      bereich ??= { page_id: t.page_id, key: placed.key };
     }
 
     const restored = untrash(db, batch.id);

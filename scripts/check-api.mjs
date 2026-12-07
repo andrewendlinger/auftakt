@@ -1062,6 +1062,23 @@ try {
     const parked = (await ok('GET', '/deleted')).find((b) => b.id === single.batch);
     check('a batch a live row still references shows no purge date', parked?.purge_at === null, JSON.stringify(parked));
     check('…and „Endgültig löschen" names what it takes with it', parked?.destroys.task === 2, JSON.stringify(parked?.destroys));
+    // One text per Notiz: one trashed while a newer one took its place comes back beside it.
+    const noted = await projectPage(artist.id, 'Notiz-Wechsel');
+    const older = await ok('POST', '/texts', { page_id: noted.id, bereich_key: 'notiz1', body: '<p>alt</p>' });
+    const olderGone = await ok('DELETE', `/texts/${older.id}`);
+    await ok('POST', '/texts', { page_id: noted.id, bereich_key: 'notiz1', body: '<p>neu</p>' });
+    const beside = await req('POST', `/trash/${olderGone.batch}/restore`);
+    const notes = JSON.parse((await ok('GET', `/pages/${noted.id}`)).layout ?? '[]').filter((b) => b.kind === 'notiz');
+    const textOf = async (key) => (await ok('GET', `/texts?page_id=${noted.id}`)).find((t) => t.bereich_key === key)?.body;
+    check('a text whose Notiz has a newer one comes back in a Notiz of its own', beside.status === 200 && beside.body.bereich?.key !== 'notiz1' && (await textOf(beside.body.bereich?.key)) === '<p>alt</p>', `${beside.status} ${JSON.stringify(beside.body)}`);
+    check('…titled like the one it left, which keeps the newer text', notes.find((b) => b.key === beside.body.bereich?.key)?.title === 'Technik & Ablauf' && (await textOf('notiz1')) === '<p>neu</p>', JSON.stringify(notes));
+    const removedNote = await ok('DELETE', `/pages/${noted.id}/bereiche/notiz1`, { entries: 'delete' });
+    const layoutNow = JSON.parse((await ok('GET', `/pages/${noted.id}`)).layout ?? '[]');
+    await ok('PATCH', `/pages/${noted.id}`, { layout: [...layoutNow, { key: 'notiz1', kind: 'notiz', x: 0, w: 7, y: 20 }] });
+    await ok('POST', '/texts', { page_id: noted.id, bereich_key: 'notiz1', body: '<p>neuer</p>' });
+    const backBeside = await req('POST', `/trash/${removedNote.batch}/restore`);
+    check('…the same for a removed Notiz whose key a new one took', backBeside.status === 200 && backBeside.body.bereich?.key !== 'notiz1' && (await textOf(backBeside.body.bereich?.key)) === '<p>neu</p>' && (await textOf('notiz1')) === '<p>neuer</p>', `${backBeside.status} ${JSON.stringify(backBeside.body)}`);
+
     const purged = await ok('DELETE', `/trash/${single.batch}`);
     check('a purge destroys the batch and what still references it', purged.removed.task === 2, JSON.stringify(purged));
     check('…gone from every list', (await ok('GET', `/tasks?page_id=${artist.id}`)).every((t) => t.title !== 'bleibt lebendig'));
