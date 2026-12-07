@@ -1,4 +1,4 @@
-import type { Bereich, BereichKind, ContentKind } from '../api/types';
+import type { Bereich, BereichKind, ContentKind, ID } from '../api/types';
 import { flatBereiche, isContentKind, placementKey, readingOrder } from './bereiche';
 import { flow, ranks, shortestFit, type Item } from './gridLayout';
 
@@ -266,4 +266,18 @@ export function holdingCounts(
   const notes = new Set(flatBereiche(layout).filter((b) => b.kind === 'notiz').map((b) => b.key));
   for (const t of texts) if (notes.has(t.bereich_key) && (t.body ?? '').trim()) add(t.bereich_key);
   return out;
+}
+
+/**
+ * The toast after „Als Vorlage für alle …": what the server did beyond the template — followers
+ * it froze because the new template would hide their entries, and pages with an own layout that
+ * now equals it and follow it again (the adopting page itself is not news).
+ */
+export function adoptionMessage(base: string, result: { frozen: readonly ID[]; collapsed: readonly ID[] }, pageId: ID): string {
+  const parts: string[] = [];
+  const frozen = result.frozen.length;
+  if (frozen) parts.push(`${frozen === 1 ? 'eine Seite behält' : `${frozen} Seiten behalten`} ihr Layout, weil sonst Einträge verschwänden`);
+  const again = result.collapsed.filter((id) => id !== pageId).length;
+  if (again) parts.push(`${again === 1 ? 'eine Seite folgt' : `${again} Seiten folgen`} ihr wieder`);
+  return parts.length ? `${base} — ${parts.join(', ')}` : base;
 }

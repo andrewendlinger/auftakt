@@ -40,7 +40,8 @@ import {
 } from './lib/taskStats';
 import { useToast } from './components/Toast';
 import { useUndo } from './components/UndoProvider';
-import type { Page, PagePlace, TreePage } from './api/types';
+import type { Page, PagePlace, TemplateAdoption, TreePage } from './api/types';
+import { adoptionMessage } from './lib/arrange';
 import type { ItemKind } from './lib/dragPayload';
 import { queueWrite } from './lib/pending';
 
@@ -1393,16 +1394,23 @@ export function useAdoptTemplate(): (typeId: ID, pageId: ID, message: string) =>
     async (typeId: ID, pageId: ID, message: string) => {
       const adopt = async () => {
         try {
-          return (await api.types.adopt(typeId, pageId)).token;
+          return await api.types.adopt(typeId, pageId);
         } finally {
           await invalidate();
         }
       };
-      let token = '';
+      let result: TemplateAdoption | null = null;
       const ok = await guard('Die Vorlage konnte nicht übernommen werden.', async () => {
-        token = await adopt();
+        result = await adopt();
       });
-      if (ok) tokenUndo({ label: 'Vorlage übernehmen', message, token, redo: adopt });
+      const done = result as TemplateAdoption | null;
+      if (ok && done)
+        tokenUndo({
+          label: 'Vorlage übernehmen',
+          message: adoptionMessage(message, done, pageId),
+          token: done.token,
+          redo: async () => (await adopt()).token,
+        });
       return ok;
     },
     [guard, invalidate, tokenUndo],

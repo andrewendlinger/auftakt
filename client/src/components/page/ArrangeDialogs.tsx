@@ -488,7 +488,7 @@ export function AdoptTemplateDialog({
             {followers.length
               ? `${followers.length} ${followers.length === 1 ? 'Seite folgt' : 'Seiten folgen'} der Vorlage und ${
                   followers.length === 1 ? 'bekommt' : 'bekommen'
-                } das neue Layout sofort:`
+                } das neue Layout sofort, sofern dabei keine Einträge verschwinden:`
               : 'Keine andere Seite folgt gerade der Vorlage.'}
           </div>
           <div className="flex flex-wrap gap-1">{followers.map(chip)}</div>
@@ -503,7 +503,8 @@ export function AdoptTemplateDialog({
           </div>
         )}
         <p className="text-xs text-neutral-400">
-          Eine Seite, auf der das neue Layout Einträge verstecken würde, behält ihr bisheriges. Texte gehören der jeweiligen Seite und bleiben.
+          Eine Seite, auf der das neue Layout Einträge verstecken würde, behält ihr bisheriges — der Hinweis danach sagt, wie viele. Texte
+          gehören der jeweiligen Seite und bleiben.
         </p>
       </div>
     </Modal>

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { Bereich } from '../api/types';
 import {
   addToGroup,
+  adoptionMessage,
   freeColumn,
   freshKey,
   holdingCounts,
@@ -159,5 +160,20 @@ describe('removing a Bereich (SPEC §1)', () => {
     const r = removalOf(withLinks, 'grp', counts)!;
     expect(r.held.map((h) => h.part.key)).toEqual(['lnk', 'not']);
     expect(r.canMove).toBe(false);
+  });
+});
+
+describe('adoptionMessage', () => {
+  const base = 'Vorlage für alle Projekte übernommen';
+  it('says nothing more when the server only swapped the template', () => {
+    expect(adoptionMessage(base, { frozen: [], collapsed: [5] }, 5)).toBe(base);
+  });
+  it('names frozen followers and pages that follow again, not the adopting page', () => {
+    expect(adoptionMessage(base, { frozen: [2, 3], collapsed: [5, 9] }, 5)).toBe(
+      `${base} — 2 Seiten behalten ihr Layout, weil sonst Einträge verschwänden, eine Seite folgt ihr wieder`,
+    );
+    expect(adoptionMessage(base, { frozen: [2], collapsed: [] }, 5)).toBe(
+      `${base} — eine Seite behält ihr Layout, weil sonst Einträge verschwänden`,
+    );
   });
 });
