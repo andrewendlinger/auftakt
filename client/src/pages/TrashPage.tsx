@@ -128,7 +128,13 @@ export function TrashPage() {
                 <div className="min-w-0 flex-1 basis-48">
                   <div className="text-sm font-medium text-neutral-800">
                     {batchTitle(b, types)}
-                    {contents && <span className="ml-1.5 font-normal text-neutral-500">{contents}</span>}
+                    {/* A real space, so copied or read-aloud text keeps the two apart; the margin tops it up to the old gap. */}
+                    {contents && (
+                      <>
+                        {' '}
+                        <span className="ml-0.5 font-normal text-neutral-500">{contents}</span>
+                      </>
+                    )}
                   </div>
                   <div className="mt-0.5 text-xs text-neutral-500">
                     {on && (

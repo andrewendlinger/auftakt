@@ -1317,8 +1317,6 @@ in `scripts/check-browser/browser.mjs`; call the helper rather than re-deriving 
   taken before the drop: by then `[data-page-drag]` is the parent's header. Watch for „nicht
   gefunden" and the stale-data toast with a `MutationObserver` (a flash between two reads is the
   failure), and read it once every request about the page has its answer.
-- **A Papierkorb entry's title and its count are two spans a margin apart** — `innerText` reads
-  „Duo Morgenrot“mit 1 Unterseite…, with no space. Match with `\s*`.
 - **The undo of a move is the toast's, and the toast has six seconds** (`toast` in
   `browser.mjs`): between the toast appearing and its „Rückgängig", read only the server.
 

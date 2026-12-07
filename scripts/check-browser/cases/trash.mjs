@@ -44,16 +44,16 @@ export async function runTrash(fixtures) {
     `${ids} / ${seeded.map((b) => b.id)}`,
   );
   const f4 = await row(morgenrot).innerText().catch(() => '');
-  // The title and its count are two spans a margin apart: no space between them in `innerText`.
+  // A real space between the title and its count: copied or read aloud, they stay two phrases.
   check(
     'BS: a page batch leads with its type’s icon and counts what it took along (F4)',
-    f4.includes('🎤') && /Künstler „Duo Morgenrot“\s*mit 1 Unterseite und 4 Einträgen/.test(f4),
+    f4.includes('🎤') && f4.includes('Künstler „Duo Morgenrot“ mit 1 Unterseite und 4 Einträgen'),
     f4.replace(/\n/g, ' | '),
   );
   const task54 = await row(afterparty).innerText().catch(() => '');
   check(
     '…an item batch with its glyph, its subtasks, and the page it was on',
-    task54.includes('☑') && /Aufgabe „Afterparty-Bar planen“\s*mit 1 Unteraufgabe/.test(task54) && task54.includes('auf „Late-Night-Set“'),
+    task54.includes('☑') && task54.includes('Aufgabe „Afterparty-Bar planen“ mit 1 Unteraufgabe') && task54.includes('auf „Late-Night-Set“'),
     task54.replace(/\n/g, ' | '),
   );
   const purgeLine = (b) => row(b).locator('[data-purge-line]').innerText().catch(() => '');
