@@ -366,7 +366,9 @@ check('a link list with no unkeyed links beside it takes the template\'s Links s
 check('…titled after the list, its links still keyed to it', bruno[3].title === 'Rider' && homeOf('links', 11)?.bereich_key === 'cs5');
 const p2 = layoutOf(A, 2);
 check('a link list beside unkeyed links is appended instead (the trashed Projekt, ready for its restore)',
-  shape(p2) === `${shape(pT)} cs8:notiz@0/12 cs9:links@0/12`, shape(p2));
+  shape(p2) === `${shape(pT)} cs9:links@0/12`, shape(p2));
+check('…its own text, not named like the slot, fills the slot under its own title',
+  one(A, 'SELECT bereich_key FROM texts WHERE id = 8').bereich_key === 'notiz1' && p2[0].title === 'Ablauf', json(p2[0]));
 
 const rootLayout = layoutOf(A, 8);
 check('the root: the template, its own text, and a Kontakte for its season contacts (half and full as today)',
@@ -990,9 +992,50 @@ console.log('\n── 15. The Projekt text slot');
   const keys = [6, 20, 7, 21, 22, 23, 24].map(key);
   check('every text under a recurring name is keyed into its Notiz', json(keys) === json(['notiz1', 'notiz3', 'notiz1', 'notiz2', 'notiz3', 'notiz2', 'notiz1']), json(keys));
   check('pages whose texts all sit in the template follow it', ['project:1', 'project:3'].every((o) => one(db, 'SELECT layout FROM pages WHERE origin = ?', o)?.layout === null));
-  check('a second text under a slot\'s name is the page\'s own: appended, so the page has its own layout',
-    key(25) === 'cs25' && shape(layoutOf(db, 5)) === `${shape(tpl)} cs25:notiz@0/12`, shape(layoutOf(db, 5)));
-  check('report: three names made Notizen, seven live texts in them', report?.cutover.slots.projekt === 3 && report?.cutover.slotTexts === 7, json(report?.cutover.slots));
+  const gamma = layoutOf(db, 5);
+  check('a second text under a slot\'s name fills the slot the page has no text for, under its own title',
+    key(25) === 'notiz3' && shape(gamma) === shape(tpl) && gamma[2].title === 'Catering', json(gamma.map((b) => b.title ?? null)));
+  check('report: three names made Notizen, seven live texts in them by name, one by filling',
+    report?.cutover.slots.projekt === 3 && report?.cutover.slotTexts === 7 && report?.cutover.slotsFilled === 1, json(report?.cutover.slots));
+  db.close();
+}
+
+// Six live Projekte: „Technik" on three (half), „Rider" on two (less), Gamma's only text is a
+// Rider, project 11 has a Rider and a „Presse", project 12 no text at all.
+console.log('\n── 15b. Who gets the text slot');
+{
+  const file = freshFile('slot-fill.db');
+  {
+    const raw = lib.openDb(file);
+    raw.exec(`
+      INSERT INTO projects (id, artist_id, code, name) VALUES (10, 1, 'A3', 'Delta'), (11, 1, 'A4', 'Epsilon'), (12, 1, 'A5', 'Zeta');
+      INSERT INTO custom_sections (id, artist_id, project_id, name, type, value, sort_order) VALUES
+        (30, NULL, 10, 'Technik', 'text', 'a', 0),
+        (31, NULL, 5, 'Rider', 'text', 'b', 0),
+        (32, NULL, 11, 'Rider', 'text', 'c', 0),
+        (33, NULL, 11, 'Presse', 'text', 'd', 1);
+    `);
+    raw.close();
+  }
+  const { db, report } = openV2(file);
+  const tpl = JSON.parse(one(db, "SELECT template FROM page_types WHERE key = 'projekt'").template);
+  const notes = tpl.filter((b) => b.kind === 'notiz').map((b) => `${b.key}:${b.title}`).join();
+  check('a name on half the Projekt pages names the slot; a pair on fewer does not join the template', notes === 'notiz1:Technik', notes);
+  const key = (id) => one(db, 'SELECT bereich_key FROM texts WHERE id = ?', id)?.bereich_key;
+  const gamma = layoutOf(db, 5);
+  check('a page whose only text has another name puts it in the slot, under its own title',
+    key(31) === 'notiz1' && shape(gamma) === shape(tpl) && gamma[0].title === 'Rider', json(gamma[0]));
+  const eps = layoutOf(db, 11);
+  check('a page with two such texts: the first fills the slot, the second is appended',
+    key(32) === 'notiz1' && eps[0].title === 'Rider' && key(33) === 'cs33' && shape(eps) === `${shape(tpl)} cs33:notiz@0/12`, shape(eps));
+  const follows = (id) => one(db, 'SELECT layout FROM pages WHERE id = ?', id)?.layout === null;
+  check('pages with the slot\'s name, and a page with no text at all, follow the template', [1, 3, 10, 12].every(follows) && !follows(5) && !follows(11));
+  const emptySlots = rows(db, "SELECT p.id FROM pages p JOIN page_types t ON t.id = p.type_id AND t.key = 'projekt' WHERE p.deleted_at IS NULL")
+    .filter((r) => flatList(layoutOf(db, r.id)).some((b) => b.kind === 'notiz' && !one(db, 'SELECT 1 AS n FROM texts WHERE page_id = ? AND bereich_key = ? AND deleted_at IS NULL', r.id, b.key)))
+    .map((r) => r.id);
+  check('an empty Notiz only where the page has no text', json(emptySlots) === json([12]), json(emptySlots));
+  check('report: one name made a Notiz, three texts in it by name, two by filling',
+    report?.cutover.slots.projekt === 1 && report?.cutover.slotTexts === 3 && report?.cutover.slotsFilled === 2, json(report?.cutover));
   db.close();
 }
 

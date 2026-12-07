@@ -7,7 +7,11 @@ import { V1_LABEL_DEFAULTS, V1_SPECS, type V1PageKind } from './translateLayout'
  * onto its type's new template. `translateLayout` first says what each page shows today; this
  * step keeps of that only what the template has no Bereich for — the page's own texts and link
  * lists, and items of a kind the template lacks — appended below the template in today's order.
- * Views the template lacks (Statistik, roll-ups) go; „+ Bereich" brings them back. Pure.
+ * Views the template lacks (Statistik, roll-ups) go; „+ Bereich" brings them back.
+ *
+ * The Projekt text slot takes a name on at least half of the season's Projekt pages; a page
+ * without that name puts its first own text there instead, under its own title, so no page shows
+ * an empty slot while a text of its own sits below. Pure.
  */
 
 type PageType = BuiltinType['key'];
@@ -51,10 +55,12 @@ export interface CutoverReport {
   titles: Record<PageType, { dropped: number; kept: number }>;
   /** Renamed headings no Bereich carries any more. */
   renamesLost: number;
-  /** Recurring text names made template Notizen (0: the slot is „Notizen"), and live texts in them. */
+  /** Text names made template Notizen (0: the slot is „Notizen"); live texts in them by name. */
   slots: Record<PageType, number>;
   slotTexts: number;
-  /** Names on ≥ 2 live pages of a type whose template has no text slot — they stay per page. */
+  /** Live texts that filled a slot their page had no text of that name for, keeping their title. */
+  slotsFilled: number;
+  /** Names that would qualify for a slot on a type whose template has none — they stay per page. */
   recurringWithoutSlot: Record<PageType, number>;
   /** Link lists that took their page's otherwise empty Links slot. */
   listsInSlot: Record<PageType, number>;
@@ -114,7 +120,8 @@ export function cutoverTemplate(type: PageType, labels: ReadonlyMap<string, stri
 }
 
 /**
- * Names on ≥ 2 pages, the most common first (it takes the slot), the others in their most common
+ * Names on ≥ 2 pages and on at least half of them — a name on fewer would leave the slot empty on
+ * most pages — the most common first (it takes the slot), the others in their most common
  * relative order: a name goes before another when it does so on more of the pages carrying both;
  * ranked by how many others it goes before, ties by first appearance. Each shown in its most
  * common spelling.
@@ -136,7 +143,7 @@ function recurringNames(pages: ReadonlyArray<readonly string[]>): Array<{ key: s
     });
     return at;
   });
-  const names = [...pagesWith].filter(([, c]) => c >= 2).map(([n]) => n);
+  const names = [...pagesWith].filter(([, c]) => c >= 2 && c * 2 >= pages.length).map(([n]) => n);
   if (!names.length) return [];
   const before = (a: string, b: string): boolean => {
     let ab = 0;
@@ -171,6 +178,7 @@ export function cutover(input: CutoverInput): CutoverResult {
     renamesLost: 0,
     slots: { festival: 0, kuenstler: 0, projekt: 0 },
     slotTexts: 0,
+    slotsFilled: 0,
     recurringWithoutSlot: { festival: 0, kuenstler: 0, projekt: 0 },
     listsInSlot: { festival: 0, kuenstler: 0, projekt: 0 },
   };
@@ -199,11 +207,15 @@ export function cutover(input: CutoverInput): CutoverResult {
     report.slots[type] = names.length;
   }
 
-  // ---- texts: one per page into each slot its name matches, the rest keep a key of their own
+  // ---- texts: one per page into each slot its name matches; a slot still empty takes the page's
+  // next text without one, under that text's own title; the rest keep a key of their own
   const textKeys = new Map<number, string>();
+  const fillers = new Map<number, Map<string, string | undefined>>(); // page → slot → its title there
   for (const p of input.pages) {
     const used = new Set<string>();
-    for (const t of textsInOrder(p)) {
+    const texts = textsInOrder(p);
+    const own: typeof texts = [];
+    for (const t of texts) {
       const slot = slotKey[p.type].get(norm(t.name));
       if (slot && !used.has(slot)) {
         used.add(slot);
@@ -211,8 +223,19 @@ export function cutover(input: CutoverInput): CutoverResult {
         if (p.live) report.slotTexts++;
       } else {
         textKeys.set(t.id, t.key);
+        own.push(t);
       }
     }
+    const free = flatBereiche(templates[p.type]).filter((b) => b.kind === 'notiz' && !used.has(b.key));
+    const filled = new Map<string, string | undefined>();
+    for (const [i, slot] of free.entries()) {
+      const t = own[i];
+      if (!t) break;
+      textKeys.set(t.id, slot.key);
+      filled.set(slot.key, t.name.trim() ? t.name : undefined);
+      if (p.live) report.slotsFilled++;
+    }
+    fillers.set(p.id, filled);
   }
 
   // ---- pages
@@ -226,7 +249,13 @@ export function cutover(input: CutoverInput): CutoverResult {
   const layouts = new Map<number, Bereich[] | null>();
   for (const p of input.pages) {
     const template = templates[p.type];
-    const layout = template.map((b) => structuredClone(b));
+    const filled = fillers.get(p.id)!;
+    const layout = template.map((b) => {
+      if (!filled.has(b.key)) return structuredClone(b);
+      const { title: _slotTitle, ...slot } = structuredClone(b);
+      const title = filled.get(b.key);
+      return title === undefined ? slot : { ...slot, title };
+    });
     const extras: Bereich[] = [];
     const titles = report.titles[p.type];
     const countTitle = (labelKey: string, shown: string | undefined): void => {
