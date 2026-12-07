@@ -2484,6 +2484,21 @@ try {
     check('…nor on disk', rows.length === 0, JSON.stringify(rows));
   }
 
+  // ------------------------------------------- built-in task columns stay (full review)
+  // The done rule rests on the Status column: a built-in column is never trashed by hand.
+  console.log('\n== a built-in task column cannot be deleted (full review)');
+  {
+    const columns = await ok('GET', '/custom-columns');
+    for (const key of ['status', 'priority']) {
+      const col = columns.find((c) => c.key === key);
+      const r = await req('DELETE', `/custom-columns/${col.id}`);
+      check(`deleting the built-in „${col.name}" column is refused (409)`, r.status === 409, `${r.status} ${JSON.stringify(r.body)}`);
+      check('…and it stays', (await ok('GET', `/custom-columns/${col.id}`)).deleted_at === null);
+    }
+    const own = await ok('POST', '/custom-columns', { name: 'Wegwerfspalte', type: 'text' });
+    check('a custom column still can be', (await req('DELETE', `/custom-columns/${own.id}`)).status === 200);
+  }
+
   // ----------------------------------------------------------- per-window season routing
   // A window pins its season and sends it with every request (X-Auftakt-Season, or ?season=);
   // no header means the registry default. Each assertion is one leg of that contract.
