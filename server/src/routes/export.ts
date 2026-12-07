@@ -1,15 +1,16 @@
 import { Router } from 'express';
 import ExcelJS from 'exceljs';
 import { getDb } from '../db';
-import { legacyListTasks as listTasks } from '../lib/queries';
-import { numParam as num, scopeParam } from '../lib/query';
+import { requestScope } from '../lib/pages';
+import { listTasks } from '../lib/queries';
+import { belowParam, numParam as num, scopeParam } from '../lib/query';
+import type { Database } from '../lib/sqlite';
 
 export const exportRouter = Router();
 
 interface TaskRow {
+  page_id: number;
   title: string;
-  artist_name: string | null;
-  project_code: string | null;
   priority: string;
   status: string;
   due_date: string | null;
@@ -22,37 +23,55 @@ interface Col {
   id: number;
   name: string;
   type: string;
-  options: string | null;
-  enabled: number;
+}
+
+interface PathPage {
+  id: number;
+  parent_id: number | null;
+  type_id: number;
+  name: string;
+  code: string | null;
 }
 
 /**
- * One page's task-column overrides (WP-59), read off `artists.task_columns` /
- * `projects.task_columns`. Keyed by the client's `colId` spelling — `custom:<id>` for a custom
- * column — which is restated here rather than shared, the way `TASK_ORDER` and
- * `SERVER_DEFAULT_RULES` are: `shared/` is dependency-free by design and the REST boundary is the
- * boundary. Only custom columns are consulted below, so only that half of the spelling is needed.
- *
- * Defensive like its client twin (`parseColumnOverrides`): a hand-edited or foreign value reads as
- * „no override", so the sheet falls back to the season default rather than failing the download.
+ * The page columns of the sheet (SPEC §5 Export): one per page type on the paths of the exported
+ * pages below the root, headed by the type's name and ordered by the depth it first appears at —
+ * for today's shapes exactly „Künstler", „Projekt", and the same columns whether or not a task
+ * happens to sit on every type. A cell is the page's code if set, else its name; two pages of one
+ * type on a path (a Projekt under a Projekt) share the cell, outermost first.
  */
-function columnOverrides(table: 'artists' | 'projects', id: number | undefined): Record<string, boolean> {
-  if (id === undefined) return {};
-  const row = getDb()
-    .prepare(`SELECT task_columns FROM ${table} WHERE id = ?`)
-    .get(id) as { task_columns: string | null } | undefined;
-  if (!row?.task_columns) return {};
-  try {
-    const parsed: unknown = JSON.parse(row.task_columns);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
-    const out: Record<string, boolean> = {};
-    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
-      if (typeof v === 'boolean') out[k] = v;
+function pathColumns(db: Database, pageIds: readonly number[] | undefined) {
+  const pages = new Map(
+    (db.prepare('SELECT id, parent_id, type_id, name, code FROM pages WHERE deleted_at IS NULL').all() as unknown as PathPage[]).map(
+      (p) => [p.id, p],
+    ),
+  );
+  const paths = new Map<number, PathPage[]>();
+  const pathOf = (id: number): PathPage[] => {
+    let path = paths.get(id);
+    if (path) return path;
+    path = [];
+    const seen = new Set<number>();
+    for (let p = pages.get(id); p && p.parent_id !== null && !seen.has(p.id); p = pages.get(p.parent_id)) {
+      seen.add(p.id);
+      path.unshift(p);
     }
-    return out;
-  } catch {
-    return {};
+    paths.set(id, path);
+    return path;
+  };
+  const depthOf = new Map<number, number>();
+  for (const id of pageIds ?? pages.keys()) {
+    pathOf(id).forEach((p, depth) => depthOf.set(p.type_id, Math.min(depthOf.get(p.type_id) ?? depth, depth)));
   }
+  const types = (db.prepare('SELECT id, name, sort_order FROM page_types').all() as Array<{ id: number; name: string; sort_order: number }>)
+    .filter((t) => depthOf.has(t.id))
+    .sort((a, b) => depthOf.get(a.id)! - depthOf.get(b.id)! || a.sort_order - b.sort_order || a.id - b.id);
+  const cell = (pageId: number, typeId: number): string =>
+    pathOf(pageId)
+      .filter((p) => p.type_id === typeId)
+      .map((p) => p.code || p.name)
+      .join(' › ');
+  return { types, cell };
 }
 
 /**
@@ -64,64 +83,31 @@ function isoDay(s: string | null): string {
   return s ? s.slice(0, 10).split('-').reverse().join('.') : '';
 }
 
-/** GET /api/export/tasks.xlsx — the (optionally filtered) task table as an .xlsx download. */
+/**
+ * GET /api/export/tasks.xlsx — the season's tasks, or with `?page_id=` a page's (`&below=1` its
+ * roll-up scope, references included), as an .xlsx download. Ordered by deadline: the sheet spans
+ * several lists, where the per-list drag order means nothing (WP-32).
+ */
 exportRouter.get('/tasks.xlsx', async (req, res) => {
   const db = getDb();
-  const projectId = num(req.query.project_id);
-  const artistId = num(req.query.artist_id);
-  const resolvedArtistId = num(req.query.resolved_artist_id);
-  const tasks = listTasks(db, {
-    projectId,
-    artistId,
-    resolvedArtistId,
-    scope: scopeParam(req.query.scope),
-    // The sheet has a Fällig column and spans every list, so it wants deadlines, not the
-    // per-list drag order the task table is returned in (WP-32).
-    order: 'due',
-  }) as TaskRow[];
-
-  // One arm per scope, in the order compareColumns puts them in on screen (WP-51). The artist
-  // arm accepts `resolved_artist_id` too, because that is what the artist page's own export
-  // button sends (PGS-31) — a sheet holding that artist's tasks should carry that artist's
-  // columns. Project columns still need an explicit project_id: an artist-wide sheet spans
-  // several projects, and one project's columns are meaningless on another's rows.
-  const scoped = (sql: string, ...params: number[]): Col[] =>
-    db
-      .prepare(`SELECT id, name, type, options, enabled FROM custom_columns
-                 WHERE deleted_at IS NULL AND kind = 'custom' AND ${sql} ORDER BY sort_order`)
-      .all(...params) as unknown as Col[];
-  const owningArtist = artistId ?? resolvedArtistId;
-  /*
-   * The sheet shows what the page shows (WP-59). It filtered nothing at all before — a column
-   * hidden in Einstellungen still landed in the .xlsx, which `PrintProject` already did not do,
-   * and once visibility became per page that gap would have exported a column the project
-   * deliberately hides. The overrides come from the same entity the column set is assembled for:
-   * a project sheet is a project page, an artist sheet (`resolved_artist_id`, PGS-31) an artist
-   * page. A sheet naming neither is the Übersicht, i.e. the global scope, and has no page to
-   * depart from.
-   *
-   * **The fixed block above is not filtered**, exactly as on the print sheet: Aufgabe … Kommentar
-   * are the sheet's identity, and two projects' exports have to stay comparable column for
-   * column. Per-page visibility governs the custom block, which is where „this project has these
-   * columns" actually lives.
-   */
-  const overrides = projectId
-    ? columnOverrides('projects', projectId)
-    : columnOverrides('artists', owningArtist);
-  const visible = (c: Col): boolean => overrides[`custom:${c.id}`] ?? c.enabled !== 0;
-  const customCols = [
-    ...scoped("scope = 'global'"),
-    ...(owningArtist ? scoped("scope = 'artist' AND artist_id = ?", owningArtist) : []),
-    ...(projectId ? scoped("scope = 'project' AND project_id = ?", projectId) : []),
-  ].filter(visible);
+  const pageIds = requestScope(db, num(req.query.page_id), belowParam(req.query.below));
+  const tasks = listTasks(db, { pageIds, scope: scopeParam(req.query.scope), order: 'due' }) as TaskRow[];
+  const path = pathColumns(db, pageIds);
+  // Columns are season-wide, and `enabled` is their one visibility (SPEC §6). The fixed block is
+  // not filtered: Aufgabe … Kommentar keep two sheets comparable column for column.
+  const customCols = db
+    .prepare(
+      `SELECT id, name, type FROM custom_columns
+        WHERE deleted_at IS NULL AND kind = 'custom' AND enabled <> 0 ORDER BY sort_order, id`,
+    )
+    .all() as unknown as Col[];
 
   const wb = new ExcelJS.Workbook();
   wb.creator = 'Auftakt';
   const ws = wb.addWorksheet('Aufgaben');
   ws.columns = [
     { header: 'Aufgabe', key: 'title', width: 50 },
-    { header: 'Künstler', key: 'artist', width: 20 },
-    { header: 'Projekt', key: 'project', width: 12 },
+    ...path.types.map((t) => ({ header: t.name, key: `p${t.id}`, width: 16 })),
     { header: 'Priorität', key: 'priority', width: 12 },
     { header: 'Status', key: 'status', width: 10 },
     { header: 'Fällig', key: 'due', width: 12 },
@@ -139,14 +125,13 @@ exportRouter.get('/tasks.xlsx', async (req, res) => {
     }
     const row: Record<string, unknown> = {
       title: t.title,
-      artist: t.artist_name ?? '',
-      project: t.project_code ?? '',
       priority: t.priority,
       status: t.status,
       due: isoDay(t.due_date),
       done: isoDay(t.erledigt_am),
       comment: t.comment ?? '',
     };
+    for (const pt of path.types) row[`p${pt.id}`] = path.cell(t.page_id, pt.id);
     for (const c of customCols) {
       const v = cv[String(c.id)];
       row[`c${c.id}`] = c.type === 'checkbox' ? (v === true || v === 'true' ? 'ja' : '') : v == null ? '' : String(v);

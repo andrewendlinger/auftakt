@@ -1162,6 +1162,73 @@ try {
     check('the overview of a trashed page is a 404', gone.status === 404, String(gone.status));
   }
 
+  // ------------------------------------------------- the .xlsx export over pages (SPEC §5 Export)
+  // One column per page type on the path below the root, code else name — today's „Künstler" and
+  // „Projekt" for today's shapes — and `below=1` takes the same roll-up as every list.
+  console.log('\n== the .xlsx export names each task’s path and rolls up with below=1 (SPEC §5)');
+  {
+    /** @returns {Promise<string[][]>} the sheet „Aufgaben" as rows of cell texts, header first */
+    const sheetOf = async (query) => {
+      const res = await fetch(`${API}/export/tasks.xlsx${query}`);
+      const wb = new ExcelJS.Workbook();
+      // ExcelJS's types predate the generic `Buffer`.
+      await wb.xlsx.load(/** @type {any} */ (Buffer.from(await res.arrayBuffer())));
+      // No such sheet is the export broken outright: stop with the reason.
+      const sheet = wb.getWorksheet('Aufgaben');
+      if (!sheet) throw new Error(`Die .xlsx zu „${query}“ hat kein Blatt „Aufgaben“ (HTTP ${res.status})`);
+      /** @type {string[][]} */
+      const rows = [];
+      sheet.eachRow((row) => {
+        const cells = [];
+        for (let c = 1; c <= sheet.columnCount; c++) cells.push(String(row.getCell(c).value ?? ''));
+        rows.push(cells);
+      });
+      return rows;
+    };
+    const types = await ok('GET', '/types');
+    const nameOf = (key) => types.find((t) => t.key === key).name;
+    const artist = await artistPage('Export-Kuenstler');
+    const project = await projectPage(artist.id, 'Export-Projekt', { code: 'EXP1' });
+    const plain = await projectPage(artist.id, 'Ohne Code');
+    const far = await artistPage('Export-Fern');
+    const farKid = await projectPage(far.id, 'Export-Fern-Projekt', { code: 'EXF' });
+    const stranger = await artistPage('Export-Fremd');
+    await ok('POST', `/pages/${far.id}/refs`, { under_id: project.id });
+    await ok('POST', `/pages/${artist.id}/refs`, { under_id: farKid.id }); // a loop back
+    await ok('POST', '/tasks', { page_id: artist.id, title: 'X Kuenstleraufgabe', due_date: '2099-03-01' });
+    await ok('POST', '/tasks', { page_id: project.id, title: 'X Projektaufgabe', due_date: '2099-01-01' });
+    await ok('POST', '/tasks', { page_id: plain.id, title: 'X ohne Code', due_date: '2099-02-01' });
+    await ok('POST', '/tasks', { page_id: farKid.id, title: 'X Fern' });
+    await ok('POST', '/tasks', { page_id: stranger.id, title: 'X fremd' });
+    await ok('POST', '/custom-columns', { name: 'Export-Spalte', type: 'text' });
+    await ok('POST', '/custom-columns', { name: 'Export-versteckt', type: 'text', enabled: 0 });
+
+    const [head, ...rows] = await sheetOf(`?page_id=${artist.id}&below=1`);
+    check(
+      'a column per page type on the path, after Aufgabe and named after the type',
+      JSON.stringify(head.slice(0, 4)) === JSON.stringify(['Aufgabe', nameOf('kuenstler'), nameOf('projekt'), 'Priorität']),
+      head.join(', '),
+    );
+    check('an enabled column is in the sheet, a hidden one is not', head.includes('Export-Spalte') && !head.includes('Export-versteckt'), head.join(', '));
+    const titles = rows.map((r) => r[0]);
+    check(
+      'below=1 takes the subtree and the referenced subtree, each task once, by deadline',
+      JSON.stringify(titles) === JSON.stringify(['X Projektaufgabe', 'X ohne Code', 'X Kuenstleraufgabe', 'X Fern']),
+      titles.join(', '),
+    );
+    const byTitle = Object.fromEntries(rows.map((r) => [r[0], r.slice(1, 3)]));
+    check(
+      'each cell is the page on the path, code else name',
+      JSON.stringify([byTitle['X Projektaufgabe'], byTitle['X ohne Code'], byTitle['X Kuenstleraufgabe'], byTitle['X Fern']]) ===
+        JSON.stringify([['Export-Kuenstler', 'EXP1'], ['Export-Kuenstler', 'Ohne Code'], ['Export-Kuenstler', ''], ['Export-Fern', 'EXF']]),
+      JSON.stringify(byTitle),
+    );
+    const own = (await sheetOf(`?page_id=${artist.id}`)).slice(1).map((r) => r[0]);
+    check('without below=1 the sheet is the page’s own tasks', JSON.stringify(own) === JSON.stringify(['X Kuenstleraufgabe']), own.join(', '));
+    const season = (await sheetOf('')).slice(1).map((r) => r[0]);
+    check('no page_id is the whole season', ['X fremd', 'X Fern', 'X Projektaufgabe'].every((t) => season.includes(t)), `${season.length} rows`);
+  }
+
   // ------------------------------------------------------------ the Papierkorb by batch (C4)
   console.log('\n== the Papierkorb restores and purges by batch (SPEC §1 trash_batches)');
   {
