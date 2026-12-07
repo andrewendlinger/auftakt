@@ -1249,11 +1249,12 @@ in `scripts/check-browser/browser.mjs`; call the helper rather than re-deriving 
   Measured: task 107 on page 10 dragged onto `aufgaben` (2 400 px tall, above it) gave no hint and
   no request, while `nativeDrag` answered `ok: true`. Put both ends on one screen first: with the
   target above, scroll the source to the bottom and back ~100 px, clear of the toasts.
-- **BK · A target half under the sticky page bar is out of reach, and stays there.** `aimAt` clips
-  by the bar and finds nothing to hit; its fallback `scrollIntoViewIfNeeded` does not move a row
-  Playwright counts as in view, so `nativeDrag` answers `ok: false`. Measured: rows 100 and 107 of
-  `aufgaben2` under a header sort, 485 px apart — grabbing 107 centred it and left 100 under the
-  bar. Scroll the target to the top and ~160 px back down before grabbing the source.
+- **BK · A target half under the sticky page bar is reached by a scroll after the press.**
+  Playwright counts it as in view, so `scrollIntoViewIfNeeded` leaves it there; `aimAt` then
+  centres it. For a native drag that is the trap above again. Measured: rows 100 and 107 of
+  `aufgaben2` under a header sort, 485 px apart — grabbing 107 left 100 under the bar, centring 100
+  moved 107 from under the press, and the drag ran with no row faded. Scroll the target to the top
+  and ~160 px back down before grabbing the source.
 - **BJ, BF · Toasts take the pointer.** The stack of „Toasts stack" above is also a hit-test
   shield: a drag that starts or ends under the bottom-centre column reads as a refused drop.
   Measured: subtask 33 on page 8, low on the page, right after BJ's link move never left, and the Gruppe

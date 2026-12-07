@@ -361,7 +361,9 @@ export async function grabHandle(page, row, handle = HANDLE, timeout = 5000) {
  * the page column, by the sticky page bar that covers whatever scrolled up under it. A target
  * taller than the window, or half scrolled away, is otherwise aimed at a midpoint behind the bar
  * or off screen: `mouse.move` lands on something else and the release reads exactly like a
- * refused drop. `null` when nothing of it is visible. Scrolls it in once if it is off screen.
+ * refused drop. `null` when nothing of it is visible. Scrolls it in once if it is off screen, and
+ * centres it if the bar still covers it: Playwright counts a target half under the bar as in view,
+ * so its own scroll leaves it there.
  *
  * @returns {Promise<{ x: number, y: number } | null>}
  */
@@ -396,6 +398,12 @@ export async function aimAt(target, timeout = 5000) {
   const t = await aim();
   if (t) return t;
   await target.first().scrollIntoViewIfNeeded({ timeout }).catch(() => {});
+  const scrolled = await aim();
+  if (scrolled) return scrolled;
+  await target
+    .first()
+    .evaluate((el) => el.scrollIntoView({ block: 'center' }), undefined, { timeout })
+    .catch(() => {});
   return aim();
 }
 

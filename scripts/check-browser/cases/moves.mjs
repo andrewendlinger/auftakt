@@ -171,8 +171,8 @@ export async function runMoves(fixtures) {
   await clickIfThere(tile(mv, 'aufgaben2').locator('th[title^="Sortieren"]').first());
   const sortedHandle = tile(mv, 'aufgaben2').locator('tr[data-task-id="100"] [title^="Ziehen: in einen anderen"]');
   check('under a header sort the ⠿ says it only carries the row away', (await sortedHandle.count()) === 1);
-  // Row 100 near the top, so row 107 below it is on the same screen — and 100 clear of the sticky
-  // page bar, under which `aimAt` finds nothing it can hit.
+  // Row 100 near the top and clear of the page bar, 107 below it on the same screen: else `aimAt`
+  // scrolls 100 out from under the bar after 107 was pressed, and the drag starts nothing.
   await mv.locator('tr[data-task-id="100"]').evaluate((el) => {
     el.scrollIntoView({ block: 'start' });
     el.closest('[data-main]')?.scrollBy(0, -160);
