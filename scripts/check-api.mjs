@@ -2392,6 +2392,26 @@ try {
     check('…and the root lists it again', await shows(ROOT, (b) => b.kind === 'unterseiten' && (!b.config?.typeFilter || b.config.typeFilter.includes(zelt.key))));
   }
 
+  // ------------------------------------------- a Bereich move the source refuses (full review)
+  // A Bereich leaving the source must leave nothing there unseen — refused before the target is
+  // written, exactly as within one season.
+  console.log('\n== a cross-season Bereich move the source cannot spare is refused up front (full review)');
+  {
+    const K = await ok('POST', '/seasons', { label: 'Bereich-Weigerung' });
+    const KH = { 'x-auftakt-season': String(K.id) };
+    const effective = async (id, headers) => {
+      const page = await ok('GET', `/pages/${id}`, undefined, headers);
+      return JSON.parse(page.layout ?? (await ok('GET', `/types/${page.type_id}`, undefined, headers)).template);
+    };
+    const kRoot = (await ok('GET', '/pages', undefined, KH)).find((p) => p.parent_id === null);
+    const keysBefore = (await effective(kRoot.id, KH)).map((b) => b.key).join();
+    const list = (await effective(ROOT)).find((b) => b.kind === 'unterseiten' && b.config?.typeFilter?.includes('kuenstler'));
+    const refused = await req('POST', '/transfer', { what: { kind: 'bereich', page_id: ROOT, key: list.key }, to: { season: K.id }, mode: 'move' });
+    check('moving the root’s only Künstler list away is refused (409)', refused.status === 409, `${refused.status} ${JSON.stringify(refused.body)}`);
+    check('…before the target is written', (await effective(kRoot.id, KH)).map((b) => b.key).join() === keysBefore);
+    check('…and the source keeps it', (await effective(ROOT)).some((b) => b.key === list.key));
+  }
+
   // ----------------------------------------------------------- per-window season routing
   // A window pins its season and sends it with every request (X-Auftakt-Season, or ?season=);
   // no header means the registry default. Each assertion is one leg of that contract.
