@@ -750,3 +750,13 @@ export async function dropPayload(page, target, payload, opts = {}) {
   if (!accepted) await page.evaluate(() => window.dispatchEvent(new DragEvent('dragend'))).catch(() => {});
   return { accepted, taken, during: seen };
 }
+
+// ---------------------------------------------------------------------------- toasts in the way
+
+/**
+ * Wait until no toast is on screen. They stack up from the bottom centre for six seconds each and
+ * take the pointer, so a drag that starts or ends under one never reaches what is beneath — it
+ * reads as a refused drop. Call it before a gesture near the bottom of the window that follows a
+ * write with a toast. True once they are gone.
+ */
+export const noToasts = (page, timeout = 10_000) => gone(page.locator('.fixed.bottom-4 > .pointer-events-auto'), timeout);
