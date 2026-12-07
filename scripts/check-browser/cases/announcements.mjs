@@ -3,8 +3,8 @@
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { sleep } from '../../lib/wait.mjs';
-import { WIDE, gone, open, ready, shown, until, windows } from '../browser.mjs';
-import { UI, root } from '../config.mjs';
+import { WIDE, gone, open, ready, shown, tile, until, windows } from '../browser.mjs';
+import { DEMO_DIR, UI, root } from '../config.mjs';
 import { check } from '../report.mjs';
 
 /** @param {import('../fixtures.mjs').Fixtures} fixtures */
@@ -24,7 +24,7 @@ export async function runAnnouncements(fixtures) {
   // appearing — which is the failure this case exists to catch. `shown(…, 2000)` gives it a real
   // chance to turn up and then reports that it did not.
   //
-  // The payload is hand-written into `.demo/seasons.json`, exactly the way a real dated
+  // The payload is hand-written into the demo's `seasons.json`, exactly the way a real dated
   // announcement is installed: nothing writes that key, there is no UI behind it, and there is
   // deliberately no fixture in `server/src/demo.ts` — a card in front of every `npm run demo`
   // would be in the way of every other visual check.
@@ -37,7 +37,7 @@ export async function runAnnouncements(fixtures) {
   // this gate exists for the defects that appear only once something is laid out, and a canvas
   // loop that never paints is exactly one of them. So the pixels are read back.
   console.log('\nV · Ankündigungen (WP-63)');
-  const registryPath = join(root, '.demo', 'seasons.json');
+  const registryPath = join(DEMO_DIR, 'seasons.json');
   const readReg = () => JSON.parse(readFileSync(registryPath, 'utf8'));
   /**
    * Hand-install into the registry, the way the one real payload is installed — and **atomically**,
@@ -212,7 +212,7 @@ export async function runAnnouncements(fixtures) {
   // --- the card can arrive after a dialog is already open ---
   //
   // The feed is a round trip, so this is a real ordering and not a contrived one: the user opens
-  // „Neuer Künstler", the answer lands, and the card covers the dialog completely. One Escape has
+  // „Neuer Kontakt", the answer lands, and the card covers the dialog completely. One Escape has
   // to close **one** thing — the one on screen. Before `ANNOUNCEMENT_DEPTH` neither layer marked
   // the key and both acted, so the dialog closed underneath a card the user was still reading;
   // on a dirty form it raised „Änderungen verwerfen?" at `z-40`, invisible under this backdrop.
@@ -224,24 +224,23 @@ export async function runAnnouncements(fixtures) {
   const slow = await context.newPage();
   slow.on('pageerror', (e) => check('no page error (Ankündigung über Dialog)', false, e.message));
   // Six seconds, not one: the ordering is the fixture here, and a card that arrived first would
-  // swallow the click on „+ Künstler" and fail as a 30 s actionability timeout rather than as
+  // swallow the click on „Kontakt" and fail as a 30 s actionability timeout rather than as
   // anything readable. The pre-check below states the ordering instead of hoping for it.
   await slow.route('**/api/announcements', async (route) => {
     await sleep(6000);
     await route.continue();
   });
-  await slow.goto(`${UI}/#/dashboard`);
+  await slow.goto(`${UI}/#/`);
   await ready(slow);
   check('die Ankündigung ist noch unterwegs', !(await shown(overlay(slow), 500)));
-  await slow.getByRole('button', { name: '+ Künstler' }).click();
-  // „anlegen" rather than „Künstler": the heading is renameable (WP-F), and the card's own text
-  // must not match this locator.
-  const artistDialog = slow.locator('.fixed.inset-0').filter({ hasText: 'anlegen' }).first();
-  check('der Dialog steht, bevor die Ankündigung eintrifft', await shown(artistDialog));
+  await tile(slow, 'kontakte').getByRole('button', { name: 'Kontakt', exact: true }).click();
+  // By its heading: the card's own text must not match this locator.
+  const contactDialog = slow.locator('.fixed.inset-0').filter({ has: slow.getByRole('heading', { name: 'Neuer Kontakt' }) }).first();
+  check('der Dialog steht, bevor die Ankündigung eintrifft', await shown(contactDialog));
   check('…dann legt sich die Karte darüber', await shown(overlay(slow).first()));
   await slow.keyboard.press('Escape');
   check('Escape schließt die Karte…', await gone(overlay(slow)));
-  check('…und nicht den Dialog darunter', (await artistDialog.count()) === 1);
+  check('…und nicht den Dialog darunter', (await contactDialog.count()) === 1);
   await slow.close();
 
   // The other trigger, driven the only way it can be without shipping a second build: put the
