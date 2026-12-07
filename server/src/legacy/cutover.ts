@@ -41,9 +41,9 @@ export interface CutoverReport {
   follow: Record<PageType, [number, number]>;
   /** Bereiche each live page keeps below its template, in page order; and by kind. */
   appended: Record<PageType, number[]>;
-  appendedKinds: Partial<Record<BereichKind, number>>;
+  appendedKinds: Record<PageType, Partial<Record<BereichKind, number>>>;
   /** Today's Bereiche on live pages that go: a kind the template lacks, holding nothing. */
-  removed: Partial<Record<BereichKind, number>>;
+  removed: Record<PageType, Partial<Record<BereichKind, number>>>;
   /**
    * Headings of today's Bereiche that stay on live pages: an old default word given up for the
    * kind label or the template's title, or a user-chosen one (section name, renamed heading) kept.
@@ -57,7 +57,7 @@ export interface CutoverReport {
   /** Names on ≥ 2 live pages of a type whose template has no text slot — they stay per page. */
   recurringWithoutSlot: Record<PageType, number>;
   /** Link lists that took their page's otherwise empty Links slot. */
-  listsInSlot: number;
+  listsInSlot: Record<PageType, number>;
 }
 
 export interface CutoverResult {
@@ -165,14 +165,14 @@ export function cutover(input: CutoverInput): CutoverResult {
   const report: CutoverReport = {
     follow: { festival: [0, 0], kuenstler: [0, 0], projekt: [0, 0] },
     appended: { festival: [], kuenstler: [], projekt: [] },
-    appendedKinds: {},
-    removed: {},
+    appendedKinds: { festival: {}, kuenstler: {}, projekt: {} },
+    removed: { festival: {}, kuenstler: {}, projekt: {} },
     titles: { festival: { dropped: 0, kept: 0 }, kuenstler: { dropped: 0, kept: 0 }, projekt: { dropped: 0, kept: 0 } },
     renamesLost: 0,
     slots: { festival: 0, kuenstler: 0, projekt: 0 },
     slotTexts: 0,
     recurringWithoutSlot: { festival: 0, kuenstler: 0, projekt: 0 },
-    listsInSlot: 0,
+    listsInSlot: { festival: 0, kuenstler: 0, projekt: 0 },
   };
   const textsInOrder = (p: CutoverPage): Array<{ id: number; key: string; name: string }> =>
     readingOrder(p.faithful)
@@ -248,7 +248,7 @@ export function cutover(input: CutoverInput): CutoverResult {
         if (p.direct.links === 0 && slot >= 0) {
           const { x, w, y, h } = layout[slot]!;
           layout[slot] = { key: b.key, kind: 'links', x, w, y, ...(h !== undefined ? { h } : {}), ...(b.title ? { title: b.title } : {}) };
-          if (p.live) report.listsInSlot++;
+          if (p.live) report.listsInSlot[p.type]++;
         } else {
           extras.push(b);
         }
@@ -270,7 +270,7 @@ export function cutover(input: CutoverInput): CutoverResult {
         }
         continue;
       }
-      if (p.live) report.removed[b.kind] = (report.removed[b.kind] ?? 0) + 1;
+      if (p.live) report.removed[p.type][b.kind] = (report.removed[p.type][b.kind] ?? 0) + 1;
     }
     // Children of a type no list shows would be reachable from the sidebar only.
     for (const type of new Set(p.childTypes)) {
@@ -299,7 +299,7 @@ export function cutover(input: CutoverInput): CutoverResult {
     report.follow[p.type][1]++;
     if (follows) report.follow[p.type][0]++;
     report.appended[p.type].push(extras.length);
-    for (const e of extras) report.appendedKinds[e.kind] = (report.appendedKinds[e.kind] ?? 0) + 1;
+    for (const e of extras) report.appendedKinds[p.type][e.kind] = (report.appendedKinds[p.type][e.kind] ?? 0) + 1;
   }
 
   const headingLabels = new Set(Object.values(V1_SPECS).flatMap((specs) => specs.map((s) => s.labelKey)));

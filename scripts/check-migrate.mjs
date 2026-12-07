@@ -378,9 +378,12 @@ const C = RA.cutover;
 check('report: who follows (Festival · Künstler · Projekt)', json([C.follow.festival, C.follow.kuenstler, C.follow.projekt]) === json([[0, 1], [1, 3], [3, 3]]),
   json([C.follow.festival, C.follow.kuenstler, C.follow.projekt]));
 check('report: Bereiche kept below the template per page', json(C.appended) === json({ festival: [2], kuenstler: [1, 0, 2], projekt: [0, 0, 0] }), json(C.appended));
-check('report: views that go (Termine roll-ups ×2, Aufmerksamkeit, Statistik)', json(C.removed) === json({ termine: 2, aufmerksamkeit: 1, statistik: 1 }), json(C.removed));
+check('report: views that go (Künstler: Termine roll-ups ×2, Aufmerksamkeit; Projekt: Statistik)',
+  json(C.removed) === json({ festival: {}, kuenstler: { termine: 2, aufmerksamkeit: 1 }, projekt: { statistik: 1 } }), json(C.removed));
+check('report: what stays below the template, by kind',
+  json(C.appendedKinds) === json({ festival: { notiz: 1, kontakte: 1 }, kuenstler: { notiz: 2, termine: 1 }, projekt: {} }), json(C.appendedKinds));
 check('report: one renamed heading lost with its view, one list in a Links slot, one unslotted recurring Künstler name',
-  C.renamesLost === 1 && C.listsInSlot === 1 && C.recurringWithoutSlot.kuenstler === 1 && C.slots.projekt === 1 && C.slotTexts === 2, json(C));
+  C.renamesLost === 1 && C.listsInSlot.kuenstler === 1 && C.recurringWithoutSlot.kuenstler === 1 && C.slots.projekt === 1 && C.slotTexts === 2, json(C));
 check('report: hidden content — root contacts + links, Clara\'s contacts; two now in a template Bereich',
   json(RA.hiddenContent) === json({ bereiche: 3, rows: 3, inTemplate: 2 }), json(RA.hiddenContent));
 check('report: dropped entries (hidden · foreign cs · dead cs · fakten)',
