@@ -49,13 +49,14 @@ export function SeasonSwitcher() {
 
   return (
     <div className="relative">
+      {/* Capped under `sm` so a long label cannot push the top bar past the smallest window. */}
       <button
         onClick={() => setOpen((o) => !o)}
-        className="flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-0.5 text-sm text-white/80 transition hover:bg-white/20"
+        className="flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-0.5 text-sm text-white/80 transition hover:bg-white/20 max-sm:max-w-40"
         title={`${term.singular} wechseln`}
       >
-        {active?.label ?? term.singular}
-        <ChevronRightIcon className="h-3 w-3 rotate-90 opacity-70" />
+        <span className="truncate">{active?.label ?? term.singular}</span>
+        <ChevronRightIcon className="h-3 w-3 shrink-0 rotate-90 opacity-70" />
       </button>
       {open && (
         <>

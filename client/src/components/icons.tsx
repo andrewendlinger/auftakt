@@ -311,6 +311,15 @@ export function BoxIcon({ className = 'h-4 w-4' }: IconProps) {
   );
 }
 
+/** Three sliders: „Einstellungen" where the top bar has no room for the word. */
+export function SlidersIcon({ className = 'h-4 w-4' }: IconProps) {
+  return (
+    <svg className={className} {...common}>
+      <path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6" />
+    </svg>
+  );
+}
+
 export function GripCornerIcon({ className = 'h-3 w-3' }: IconProps) {
   return (
     <svg className={className} {...common} strokeWidth={2.4}>

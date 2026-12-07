@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { Link, NavLink, Navigate, Outlet, useMatch, useOutletContext, useParams } from 'react-router-dom';
 import type { ID } from '../api/types';
 import type { PageTree } from '../lib/pageTree';
 import { isValidId } from '../lib/routeParams';
 import { GlobalSearch } from './GlobalSearch';
 import { SeasonSwitcher } from './SeasonSwitcher';
-import { SidebarIcon } from './icons';
+import { BoxIcon, CalendarIcon, SidebarIcon, SlidersIcon, TrashIcon } from './icons';
 import { ErrorState, Spinner } from './ui';
 import { useTreeIndex } from './page/atoms';
 import { NewPageMenu } from './page/PageActions';
@@ -14,10 +14,23 @@ import { Sidebar } from './page/Sidebar';
 import { TransferHost } from './season/TransferDialog';
 
 function navClass({ isActive }: { isActive: boolean }): string {
-  return `rounded-lg px-3 py-1.5 text-sm font-medium transition ${
+  return `inline-flex items-center rounded-lg px-3 py-1.5 text-sm font-medium transition max-sm:px-2 ${
     isActive ? 'bg-white/20 text-white' : 'text-white/75 hover:bg-white/10 hover:text-white'
   }`;
 }
+
+/**
+ * Fixed page names, deliberately not `EditableLabel`: renaming the app's own navigation only
+ * obscures where a link leads. Under `sm` the four words do not fit beside the search — at the
+ * smallest window (WP-55) they pushed the bar past its edge — so each shows its icon there and
+ * keeps the word as its accessible name.
+ */
+const NAV: Array<{ to: string; label: string; icon: ReactNode }> = [
+  { to: '/archiv', label: 'Archiv', icon: <BoxIcon /> },
+  { to: '/papierkorb', label: 'Papierkorb', icon: <TrashIcon /> },
+  { to: '/saisons', label: 'Saisons', icon: <CalendarIcon /> },
+  { to: '/einstellungen', label: 'Einstellungen', icon: <SlidersIcon /> },
+];
 
 const SIDEBAR_KEY = 'auftakt.sidebar.hidden';
 
@@ -68,21 +81,13 @@ export function Layout() {
         <div className="flex min-w-0 flex-1 justify-center px-2">
           <GlobalSearch tree={tree} />
         </div>
-        {/* Fixed page names, deliberately not `EditableLabel`: renaming the app's own
-            navigation only obscures where a link leads. */}
         <nav className="flex shrink-0 items-center gap-1">
-          <NavLink to="/archiv" className={navClass}>
-            Archiv
-          </NavLink>
-          <NavLink to="/papierkorb" className={navClass}>
-            Papierkorb
-          </NavLink>
-          <NavLink to="/saisons" className={navClass}>
-            Saisons
-          </NavLink>
-          <NavLink to="/einstellungen" className={navClass}>
-            Einstellungen
-          </NavLink>
+          {NAV.map((n) => (
+            <NavLink key={n.to} to={n.to} className={navClass} title={n.label}>
+              <span className="sm:hidden">{n.icon}</span>
+              <span className="max-sm:sr-only">{n.label}</span>
+            </NavLink>
+          ))}
         </nav>
       </header>
       <div className="flex min-h-0 flex-1">
