@@ -301,6 +301,7 @@ function SeasonCard({
         role="button"
         tabIndex={disabled ? -1 : 0}
         aria-label={`${term} „${season.label}“ öffnen`}
+        data-season-card={season.id}
         className="block h-full w-full cursor-pointer text-left"
         onClick={onOpen}
         onKeyDown={(e) => {
@@ -344,9 +345,8 @@ function SeasonCard({
             <p className="mt-4 text-xs text-neutral-400">Kennzahlen nicht verfügbar</p>
           ) : (
             <div className="mt-4 grid grid-cols-3 gap-2">
-              <Stat n={stats?.artists} label="Künstler" />
-              <Stat n={stats?.projects} label="Projekte" />
-              <Stat n={stats?.openTasks} label="Offene Aufgaben" />
+              {stats?.types.map((t) => <Stat key={t.key} tag={t.key} n={t.n} label={t.plural} />)}
+              <Stat tag="openTasks" n={stats?.openTasks} label="Offene Aufgaben" />
             </div>
           )}
           <p className="mt-auto pt-3">
@@ -368,9 +368,9 @@ function SeasonCard({
   );
 }
 
-function Stat({ n, label }: { n: number | undefined; label: string }) {
+function Stat({ tag, n, label }: { tag: string; n: number | undefined; label: string }) {
   return (
-    <div className="rounded-xl bg-neutral-50 px-2 py-2 text-center">
+    <div className="rounded-xl bg-neutral-50 px-2 py-2 text-center" data-stat={tag}>
       <div className="text-lg font-semibold text-neutral-800">{n ?? '–'}</div>
       <div className="text-[11px] text-neutral-500">{label}</div>
     </div>

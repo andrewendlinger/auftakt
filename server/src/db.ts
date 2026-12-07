@@ -287,6 +287,8 @@ export function seasonFiles(): Array<{ label: string; file: string; path: string
 export interface SeasonStats {
   artists: number;
   projects: number;
+  /** Live pages per type, in type order — not the root's type, not a type without pages. */
+  types: Array<{ key: string; plural: string; n: number }>;
   openTasks: number;
   firstEvent: string | null; // YYYY-MM-DD
   lastEvent: string | null;
@@ -348,14 +350,31 @@ export function seasonStats(): Record<number, SeasonStats | null> {
             WHERE p.deleted_at IS NULL AND t.key = ?`,
           type,
         );
+      const artists = v2 ? pagesOf('kuenstler') : count('SELECT COUNT(*) AS n FROM artists WHERE deleted_at IS NULL');
+      const projects = v2
+        ? pagesOf('projekt')
+        : count(
+            `SELECT COUNT(*) AS n FROM projects p WHERE p.deleted_at IS NULL
+               AND EXISTS (SELECT 1 FROM artists a WHERE a.id = p.artist_id AND a.deleted_at IS NULL)`,
+          );
+      // Each season in its own words: a renamed or user-made type is counted under its plural.
+      const types = v2
+        ? (db
+            .prepare(
+              `SELECT t.key, t.plural, COUNT(*) AS n FROM pages p JOIN page_types t ON t.id = p.type_id
+                WHERE p.deleted_at IS NULL
+                  AND t.id IS NOT (SELECT type_id FROM pages WHERE parent_id IS NULL AND deleted_at IS NULL)
+                GROUP BY t.id ORDER BY t.sort_order, t.id`,
+            )
+            .all() as SeasonStats['types'])
+        : [
+            { key: 'kuenstler', plural: 'Künstler', n: artists },
+            { key: 'projekt', plural: 'Projekte', n: projects },
+          ].filter((t) => t.n > 0);
       out[s.id] = {
-        artists: v2 ? pagesOf('kuenstler') : count('SELECT COUNT(*) AS n FROM artists WHERE deleted_at IS NULL'),
-        projects: v2
-          ? pagesOf('projekt')
-          : count(
-              `SELECT COUNT(*) AS n FROM projects p WHERE p.deleted_at IS NULL
-                 AND EXISTS (SELECT 1 FROM artists a WHERE a.id = p.artist_id AND a.deleted_at IS NULL)`,
-            ),
+        artists,
+        projects,
+        types,
         // NOT IN also excludes legacy 'erledigt' rows — old files never ran migrateTaskStatus.
         openTasks: count(
           "SELECT COUNT(*) AS n FROM tasks WHERE deleted_at IS NULL AND status NOT IN (?, 'erledigt')",

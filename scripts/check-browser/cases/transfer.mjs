@@ -205,6 +205,35 @@ export async function runTransfer(fixtures) {
     check('BO: the new season exists', false, newLabel);
   }
 
+  // Its card on „Saisons" counts pages per type, in type order and by that season's own plural —
+  // no tile for the root's type, none for a type without pages there.
+  /** @returns {Promise<string[]>} „<n> <label>" per tile of a season's card. */
+  const cardTiles = (id) =>
+    n
+      .locator(`[data-season-card="${id}"] [data-stat]`)
+      .evaluateAll((els) => els.map((el) => `${el.firstElementChild?.textContent ?? ''} ${el.lastElementChild?.textContent ?? ''}`))
+      .catch(() => []);
+  const NS = scoped(made?.id ?? 0);
+  const sTypes = (await list(NS, 'types')).map((t) => t.plural).join(', ');
+  await n.evaluate(() => (location.hash = '#/saisons')).catch(() => {});
+  const newCard = await until(() => cardTiles(made?.id), (t) => t.length > 0 && !t.some((x) => x.startsWith('–')));
+  check(
+    'BO: its card on „Saisons“ counts the pages per type in type order, without the root’s type or an empty one',
+    newCard.slice(0, -1).join(' · ') === '1 Künstler · 2 Projekte' && /^\d+ Offene Aufgaben$/.test(newCard.at(-1) ?? ''),
+    `${newCard.join(' · ')} — Typen: ${sTypes}`,
+  );
+  const projekt = (await list(NS, 'types')).find((t) => t.key === 'projekt');
+  await send('PATCH', NS(`/types/${projekt?.id ?? 0}`), { plural: 'Produktionen' });
+  await n.reload().catch(() => {});
+  await ready(n).catch(() => {});
+  const renamedCard = await until(() => cardTiles(made?.id), (t) => t.includes('2 Produktionen'));
+  const homeCard = await cardTiles(HOME);
+  check(
+    '…and a plural renamed in that season is its card’s word, and only its card’s',
+    renamedCard.includes('2 Produktionen') && homeCard.some((t) => t.endsWith(' Projekte')),
+    `${renamedCard.join(' · ')} | Heimsaison: ${homeCard.join(' · ')}`,
+  );
+
   // copyError: the response is the real one with the failure added, so the season really exists
   // for „Hier bleiben" to leave alone.
   const failedLabel = `${FIXTURE} ${RUN} Kopierfehler`;

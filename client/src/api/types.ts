@@ -450,6 +450,8 @@ export interface SeasonStats {
   /** Pages of the built-in Künstler / Projekt types. */
   artists: number;
   projects: number;
+  /** Live pages per type, in type order, by that season's plural — not the root's type, none at 0. */
+  types: Array<{ key: string; plural: string; n: number }>;
   openTasks: number;
   firstEvent: string | null;
   lastEvent: string | null;
