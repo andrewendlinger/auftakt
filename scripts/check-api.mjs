@@ -2643,32 +2643,51 @@ try {
     check('a custom column still can be', (await req('DELETE', `/custom-columns/${own.id}`)).status === 200);
   }
 
-  // ------------------------------------------- moving the done flag re-derives stamps (full review)
-  // erledigt_am belongs to the done status. Making another option the done one stamps the tasks
-  // that hold it now and unstamps those that no longer count as done — in the same write.
-  console.log('\n== a new done status re-derives erledigt_am (full review)');
+  // ------------------------------------------- moving the done flag clears no date (full review)
+  // erledigt_am belongs to the done status, but a settings change never clears one: the tasks the
+  // flag reaches are stamped unless they carry a date, the ones it leaves keep theirs — meaningless
+  // while they are open — so the flag's way back finds the real completion dates again.
+  console.log('\n== moving the done flag stamps the new done tasks and clears no date (full review)');
   {
     const S = await ok('POST', '/seasons', { label: 'Status-Wechsel' });
     const SH = { 'x-auftakt-season': String(S.id) };
     const sRoot = (await ok('GET', '/pages', undefined, SH)).find((p) => p.parent_id === null);
     const kType = (await ok('GET', '/types', undefined, SH)).find((t) => t.key === 'kuenstler');
     const page = await ok('POST', '/pages', { type_id: kType.id, parent_id: sRoot.id, name: 'Status-Seite' }, SH);
-    const wasDone = await ok('POST', '/tasks', { page_id: page.id, title: 'war erledigt', status: 'done' }, SH);
+    const AGED = '2020-01-01 12:00:00';
+    /** A task completed at `stamp`, through the `{status, erledigt_am}` pair — the one door that takes a date. */
+    const doneAt = async (title, stamp) => {
+      const t = await ok('POST', '/tasks', { page_id: page.id, title, status: 'done' }, SH);
+      return ok('PATCH', `/tasks/${t.id}`, { status: 'done', erledigt_am: stamp }, SH);
+    };
+    const aged = await doneAt('längst erledigt', AGED);
+    const young = await ok('GET', `/tasks/${(await ok('POST', '/tasks', { page_id: page.id, title: 'eben erledigt', status: 'done' }, SH)).id}`, undefined, SH);
     const nowDone = await ok('POST', '/tasks', { page_id: page.id, title: 'wird erledigt', status: 'active' }, SH);
-    check('the fixture starts consistent', !!(await ok('GET', `/tasks/${wasDone.id}`, undefined, SH)).erledigt_am && (await ok('GET', `/tasks/${nowDone.id}`, undefined, SH)).erledigt_am === null);
+    const stampOf = async (id) => (await ok('GET', `/tasks/${id}`, undefined, SH)).erledigt_am;
+    const archived = async () => (await ok('GET', `/tasks?page_id=${page.id}&scope=archive`, undefined, SH)).map((t) => t.id);
+    check(
+      'the fixture starts consistent',
+      (await stampOf(aged.id)) === AGED && !!young.erledigt_am && (await stampOf(nowDone.id)) === null && (await archived()).includes(aged.id),
+    );
     const status = (await ok('GET', '/custom-columns', undefined, SH)).find((c) => c.key === 'status');
-    await ok('PATCH', `/custom-columns/${status.id}`, {
-      options: [
-        { value: 'new', label: 'Not Started', color: '#e2e8f0' },
-        { value: 'active', label: 'Fertig', color: '#dcfce7', done: true },
-        { value: 'done', label: 'Abgelegt', color: '#e5e7eb' },
-      ],
-    }, SH);
-    const after = async (id) => (await ok('GET', `/tasks/${id}`, undefined, SH)).erledigt_am;
+    const options = JSON.parse(status.options);
+    const flagOn = (value) =>
+      ok('PATCH', `/custom-columns/${status.id}`, { options: options.map(({ done: _done, ...o }) => (o.value === value ? { ...o, done: true } : o)) }, SH);
     const now = new Date();
     const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-    check('a task whose status became the done one is stamped', (await after(nowDone.id))?.slice(0, 10) === today, String(await after(nowDone.id)));
-    check('…and one whose status stopped being it loses its stamp', (await after(wasDone.id)) === null, String(await after(wasDone.id)));
+
+    await flagOn('active');
+    check('a task whose status became the done one is stamped', (await stampOf(nowDone.id))?.slice(0, 10) === today, String(await stampOf(nowDone.id)));
+    const leftAged = await stampOf(aged.id);
+    const leftYoung = await stampOf(young.id);
+    check('…and those whose status stopped being it keep their dates', leftAged === AGED && leftYoung === young.erledigt_am, `${leftAged} / ${leftYoung}`);
+    check('…while the archive lets go of its row all the same', (await archived()).length === 0, JSON.stringify(await archived()));
+
+    await flagOn('done');
+    const backAged = await stampOf(aged.id);
+    const backYoung = await stampOf(young.id);
+    check('the flag’s way back finds the real completion dates, not today', backAged === AGED && backYoung === young.erledigt_am, `${backAged} / ${backYoung}`);
+    check('…and the archive its row', (await archived()).join() === String(aged.id), JSON.stringify(await archived()));
   }
 
   // ----------------------------------------------------------- per-window season routing

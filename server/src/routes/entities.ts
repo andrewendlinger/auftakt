@@ -186,14 +186,14 @@ const customColumnsCrud = crudRouter({
     }
     return body;
   },
-  // erledigt_am belongs to the done status: when the Status column names another one, the stamps
-  // follow in the same write — tasks trashed or not, `updated_at` untouched, since no task was edited.
+  // When the Status column names another done option, its tasks get a stamp unless they carry one —
+  // tasks trashed or not, `updated_at` untouched, since no task was edited. A settings change never
+  // clears a stamp: the flag's way back must find the real completion dates, and every reader
+  // ignores a stamp on a task that is not done.
   afterWrite: ({ mode, row, before }) => {
     if (mode !== 'update' || row.key !== 'status' || row.kind !== 'builtin' || row.options === before?.options) return;
     const db = getDb();
-    const done = doneStatusValue(db);
-    db.prepare("UPDATE tasks SET erledigt_am = datetime('now', 'localtime') WHERE status = ? AND erledigt_am IS NULL").run(done);
-    db.prepare('UPDATE tasks SET erledigt_am = NULL WHERE status IS NOT ? AND erledigt_am IS NOT NULL').run(done);
+    db.prepare("UPDATE tasks SET erledigt_am = datetime('now', 'localtime') WHERE status = ? AND erledigt_am IS NULL").run(doneStatusValue(db));
   },
 });
 customColumnsRouter.use(customColumnsCrud);

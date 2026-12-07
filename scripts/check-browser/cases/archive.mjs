@@ -6,9 +6,8 @@
  * controls" and the search narrowing the Papierkorb in either direction (PGS-22) — the Papierkorb
  * is no longer on this page; the Archiv's own filter is still read. AI2: the parked batch is F1,
  * the orphan's trashed parent, since v2 parks only a batch a live subtask still references.
- * AJ: the boundary tasks sit on the empty season's root page. AK: moving the done flag now
- * re-derives `erledigt_am` (cf9a82d), so the flag's round trip restamps the row instead of
- * archiving it again.
+ * AJ: the boundary tasks sit on the empty season's root page. AK: moving the done flag clears no
+ * `erledigt_am`, so the flag's round trip puts the row back into the archive under its own date.
  */
 
 import { sleep } from '../../lib/wait.mjs';
@@ -520,8 +519,8 @@ export async function runArchive(fixtures) {
   //
   // The archive is the pair `(status = the done option) AND (erledigt_am <= cutoff)`, and only the
   // first half is configurable. Moving the flag to another category takes a task back *out* of the
-  // archive — and `erledigt_am` follows the flag in the same write (cf9a82d): no longer done loses
-  // its stamp, done again gets one from now. So the round trip does not put the row back.
+  // archive, but no settings change clears `erledigt_am`: the row keeps its date while it is open,
+  // and the round trip puts it back under that date.
   //
   // The door is „Verwalten" on `#/einstellungen/aufgaben`, not the Kategorien tab, which holds the
   // other three option lists (case Q) and not this one.
@@ -614,26 +613,27 @@ export async function runArchive(fixtures) {
     backInTable.length === 3 && backInTable.includes(String(older.id)),
     backInTable.join(' ') || 'keine Zeilen',
   );
-  const unstamped = await api(G(`/tasks/${older.id}`));
+  const kept = await api(G(`/tasks/${older.id}`));
   check(
-    '…mit unverändertem Status, aber ohne „Erledigt am“: der Abschluss ging mit dem Kennzeichen',
-    unstamped.erledigt_am === null && unstamped.status === gDone,
-    `${unstamped.erledigt_am} / ${unstamped.status}`,
+    '…mit unverändertem Status und unverändertem Abschluss: das Kennzeichen löscht kein Datum',
+    kept.erledigt_am === older.wanted && kept.status === gDone,
+    `${kept.erledigt_am} / ${kept.status}`,
   );
 
   // And back, because „the archive emptied" is also what a broken archive query looks like.
-  const backFrom = stampAt(Date.now() - 1000);
   const flagSecond = await openStatusEditor(gp);
   if (flagSecond.ok) {
     await clickIfThere(flagSecond.editor.locator('[data-option-row]').nth(doneIndex).locator('input[type="radio"]'));
     await clickIfThere(flagSecond.editor.getByRole('button', { name: 'Speichern' }), 8000);
   }
-  const restamped = await until(() => api(G(`/tasks/${older.id}`)), (t) => !!t?.erledigt_am, 8000);
-  const archivedAgain = (await api(G(`/tasks?page_id=${gRoot}&scope=archive`))).map((t) => t.id);
+  const archivedAgain = (
+    await until(() => api(G(`/tasks?page_id=${gRoot}&scope=archive`)), (rows) => rows.length > 0, 8000)
+  ).map((t) => t.id);
+  const returned = await api(G(`/tasks/${older.id}`));
   check(
-    'zurückgeschoben ist sie wieder erledigt — mit einem Abschluss von jetzt, also nicht wieder im Archiv',
-    String(restamped?.erledigt_am ?? '') >= backFrom && archivedAgain.length === 0,
-    `${restamped?.erledigt_am} (ab ${backFrom}), Archiv ${archivedAgain.join(' ') || 'leer'}`,
+    'zurückgeschoben ist sie wieder erledigt — mit ihrem alten Abschluss, also wieder im Archiv',
+    returned.erledigt_am === older.wanted && archivedAgain.join(' ') === String(older.id),
+    `${returned.erledigt_am} (gesetzt ${older.wanted}), Archiv ${archivedAgain.join(' ') || 'leer'}`,
   );
   await gp.keyboard.press('Escape');
   await gp.close().catch(() => {});
