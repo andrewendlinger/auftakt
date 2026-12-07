@@ -1,0 +1,557 @@
+/**
+ * The generation 1 → 2 conversion (core v2, SPEC §3), driven in-process against fixture season
+ * files: a season built with the frozen v1 code is converted by the real `initDb`, and every
+ * promise the conversion makes is asserted on the file it leaves — rows re-homed, layouts
+ * translated, batches stamped, snapshot written, a second open a no-op, a failed or killed
+ * conversion leaving the file exactly as it was, and the old open path refusing the result.
+ *
+ * Standalone rather than a block of check:api: it transforms a file, needs no server, and stays
+ * put while check:api is rewritten around the page routes.
+ *
+ *   npm run check:migrate
+ *
+ * The parent re-runs this file under the server's tsx so it can import the TypeScript it tests;
+ * the crash case runs it once more, as a grandchild that is killed mid-conversion.
+ */
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createCheck, MARKERS } from './lib/check.mjs';
+
+const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const TSX = join(REPO, 'server/node_modules/.bin/tsx');
+const SRC = join(REPO, 'server/src');
+
+/* ---------- parent: re-run under tsx ---------- */
+
+if (!process.env.MIGRATE_CHECK_CHILD) {
+  const r = spawnSync(TSX, [fileURLToPath(import.meta.url)], {
+    stdio: 'inherit',
+    env: { ...process.env, MIGRATE_CHECK_CHILD: 'gate' },
+    cwd: join(REPO, 'server'),
+  });
+  process.exit(r.status ?? 1);
+}
+
+// Computed paths, so the scripts' typecheck does not follow them into the server's TypeScript.
+const lib = await import(join(SRC, 'lib/sqlite.ts'));
+const db2 = await import(join(SRC, 'db.ts'));
+const v1 = await import(join(SRC, 'legacy/v1.ts'));
+const conv = await import(join(SRC, 'legacy/convertV2.ts'));
+
+/* ---------- grandchild: die in the middle of a conversion ---------- */
+
+if (process.env.MIGRATE_CHECK_CHILD === 'crash') {
+  const file = process.env.MIGRATE_CHECK_FILE ?? '';
+  conv.setConversionHookForTests((step) => {
+    // After every table is rebuilt and every row written, before the commit: the worst moment.
+    if (step === 'converted') process.kill(process.pid, 'SIGKILL');
+  });
+  const db = lib.openDb(file);
+  db2.initDb(db, false, { snapshotPath: db2.preV2SnapshotPath(file) });
+  console.log('conversion finished — the kill did not happen');
+  process.exit(0);
+}
+
+/* ---------- the gate ---------- */
+
+const { check, count } = createCheck(MARKERS.narrow);
+const tmp = mkdtempSync(join(tmpdir(), 'auftakt-migrate-'));
+const rows = (db, sql, ...p) => db.prepare(sql).all(...p);
+const one = (db, sql, ...p) => db.prepare(sql).get(...p);
+const n = (db, sql, ...p) => Number(one(db, sql, ...p)?.n ?? NaN);
+const bytes = (file) => readFileSync(file);
+const sameBytes = (a, b) => Buffer.compare(a, b) === 0;
+const json = (v) => JSON.stringify(v);
+
+const FRESH = "datetime('now', 'localtime')";
+const OLD_TRASH = '2026-01-10 09:00:00';
+
+/**
+ * A generation-1 season exercising every rule of the conversion. Built through the frozen v1
+ * open path, so it is the shape the last v1 build wrote; rows by raw SQL with explicit ids.
+ */
+function buildV1Season(file) {
+  const db = lib.openDb(file);
+  v1.v1InitDb(db, true);
+  const lay = (entries) => JSON.stringify(entries);
+  const set = db.prepare('UPDATE settings SET value = ? WHERE key = ?');
+  const add = db.prepare('INSERT INTO settings (key, value, rev) VALUES (?, ?, 3)');
+  set.run('Testfest 2026', 'saison');
+  db.exec('UPDATE settings SET rev = 2');
+  add.run('labels', json([
+    { key: 'dash.artists', label: 'Acts' },
+    { key: 'project.kicker', label: 'Produktion' },
+    { key: 'artist.projekte', label: 'Produktionen' },
+    { key: 'landing.notizen', label: 'Merkzettel' },
+    { key: 'dash.festival', label: 'Allgemein' },
+  ]));
+  // Übersicht: both Termine lists visible (events first), stats hidden, the root's own text.
+  add.run('dashboard_layout', lay([
+    { key: 'aufmerksamkeit', width: 'full' },
+    { key: 'events', width: 'half' },
+    { key: 'termine', width: 'half' },
+    { key: 'artists', width: 'full' },
+    { key: 'tasks', width: 'full' },
+    { key: 'stats', width: 'full', hidden: true },
+    { key: 'cs1', width: 'half' },
+  ]));
+  // Künstler Standard: cs3 („Hospitality", also on artist 2) is promoted; `fakten` is dead.
+  add.run('artist_layout', lay([
+    { key: 'projekte', width: 'half' },
+    { key: 'kontakte', width: 'half' },
+    { key: 'cs3', width: 'full' },
+    { key: 'aufgaben', width: 'full' },
+    { key: 'termine', width: 'full' },
+    { key: 'links', width: 'full' },
+    { key: 'aufmerksamkeit', width: 'full', hidden: true },
+    { key: 'fakten', width: 'full' },
+  ]));
+  // Projekt Standard: cs6 („Technik", also on project 3) is promoted.
+  add.run('project_layout', lay([
+    { key: 'cs6', width: 'full' },
+    { key: 'kontakte', width: 'half' },
+    { key: 'links', width: 'half' },
+    { key: 'termine', width: 'full' },
+    { key: 'aufgaben', width: 'full' },
+  ]));
+  add.run('artist_layout_saved', lay([{ key: 'aufgaben', width: 'full' }]));
+
+  db.exec(`
+    INSERT INTO artists (id, name, color, notes, sort_order, layout, task_columns) VALUES
+      (1, 'Anna', '#123456', 'Notiz A', 1, NULL, '{"comment":false}'),
+      (2, 'Bruno', '#888888', NULL, 0, NULL, NULL),
+      (3, 'Clara', '#654321', NULL, 0, ${sq(lay([
+        { key: 'aufgaben', width: 'full', hidden: true },
+        { key: 'kontakte', width: 'full', hidden: true },
+        { key: 'projekte', width: 'half' },
+        { key: 'cs99', width: 'half' },
+        { key: 'cs6', width: 'half' },
+      ]))}, NULL);
+    INSERT INTO artists (id, name, sort_order, deleted_at) VALUES (4, 'Dora', 2, '${OLD_TRASH}');
+    INSERT INTO projects (id, artist_id, code, name, status, description, color, layout) VALUES
+      (1, 1, 'A1', 'Alpha', 'In Progress', 'Beschreibung', NULL, NULL),
+      (3, 2, 'B1', 'Beta', NULL, NULL, '#00ff00', ${sq(lay([
+        { key: 'cs7', width: 'full' },
+        { key: 'kontakte', width: 'half' },
+        { key: 'links', width: 'half' },
+        { key: 'termine', width: 'full' },
+        { key: 'aufgaben', width: 'full' },
+      ]))}),
+      (5, 3, 'C1', 'Gamma', NULL, NULL, NULL, ${sq(lay([
+        { key: 'aufgaben', width: 'half' },
+        { key: 'kontakte', width: 'half' },
+        { key: 'termine', width: 'half' },
+        { key: 'links', width: 'full' },
+        { key: 'stats', width: 'half' },
+      ]))}),
+      (7, 1, 'X', 'Weg', NULL, NULL, NULL, NULL);
+    DELETE FROM projects WHERE id = 7;
+    INSERT INTO projects (id, artist_id, code, name, deleted_at) VALUES (2, 1, 'A2', 'Papierkorb-Projekt', '${OLD_TRASH}');
+
+    INSERT INTO custom_sections (id, artist_id, project_id, name, type, value, sort_order, deleted_at) VALUES
+      (1, NULL, NULL, 'Festival-Notiz', 'text', 'root text', 0, NULL),
+      (3, 1, NULL, 'Hospitality', 'text', 'A hospitality', 0, NULL),
+      (4, 2, NULL, 'hospitality ', 'text', 'B hospitality', 0, NULL),
+      (5, 2, NULL, 'Rider', 'links', NULL, 1, NULL),
+      (6, NULL, 1, 'Technik', 'text', 'Alpha Technik', 0, NULL),
+      (7, NULL, 3, 'Technik', 'text', 'Beta Technik', 0, NULL),
+      (8, NULL, 2, 'Ablauf', 'text', 'trashed project text', 0, NULL),
+      (9, NULL, 2, 'Pläne', 'links', NULL, 1, NULL),
+      (10, 1, NULL, 'Alte Liste', 'links', NULL, 1, '${OLD_TRASH}'),
+      (11, NULL, 1, 'Alte Notiz', 'text', 'gone', 1, '${OLD_TRASH}');
+
+    INSERT INTO custom_columns (id, name, type, scope, artist_id, project_id, key, kind) VALUES
+      (50, 'Budget', 'number', 'global', NULL, NULL, NULL, 'custom'),
+      (51, 'Nur Anna', 'text', 'artist', 1, NULL, NULL, 'custom');
+    INSERT INTO custom_columns (id, name, type, kind, deleted_at) VALUES (52, 'Alt', 'text', 'custom', '${OLD_TRASH}');
+
+    INSERT INTO tasks (id, artist_id, project_id, title, custom_values, parent_id, deleted_at) VALUES
+      (10, NULL, 1, 'Alpha Aufgabe', '{"50":12}', NULL, NULL),
+      (11, NULL, 1, 'Alpha Unteraufgabe', '{}', 10, NULL),
+      (12, 1, NULL, 'Unteraufgabe beim Künstler', '{}', 10, NULL),
+      (13, NULL, 1, 'Gelöschte Aufgabe', '{}', NULL, '${OLD_TRASH}'),
+      (14, NULL, 1, 'Waise', '{}', 13, NULL),
+      (15, 1, NULL, 'Anna Aufgabe', '{}', NULL, NULL),
+      (16, 3, NULL, 'Clara Aufgabe', '{}', NULL, NULL),
+      (20, NULL, 2, 'Im Papierkorb-Projekt', '{}', NULL, NULL),
+      (21, NULL, 2, 'Darunter', '{}', 20, NULL),
+      (22, NULL, 2, 'Schon gelöscht', '{}', NULL, '${OLD_TRASH}'),
+      (30, NULL, NULL, 'Festival-Aufgabe', '{}', NULL, NULL);
+    INSERT INTO events (id, artist_id, project_id, type, title, start_at, end_at, all_day) VALUES
+      (10, NULL, 1, 'Auftritt', 'Konzert', '2026-09-01T20:00', '2026-09-01T22:00', 0),
+      (11, 1, NULL, 'Anreise', 'Anreise', '2026-08-31', NULL, 1),
+      (30, NULL, NULL, 'Termin', 'Saison-Termin', '2026-07-01', NULL, 1);
+    INSERT INTO contacts (id, artist_id, project_id, name) VALUES
+      (10, NULL, 1, 'Paula Projekt'),
+      (11, 3, NULL, 'Clara Kontakt'),
+      (20, NULL, 2, 'Im Papierkorb'),
+      (30, NULL, NULL, 'Saison-Kontakt');
+    INSERT INTO links (id, artist_id, project_id, event_id, task_id, section_id, label, deleted_at) VALUES
+      (10, NULL, 1, NULL, NULL, NULL, 'Alpha Link', NULL),
+      (11, NULL, NULL, NULL, NULL, 5, 'Rider-PDF', NULL),
+      (12, NULL, NULL, NULL, NULL, 5, 'Alter Rider', '${OLD_TRASH}'),
+      (13, NULL, NULL, NULL, NULL, 10, 'In alter Liste', NULL),
+      (20, NULL, 2, NULL, NULL, NULL, 'Papierkorb-Link', NULL),
+      (21, NULL, NULL, NULL, NULL, 9, 'Plan', NULL),
+      (30, NULL, NULL, NULL, NULL, NULL, 'Saison-Link', NULL),
+      (40, NULL, NULL, NULL, 10, NULL, 'An Aufgabe', NULL),
+      (41, NULL, NULL, 10, NULL, NULL, 'An Termin', NULL);
+  `);
+  db.close();
+}
+
+/** A string as an SQL literal. */
+function sq(s) {
+  return `'${String(s).replace(/'/g, "''")}'`;
+}
+
+/** The same season as the build before WP-R5 left it: no task_columns, no settings.rev, version 0. */
+function degradeToGeneration0(file) {
+  const db = lib.openDb(file);
+  db.exec(`
+    ALTER TABLE artists DROP COLUMN task_columns;
+    ALTER TABLE projects DROP COLUMN task_columns;
+    ALTER TABLE settings DROP COLUMN rev;
+    PRAGMA user_version = 0;
+  `);
+  db.close();
+}
+
+function freshFile(name, gen = 1) {
+  const file = join(tmp, name);
+  buildV1Season(file);
+  if (gen === 0) degradeToGeneration0(file);
+  return file;
+}
+
+/** Open the way getDb() does — the real init path, snapshot beside the file. */
+function openV2(file) {
+  const db = lib.openDb(file);
+  /** @type {any} */
+  let report = null;
+  try {
+    db2.initDb(db, false, { snapshotPath: db2.preV2SnapshotPath(file), onConverted: (r) => (report = r) });
+  } catch (err) {
+    db.close();
+    throw err;
+  }
+  return { db, report };
+}
+
+const layoutOf = (db, pageId) => {
+  const r = one(db, 'SELECT p.layout, t.template FROM pages p JOIN page_types t ON t.id = p.type_id WHERE p.id = ?', pageId);
+  return JSON.parse(r.layout ?? r.template);
+};
+const shape = (layout) => layout.map((b) => `${b.key}:${b.kind}@${b.x}/${b.w}`).join(' ');
+
+/* ---------- 1. a generation-1 season converts ---------- */
+
+console.log('\n── 1. Generation 1 → 2');
+const fileA = freshFile('a.db');
+const v1Counts = (() => {
+  const db = lib.openDb(fileA, { readonly: true });
+  const c = Object.fromEntries(
+    ['artists', 'projects', 'custom_sections', 'tasks', 'events', 'contacts', 'links', 'custom_columns'].map((t) => [t, n(db, `SELECT COUNT(*) AS n FROM ${t}`)]),
+  );
+  c.textSections = n(db, "SELECT COUNT(*) AS n FROM custom_sections WHERE type = 'text'");
+  db.close();
+  return c;
+})();
+const { db: A, report: RA } = openV2(fileA);
+
+check('the conversion ran and reported', !!RA);
+check('stamped generation 2', n(A, 'SELECT user_version AS n FROM pragma_user_version') === 2);
+check('the v1 tables are gone', !rows(A, "SELECT name FROM sqlite_master WHERE name IN ('artists','projects','custom_sections') OR name LIKE 'v1\\_%' ESCAPE '\\'").length);
+check('foreign_key_check is clean', rows(A, 'PRAGMA foreign_key_check').length === 0);
+check('integrity_check is ok', one(A, 'PRAGMA integrity_check').integrity_check === 'ok');
+
+// Counts per table: nothing lost, nothing invented.
+check('pages = root + artists + projects', n(A, 'SELECT COUNT(*) AS n FROM pages') === 1 + v1Counts.artists + v1Counts.projects, `${n(A, 'SELECT COUNT(*) AS n FROM pages')}`);
+check('texts = text sections', n(A, 'SELECT COUNT(*) AS n FROM texts') === v1Counts.textSections);
+for (const t of ['tasks', 'events', 'contacts', 'links', 'custom_columns']) {
+  check(`${t}: every row kept`, n(A, `SELECT COUNT(*) AS n FROM ${t}`) === v1Counts[t]);
+}
+check('three built-in page types', rows(A, 'SELECT key FROM page_types ORDER BY id').map((r) => r.key).join() === 'festival,kuenstler,projekt');
+
+// Ids (C5): projects keep theirs; root and Künstler continue above the projects' sequence (7).
+const page = (origin) => one(A, 'SELECT * FROM pages WHERE origin = ?', origin);
+const root = page('season');
+check('root id continues above the project sequence', root?.id === 8, `${root?.id}`);
+check('root is named after the season, no colour', root?.name === 'Testfest 2026' && root?.color === null);
+check('Künstler ids follow in Übersicht order (sort_order, name)',
+  [page('artist:2'), page('artist:3'), page('artist:1'), page('artist:4')].map((p) => `${p?.id}/${p?.sort_order}`).join() === '9/0,10/1,11/2,12/3');
+check('project pages keep the project id', page('project:1')?.id === 1 && page('project:5')?.id === 5 && page('project:2')?.id === 2);
+check('projects hang under their artist page', page('project:1')?.parent_id === 11 && page('project:3')?.parent_id === 9 && page('project:5')?.parent_id === 10);
+check('project fields carried (code, status, colour, description → notes)',
+  page('project:1')?.code === 'A1' && page('project:1')?.status === 'In Progress' && page('project:1')?.notes === 'Beschreibung' && page('project:3')?.color === '#00ff00');
+check('artist fields carried (colour, notes)', page('artist:1')?.color === '#123456' && page('artist:1')?.notes === 'Notiz A');
+check('sqlite_sequence never hands out an old id again',
+  n(A, "SELECT seq AS n FROM sqlite_sequence WHERE name = 'pages'") >= 12 && n(A, "SELECT seq AS n FROM sqlite_sequence WHERE name = 'custom_columns'") >= 52);
+
+// Every item re-homed.
+const homeOf = (t, id) => one(A, `SELECT page_id, bereich_key FROM ${t} WHERE id = ?`, id);
+check('season-level rows land on the root', ['tasks', 'events', 'contacts', 'links'].every((t) => homeOf(t, 30)?.page_id === 8));
+check('artist rows land on the artist page', homeOf('tasks', 15)?.page_id === 11 && homeOf('events', 11)?.page_id === 11 && homeOf('contacts', 11)?.page_id === 10);
+check('project rows land on the project page', homeOf('tasks', 10)?.page_id === 1 && homeOf('contacts', 10)?.page_id === 1 && homeOf('links', 10)?.page_id === 1);
+check('a subtask follows its parent\'s page (the artist-level one moves)', homeOf('tasks', 12)?.page_id === 1 && homeOf('tasks', 11)?.page_id === 1);
+check('task- and event-attached links land on their host\'s page', homeOf('links', 40)?.page_id === 1 && homeOf('links', 41)?.page_id === 1);
+check('custom_values untouched (column ids kept)', one(A, 'SELECT custom_values FROM tasks WHERE id = 10').custom_values === '{"50":12}');
+
+// Bereich keys: NULL except where the primary would move an item somewhere else than today.
+check('direct items are unkeyed where their Bereich is the primary', [['tasks', 10], ['contacts', 10], ['links', 10], ['tasks', 15]].every(([t, id]) => homeOf(t, id)?.bereich_key === null));
+check('link-list links are keyed to their list', homeOf('links', 11)?.bereich_key === 'cs5' && homeOf('links', 12)?.bereich_key === 'cs5');
+check('root events keep showing in Saison-Termine (not the primary Nächste Termine)', homeOf('events', 30)?.bereich_key === 'termine');
+
+/* ---------- 2. layouts ---------- */
+
+console.log('\n── 2. Layouts');
+const typeT = (key) => JSON.parse(one(A, 'SELECT template FROM page_types WHERE key = ?', key).template);
+const festival = typeT('festival');
+check('root follows the Festival template', root?.layout === null);
+check('Festival template = the translated Übersicht, hidden content appended',
+  shape(festival) ===
+    'aufmerksamkeit:aufmerksamkeit@0/12 events:termine@0/6 termine:termine@6/6 artists:unterseiten@0/12 tasks:aufgaben@0/12 cs1:notiz@0/6 kontakte:kontakte@0/12 links:links@0/12',
+  shape(festival));
+check('Übersicht kinds and config: Künstler grid rolls up, Nächste Termine rolls up, Saison-Termine is own',
+  json(festival[3].config) === json({ rollup: true, typeFilter: ['kuenstler'] }) && festival[1].config?.rollup === true && festival[2].config === undefined);
+check('titles = today\'s headings, label overrides applied',
+  festival.map((b) => b.title).join('|') === 'Braucht Aufmerksamkeit|Nächste Termine|Saison-Termine|Acts|Aufgaben|Festival-Notiz|Saison-Kontakte|Dokumente & Links',
+  festival.map((b) => b.title).join('|'));
+check('y is reading order', festival.every((b, i) => b.y === i));
+
+const kT = typeT('kuenstler');
+check('Künstler template = Standard, the shared text promoted, dead keys dropped',
+  shape(kT) === 'projekte:unterseiten@0/6 kontakte:kontakte@6/6 notiz1:notiz@0/12 aufgaben:aufgaben@0/12 termine:termine@0/12 links:links@0/12', shape(kT));
+check('promoted Notiz carries the section name; Unterseiten title from the override',
+  kT[2].title === 'Hospitality' && kT[0].title === 'Produktionen' && json(kT[0].config) === json({ typeFilter: ['projekt'] }));
+const pT = typeT('projekt');
+check('Projekt template = Standard with „Technik" promoted',
+  shape(pT) === 'notiz1:notiz@0/12 kontakte:kontakte@0/6 links:links@6/6 termine:termine@0/12 aufgaben:aufgaben@0/12', shape(pT));
+
+check('a page equal to its template follows it (layout NULL): artist 1, project 1',
+  page('artist:1')?.layout === null && page('project:1')?.layout === null);
+check('an own layout canonically equal to the template collapses to NULL: project 3', page('project:3')?.layout === null);
+check('re-keyed texts point at the template key', one(A, 'SELECT bereich_key FROM texts WHERE id = 3').bereich_key === 'notiz1'
+  && one(A, 'SELECT bereich_key FROM texts WHERE id = 6').bereich_key === 'notiz1' && one(A, 'SELECT bereich_key FROM texts WHERE id = 7').bereich_key === 'notiz1');
+
+const bruno = layoutOf(A, 9);
+check('a page whose sections the Standard does not name gets its own layout, sections appended',
+  page('artist:2')?.layout !== null && shape(bruno) ===
+    'projekte:unterseiten@0/6 kontakte:kontakte@6/6 aufgaben:aufgaben@0/12 termine:termine@0/12 links:links@0/12 notiz1:notiz@0/12 cs5:links@0/12',
+  shape(bruno));
+check('the link list is its own Links Bereich titled after the section', bruno[6].title === 'Rider' && one(A, 'SELECT bereich_key FROM texts WHERE id = 4').bereich_key === 'notiz1');
+
+const clara = layoutOf(A, 10);
+check('custom arrangement: hidden entries dropped, mandatory hidden ignored, foreign and dead cs dropped, hidden contacts appended',
+  shape(clara) === 'aufgaben:aufgaben@0/12 projekte:unterseiten@0/6 termine:termine@0/12 aufmerksamkeit:aufmerksamkeit@0/12 links:links@0/12 kontakte:kontakte@0/12',
+  shape(clara));
+check('the appended Bereich carries today\'s heading', clara[5].title === 'Künstler-Kontakte');
+
+const gamma = layoutOf(A, 5);
+check('half widths follow the 2-column auto-placement; fullWidth keys forced full',
+  shape(gamma) === 'aufgaben:aufgaben@0/12 kontakte:kontakte@0/6 termine:termine@6/6 links:links@0/12 stats:statistik@0/6', shape(gamma));
+
+check('report: dropped entries (hidden · foreign cs · dead cs · fakten)',
+  [RA.dropped.hidden, RA.dropped.foreignCs, RA.dropped.deadCs, RA.dropped.fakten].join() === '14,2,1,2',
+  [RA.dropped.hidden, RA.dropped.foreignCs, RA.dropped.deadCs, RA.dropped.fakten].join());
+check('report: three Bereiche appended for hidden content (root contacts + links, Clara\'s contacts)',
+  RA.hiddenContentAppended.bereiche === 3 && RA.hiddenContentAppended.rows === 3, json(RA.hiddenContentAppended));
+check('every live item has a Bereich of its kind', (() => {
+  const kind = { tasks: 'aufgaben', events: 'termine', contacts: 'kontakte', links: 'links' };
+  return Object.entries(kind).every(([t, k]) =>
+    rows(A, `SELECT DISTINCT page_id FROM ${t} WHERE deleted_at IS NULL`).every((r) => layoutOf(A, r.page_id).some((b) => b.kind === k)));
+})());
+
+/* ---------- 3. soft deletes → batches ---------- */
+
+console.log('\n── 3. Trash batches');
+const batchOf = (t, id) => one(A, `SELECT deleted_at, del_batch FROM ${t} WHERE id = ?`, id);
+const batch = (id) => one(A, 'SELECT * FROM trash_batches WHERE id = ?', id);
+const p2 = page('project:2');
+check('the trashed project is its own batch root', !!p2?.del_batch && batch(p2.del_batch)?.root_table === 'pages' && batch(p2.del_batch)?.root_id === 2);
+check('its live children were re-stamped into its batch (tasks, subtask, contact, link, text, list link)',
+  [['tasks', 20], ['tasks', 21], ['contacts', 20], ['links', 20], ['texts', 8], ['links', 21]].every(([t, id]) => batchOf(t, id)?.del_batch === p2?.del_batch && batchOf(t, id)?.deleted_at !== null));
+check('a batch that took in live rows starts a fresh window, so nothing purges on first open',
+  batch(p2?.del_batch)?.at !== OLD_TRASH && p2?.deleted_at === batch(p2?.del_batch)?.at);
+check('an already-trashed child keeps its own batch and date', batchOf('tasks', 22)?.del_batch !== p2?.del_batch && batchOf('tasks', 22)?.deleted_at === OLD_TRASH
+  && batch(batchOf('tasks', 22)?.del_batch)?.at === OLD_TRASH);
+check('the orphan subtask joins its trashed parent\'s batch', batchOf('tasks', 14)?.del_batch === batchOf('tasks', 13)?.del_batch && batchOf('tasks', 14)?.deleted_at !== null);
+const listBatch = batch(batchOf('links', 13)?.del_batch);
+check('a trashed link list is a „bereich" batch carrying its Bereich, its live link re-stamped into it',
+  listBatch?.root_table === 'bereich' && listBatch?.root_id === 11 && json(JSON.parse(listBatch?.note ?? 'null')) === json({ bereich: { key: 'cs10', kind: 'links', title: 'Alte Liste' } }));
+const textBatch = batch(batchOf('texts', 11)?.del_batch);
+check('a trashed text section keeps its name in the batch note', textBatch?.root_table === 'texts' && JSON.parse(textBatch?.note ?? 'null')?.bereich?.title === 'Alte Notiz');
+check('the trashed artist is a batch; trashed custom column too', !!page('artist:4')?.del_batch && !!batchOf('custom_columns', 52)?.del_batch);
+check('no trashed row without a batch', ['pages', 'texts', 'tasks', 'events', 'contacts', 'links'].every((t) => n(A, `SELECT COUNT(*) AS n FROM ${t} WHERE deleted_at IS NOT NULL AND del_batch IS NULL`) === 0));
+check('no live row under a trashed page', ['texts', 'tasks', 'events', 'contacts', 'links'].every((t) =>
+  n(A, `SELECT COUNT(*) AS n FROM ${t} x JOIN pages p ON p.id = x.page_id WHERE x.deleted_at IS NULL AND p.deleted_at IS NOT NULL`) === 0));
+
+/* ---------- 4. settings, columns, labels ---------- */
+
+console.log('\n── 4. Settings, columns, type names');
+const setting = (k) => one(A, 'SELECT value, rev FROM settings WHERE key = ?', k);
+check('layout settings removed', ['artist_layout', 'project_layout', 'dashboard_layout', 'artist_layout_saved', 'project_statuses'].every((k) => !setting(k)));
+check('project_statuses → page_statuses', JSON.parse(setting('page_statuses')?.value ?? '[]').length === 3);
+check('labels reduced to landing.*', setting('labels')?.value === json([{ key: 'landing.notizen', label: 'Merkzettel' }]));
+check('the settings generation moved past the old one', n(A, 'SELECT MAX(rev) AS n FROM settings') === 4);
+const types = Object.fromEntries(rows(A, 'SELECT key, name, plural FROM page_types').map((r) => [r.key, r]));
+check('dash.artists → Künstler type name and plural; project.kicker → Projekt name',
+  types.kuenstler.name === 'Acts' && types.kuenstler.plural === 'Acts' && types.projekt.name === 'Produktion' && types.projekt.plural === 'Projekte');
+check('custom columns lose their scope and get a key', !rows(A, 'PRAGMA table_info(custom_columns)').some((c) => ['scope', 'artist_id', 'project_id'].includes(c.name))
+  && rows(A, 'SELECT key FROM custom_columns').every((r) => typeof r.key === 'string' && r.key.length > 0));
+check('the report counts the scoped column and the dropped column override', RA.columns.madeSeasonWide === 1 && RA.columns.overridesDropped === 1);
+
+/* ---------- 5. snapshot, second open ---------- */
+
+console.log('\n── 5. Snapshot and idempotence');
+A.close();
+const snap = db2.preV2SnapshotPath(fileA);
+check('the snapshot is written beside the file', existsSync(snap));
+{
+  const s = lib.openDb(snap, { readonly: true });
+  check('the snapshot is the generation-1 file, every row in it',
+    n(s, 'SELECT user_version AS n FROM pragma_user_version') === 1 && n(s, 'SELECT COUNT(*) AS n FROM tasks') === v1Counts.tasks && n(s, 'SELECT COUNT(*) AS n FROM artists') === v1Counts.artists);
+  s.close();
+}
+const snapMtime = statSync(snap).mtimeMs;
+const afterFirst = bytes(fileA);
+{
+  const { db, report } = openV2(fileA);
+  check('a second open converts nothing', report === null);
+  db.close();
+}
+check('a second open leaves the file byte-identical', sameBytes(afterFirst, bytes(fileA)));
+check('a second open does not rewrite the snapshot', statSync(snap).mtimeMs === snapMtime);
+
+/* ---------- 6. generation 0 ---------- */
+
+console.log('\n── 6. Generation 0 (before WP-R5)');
+const file0 = freshFile('g0.db', 0);
+{
+  const raw = lib.openDb(file0, { readonly: true });
+  check('fixture is generation 0 without task_columns / settings.rev',
+    n(raw, 'SELECT user_version AS n FROM pragma_user_version') === 0 && !rows(raw, 'PRAGMA table_info(settings)').some((c) => c.name === 'rev'));
+  raw.close();
+}
+const { db: Z, report: RZ } = openV2(file0);
+check('a generation-0 file converts through the frozen chain', RZ?.generationFound === 0 && n(Z, 'SELECT user_version AS n FROM pragma_user_version') === 2);
+{
+  const a = lib.openDb(fileA, { readonly: true });
+  check('…to the same pages, items, batches and layouts as generation 1',
+    ['pages', 'texts', 'tasks', 'events', 'contacts', 'links', 'trash_batches'].every((t) => n(Z, `SELECT COUNT(*) AS n FROM ${t}`) === n(a, `SELECT COUNT(*) AS n FROM ${t}`))
+      && shape(layoutOf(Z, 10)) === shape(clara) && one(Z, "SELECT template FROM page_types WHERE key = 'kuenstler'").template === json(kT));
+  a.close();
+}
+Z.close();
+
+/* ---------- 7. a failing conversion changes nothing ---------- */
+
+console.log('\n── 7. Failure and crash');
+/** @type {Array<{ label: string, gen: number, step: string, act: (step: string, db: any) => void }>} */
+const FAILURES = [
+  { label: 'a throw after the rebuild', gen: 1, step: 'converted', act: () => { throw new Error('injected'); } },
+  { label: 'a throw inside the v1 chain of a generation-0 file', gen: 0, step: 'v1-chain', act: () => { throw new Error('injected'); } },
+  { label: 'a dangling row caught by the verification', gen: 1, step: 'verify', act: (_step, db) => db.exec("INSERT INTO tasks (page_id, title) VALUES (99999, 'x')") },
+];
+for (const { label, gen, step, act } of FAILURES) {
+  const file = freshFile(`fail-${gen}-${step}.db`, gen);
+  const before = bytes(file);
+  conv.setConversionHookForTests((s, db) => { if (s === step) act(s, db); });
+  /** @type {any} */
+  let err = null;
+  try {
+    openV2(file).db.close();
+  } catch (e) {
+    err = e;
+  }
+  conv.setConversionHookForTests(null);
+  check(`${label}: the open fails with a German message`, err && /unverändert/.test(err.message), err?.message ?? 'no error');
+  if (step === 'verify') check(`${label}: the message names the check`, /Fremdschlüssel|Zeilen/.test(err?.message ?? ''), err?.message);
+  check(`${label}: the file is byte-identical`, sameBytes(before, bytes(file)));
+  const retry = openV2(file);
+  check(`${label}: the next open converts it`, retry.report !== null && n(retry.db, 'SELECT user_version AS n FROM pragma_user_version') === 2);
+  retry.db.close();
+}
+
+{
+  const file = freshFile('crash.db');
+  const before = bytes(file);
+  const r = spawnSync(TSX, [fileURLToPath(import.meta.url)], {
+    env: { ...process.env, MIGRATE_CHECK_CHILD: 'crash', MIGRATE_CHECK_FILE: file },
+    cwd: join(REPO, 'server'),
+    encoding: 'utf8',
+  });
+  // tsx runs the script in a child of its own and reports that child's SIGKILL as 128 + 9.
+  check('a process killed mid-conversion dies by the signal', r.signal === 'SIGKILL' || r.status === 137, `status ${r.status}, signal ${r.signal}, ${r.stdout}${r.stderr}`);
+  const raw = lib.openDb(file);
+  check('after the kill the file is still generation 1 with its v1 tables',
+    n(raw, 'SELECT user_version AS n FROM pragma_user_version') === 1 && n(raw, 'SELECT COUNT(*) AS n FROM artists') === v1Counts.artists
+      && !one(raw, "SELECT 1 AS n FROM sqlite_master WHERE name = 'pages'"));
+  raw.close();
+  check('…and byte-identical once the journal is replayed', sameBytes(before, bytes(file)));
+  const retry = openV2(file);
+  check('the next open converts it', retry.report !== null && n(retry.db, 'SELECT COUNT(*) AS n FROM pages') === 1 + v1Counts.artists + v1Counts.projects);
+  retry.db.close();
+}
+
+/* ---------- 8. versions, both directions ---------- */
+
+console.log('\n── 8. Versions');
+{
+  const before = bytes(fileA);
+  const db = lib.openDb(fileA);
+  /** @type {any} */
+  let err = null;
+  try {
+    v1.v1InitDb(db, false);
+  } catch (e) {
+    err = e;
+  }
+  db.close();
+  check('the v1 open path refuses a converted file', err && /neueren Version/.test(err.message) && /Datenformat 2/.test(err.message), err?.message ?? 'opened');
+  check('…and leaves it byte-identical', sameBytes(before, bytes(fileA)));
+}
+{
+  const file = freshFile('future.db');
+  const { db } = openV2(file);
+  db.exec('PRAGMA user_version = 3');
+  db.close();
+  const before = bytes(file);
+  /** @type {any} */
+  let err = null;
+  try {
+    openV2(file).db.close();
+  } catch (e) {
+    err = e;
+  }
+  check('this build refuses generation 3', err && /Datenformat 3, diese App: 2/.test(err.message), err?.message ?? 'opened');
+  check('…and leaves it byte-identical', sameBytes(before, bytes(file)));
+}
+{
+  const file = freshFile('lowered.db');
+  const first = openV2(file);
+  const pages = n(first.db, 'SELECT COUNT(*) AS n FROM pages');
+  first.db.exec('PRAGMA user_version = 1');
+  first.db.close();
+  const again = openV2(file);
+  check('a converted file whose stamp was lowered is restamped, not converted twice',
+    again.report === null && n(again.db, 'SELECT user_version AS n FROM pragma_user_version') === 2 && n(again.db, 'SELECT COUNT(*) AS n FROM pages') === pages);
+  again.db.close();
+}
+{
+  const file = join(tmp, 'fresh.db');
+  const db = lib.openDb(file);
+  db2.initDb(db, true);
+  check('a fresh season is born generation 2 with one root and the default templates',
+    n(db, 'SELECT user_version AS n FROM pragma_user_version') === 2 && n(db, 'SELECT COUNT(*) AS n FROM pages') === 1
+      && JSON.parse(one(db, "SELECT template FROM page_types WHERE key = 'projekt'").template)[0]?.kind === 'notiz');
+  check('a fresh season writes no snapshot', !existsSync(db2.preV2SnapshotPath(file)));
+  db.close();
+}
+
+rmSync(tmp, { recursive: true, force: true });
+console.log(`\n${count.failures ? `✗ ${count.failures} von ${count.checks} Prüfungen fehlgeschlagen` : `✓ alle ${count.checks} Prüfungen ok`}`);
+process.exit(count.failures ? 1 : 0);
