@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import ExcelJS from 'exceljs';
 import { getDb } from '../db';
-import { requestScope } from '../lib/pages';
+import { livePage, requestScope } from '../lib/pages';
 import { listTasks } from '../lib/queries';
 import { belowParam, numParam as num, scopeParam } from '../lib/query';
 import type { Database } from '../lib/sqlite';
@@ -90,7 +90,10 @@ function isoDay(s: string | null): string {
  */
 exportRouter.get('/tasks.xlsx', async (req, res) => {
   const db = getDb();
-  const pageIds = requestScope(db, num(req.query.page_id), belowParam(req.query.below));
+  const pageId = num(req.query.page_id);
+  // A sheet of a page that is gone is a 404, like its print and overview — not an empty download.
+  if (pageId !== undefined) livePage(db, pageId);
+  const pageIds = requestScope(db, pageId, belowParam(req.query.below));
   const tasks = listTasks(db, { pageIds, scope: scopeParam(req.query.scope), order: 'due' }) as TaskRow[];
   const path = pathColumns(db, pageIds);
   // Columns are season-wide, and `enabled` is their one visibility (SPEC §6). The fixed block is

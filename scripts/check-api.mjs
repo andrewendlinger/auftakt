@@ -1227,6 +1227,10 @@ try {
     check('without below=1 the sheet is the page’s own tasks', JSON.stringify(own) === JSON.stringify(['X Kuenstleraufgabe']), own.join(', '));
     const season = (await sheetOf('')).slice(1).map((r) => r[0]);
     check('no page_id is the whole season', ['X fremd', 'X Fern', 'X Projektaufgabe'].every((t) => season.includes(t)), `${season.length} rows`);
+    await ok('DELETE', `/pages/${stranger.id}`);
+    const trashed = await fetch(`${API}/export/tasks.xlsx?page_id=${stranger.id}`);
+    const missing = await fetch(`${API}/export/tasks.xlsx?page_id=999999`);
+    check('the sheet of a trashed or missing page is a 404', trashed.status === 404 && missing.status === 404, `${trashed.status} ${missing.status}`);
   }
 
   // ------------------------------------------------------------ the Ein-Pager's data (SPEC Q2)
