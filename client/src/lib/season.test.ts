@@ -88,7 +88,7 @@ describe('seasonGone', () => {
     fresh.seasonGone();
     expect(fresh.getWindowSeason()).toBeNull();
     expect(sessionStorage.getItem('auftakt-season-gone')).toBe('1');
-    expect(nav).toEqual(['#/', 'reload']);
+    expect(nav).toEqual(['#/saisons', 'reload']);
   });
 
   it('makes a burst of 410s one reload', async () => {
@@ -96,13 +96,13 @@ describe('seasonGone', () => {
     fresh.seasonGone();
     fresh.seasonGone();
     fresh.seasonGone();
-    expect(nav).toEqual(['#/', 'reload']);
+    expect(nav).toEqual(['#/saisons', 'reload']);
   });
 
   it('does not spend the relay flag in the document it is leaving', async () => {
     const fresh = await import('./season');
     fresh.seasonGone();
-    // replace('#/') fires a hashchange here, so LandingPage mounts in THIS document and asks.
+    // replace('#/saisons') fires a hashchange here, so LandingPage mounts in THIS document and asks.
     // Answering yes spends the flag on a toast the pending reload is about to wipe.
     expect(fresh.consumeSeasonGone()).toBe(false);
     expect(sessionStorage.getItem('auftakt-season-gone')).toBe('1');
@@ -162,7 +162,7 @@ describe('switchSeason', () => {
     expect(m.getWindowSeason()).toBe(7);
     expect(m.activate).toHaveBeenCalledWith(7);
     expect(m.broadcast).toHaveBeenCalledWith({ v: 1, type: 'invalidate' });
-    expect(nav).toEqual(['#/dashboard', 'reload']);
+    expect(nav).toEqual(['#/', 'reload']);
   });
 
   it('keeps the switch when moving the default fails for any other reason', async () => {
@@ -171,7 +171,7 @@ describe('switchSeason', () => {
     await m.switchSeason(7);
     expect(m.getWindowSeason()).toBe(7);
     expect(m.broadcast).toHaveBeenCalledWith({ v: 1, type: 'invalidate' });
-    expect(nav).toEqual(['#/dashboard', 'reload']);
+    expect(nav).toEqual(['#/', 'reload']);
   });
 
   it('yields when its own activate comes back 410', async () => {
@@ -182,9 +182,9 @@ describe('switchSeason', () => {
       return Promise.reject(Object.assign(new Error('Saison existiert nicht mehr'), { status: 410 }));
     });
     await m.switchSeason(5);
-    // seasonGone's own navigation to the landing page, and nothing after it. A '#/dashboard'
+    // seasonGone's own navigation to the landing page, and nothing after it. A '#/'
     // here means LandingPage — the only consumer of the relay flag — never mounts (PR50-01).
-    expect(nav).toEqual(['#/', 'reload']);
+    expect(nav).toEqual(['#/saisons', 'reload']);
     expect(m.broadcast).not.toHaveBeenCalled();
     expect(m.getWindowSeason()).toBeNull();
   });

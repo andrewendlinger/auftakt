@@ -1,21 +1,14 @@
 import type {
   AnnouncementFeed,
-  Artist,
-  ArtistCreate,
-  ArtistUpdate,
+  BereichRemoval,
   Contact,
   ContactCreate,
   ContactUpdate,
   CustomColumn,
   CustomColumnCreate,
   CustomColumnUpdate,
-  CustomSection,
-  CustomSectionCreate,
-  CustomSectionUpdate,
-  Dashboard,
-  DeletedItem,
-  DeletedType,
-  DependentCounts,
+  DashboardData,
+  DeleteResult,
   EventCreate,
   EventItem,
   EventUpdate,
@@ -29,20 +22,32 @@ import type {
   LinkUpdate,
   OptionReassign,
   OptionUsage,
-  Project,
-  ProjectCreate,
-  ProjectUpdate,
-  SearchResults,
+  Page,
+  PageCreate,
+  PageDependents,
+  PagePlace,
+  PageRef,
+  PageType,
+  PageTypeCreate,
+  PageTypeUpdate,
+  PageUpdate,
   Season,
-  SeasonCopyOptions,
+  SeasonCreate,
   SeasonList,
   SeasonPatch,
   SeasonStatsMap,
   Settings,
   Task,
   TaskCreate,
-  TaskPlacement,
   TaskUpdate,
+  TemplateAdoption,
+  TextCreate,
+  TextRow,
+  TextUpdate,
+  TransferResult,
+  TransferWhat,
+  TreePage,
+  BatchView,
   WritableSettings,
 } from './types';
 import { getWindowSeason, pinFromResponse, seasonGone } from '../lib/season';
@@ -171,7 +176,8 @@ function resource<T, Create, Update>(path: string) {
     get: (id: ID) => http<T>('GET', `${path}/${id}`),
     create: (data: Create) => http<T>('POST', path, data),
     update: (id: ID, data: Update) => http<T>('PATCH', `${path}/${id}`, data),
-    remove: (id: ID) => http<{ id: ID; deleted: boolean }>('DELETE', `${path}/${id}`),
+    remove: (id: ID) => http<DeleteResult>('DELETE', `${path}/${id}`),
+    /** Restores the whole batch the row was trashed with (C4). */
     restore: (id: ID) => http<T>('POST', `${path}/${id}/restore`),
     /** Renumber sort_order to match `ids`. Only exists server-side where sort_order is writable. */
     reorder: (ids: ID[]) => http<{ ok: true; count: number }>('POST', `${path}/reorder`, { ids }),
@@ -179,100 +185,90 @@ function resource<T, Create, Update>(path: string) {
 }
 
 export const api = {
-  dashboard: () => http<Dashboard>('GET', '/dashboard'),
-  search: (q: string) => http<SearchResults>('GET', `/search${qs({ q })}`),
   /**
-   * The task export. A file rather than JSON, but an ordinary member here on purpose — it is
-   * `params` the caller varies, never the season, which rides the header like everything else.
-   * The filename comes back in `Content-Disposition` (`server/src/routes/export.ts`); the
-   * argument is only the fallback.
+   * A page's overview numbers — Statistik, Braucht Aufmerksamkeit, Nächste Termine and the
+   * Unterseiten cards. `below` widens them to the roll-up scope (home subtree plus references).
    */
-  exportTasks: (params?: Record<string, unknown>) =>
+  dashboard: (pageId: ID, below: boolean) =>
+    http<DashboardData>('GET', `/dashboard${qs({ page_id: pageId, below: below ? 1 : undefined })}`),
+  /** The task export (M4-C wires it up); the filename comes back in `Content-Disposition`. */
+  exportTasks: (params: { page_id?: ID; below?: 1; scope?: 'live' | 'archive' | 'all' }) =>
     download(`/export/tasks.xlsx${qs(params)}`, 'auftakt-aufgaben.xlsx'),
   getSettings: () => http<Settings>('GET', '/settings'),
   /**
-   * `rev` names the generation the patch was computed from, exactly as on `landing.patch`: the
-   * server answers 409 (carrying the current settings) rather than overwriting a newer one.
-   * Omitted where there is no generation to name or none is wanted — the Einstellungen page's
-   * single-field editors write unconditionally, `useSettingsArray().update()` conditionally.
+   * `rev` names the generation the patch was computed from: the server answers 409 (carrying the
+   * current settings) rather than overwriting a newer one. Omitted for an unconditional write.
    */
   patchSettings: (patch: Partial<WritableSettings>, rev?: number) =>
     http<Settings>('PATCH', '/settings', rev === undefined ? patch : { ...patch, rev }),
 
-  /**
-   * `dependents` is spread on rather than added to `resource()`: only these two tables have a
-   * delete affordance at page level, and the endpoint has no meaning for a leaf table. Counts
-   * what a soft delete would *hide*, which is not what the trash's cascade count means — see
-   * `DependentCounts`.
-   */
-  artists: {
-    ...resource<Artist, ArtistCreate, ArtistUpdate>('/artists'),
-    dependents: (id: ID) => http<DependentCounts>('GET', `/artists/${id}/dependents`),
+  pages: {
+    /** The whole live tree, without `notes`; `get` has the full row. */
+    ...resource<Page, PageCreate, PageUpdate>('/pages'),
+    tree: () => http<TreePage[]>('GET', '/pages'),
+    /** What a delete would hide with the page — counted live rows of the subtree. */
+    dependents: (id: ID) => http<PageDependents>('GET', `/pages/${id}/dependents`),
+    /** Posting the answer's `before` back is the undo. */
+    move: (id: ID, to: { parent_id: ID; index: number; refs?: PageRef[] }) =>
+      http<{ before: PagePlace; page: Page }>('POST', `/pages/${id}/move`, to),
+    addRef: (id: ID, underId: ID) => http<PageRef>('POST', `/pages/${id}/refs`, { under_id: underId }),
+    removeRef: (id: ID, underId: ID) => http<{ deleted: boolean }>('DELETE', `/pages/${id}/refs/${underId}`),
+    /** A Bereich with entries needs `entries`: 'move' (to `to`, else the primary) or 'delete'. */
+    removeBereich: (id: ID, key: string, body: { entries?: 'move' | 'delete'; to?: string | Record<string, string> } = {}) =>
+      http<BereichRemoval>('DELETE', `/pages/${id}/bereiche/${encodeURIComponent(key)}`, body),
   },
-  projects: {
-    ...resource<Project, ProjectCreate, ProjectUpdate>('/projects'),
-    dependents: (id: ID) => http<DependentCounts>('GET', `/projects/${id}/dependents`),
+  types: {
+    ...resource<PageType, PageTypeCreate, PageTypeUpdate>('/types'),
+    /** „Als Vorlage für alle <Typ>": the page's layout becomes the type's template. */
+    adopt: (id: ID, pageId: ID) => http<TemplateAdoption>('POST', `/types/${id}/adopt`, { page_id: pageId }),
   },
+  texts: resource<TextRow, TextCreate, TextUpdate>('/texts'),
   contacts: resource<Contact, ContactCreate, ContactUpdate>('/contacts'),
-  events: resource<EventItem, EventCreate, EventUpdate>('/events'),
+  events: {
+    ...resource<EventItem, EventCreate, EventUpdate>('/events'),
+    duplicate: (id: ID) => http<EventItem>('POST', `/events/${id}/duplicate`),
+  },
   tasks: {
     ...resource<Task, TaskCreate, TaskUpdate>('/tasks'),
     /**
-     * Move a task and its whole live subtree to another scope, in one server-side transaction.
-     * All three placement fields are explicit and always written, so this same call is also the
-     * undo: post back the placement the row had in the response's `before` (TTU-03).
+     * Soft-delete a task and its whole live subtree in one batch. Pass the answered ids to
+     * `restoreTree`, so a descendant already in the Papierkorb is not resurrected (TTU-35).
      */
-    // `sort_order` optional on the way in: omitting it lands the task at the head of its
-    // destination, passing the captured one back is how the undo restores the exact slot.
-    move: (id: ID, to: Omit<TaskPlacement, 'id' | 'sort_order'> & { sort_order?: number }) =>
-      http<{ ids: ID[]; before: TaskPlacement[] }>('POST', `/tasks/${id}/move`, to),
-    /**
-     * Soft-delete a task and its whole live subtree in one transaction. Answers with the ids it
-     * actually took — pass those to `restoreTree` to undo, so a descendant that was already in
-     * the Papierkorb is not resurrected along with them (TTU-35).
-     */
-    removeTree: (id: ID) => http<{ ids: ID[]; deleted: boolean }>('DELETE', `/tasks/${id}/tree`),
-    restoreTree: (id: ID, ids: ID[]) =>
-      http<{ ids: ID[] }>('POST', `/tasks/${id}/tree/restore`, { ids }),
+    removeTree: (id: ID) => http<{ ids: ID[]; deleted: boolean; batch: number | null }>('DELETE', `/tasks/${id}/tree`),
+    restoreTree: (id: ID, ids: ID[]) => http<{ ids: ID[] }>('POST', `/tasks/${id}/tree/restore`, { ids }),
   },
   links: resource<LinkItem, LinkCreate, LinkUpdate>('/links'),
+  customColumns: resource<CustomColumn, CustomColumnCreate, CustomColumnUpdate>('/custom-columns'),
   /**
    * Store an image for the flowing text (WP-37) and get back the reference to write into the
-   * Markdown. The **server** composes that URL; nothing here builds one, so the stored form stays
-   * decided in a single place.
+   * Markdown. The **server** composes that URL, so the stored form is decided in one place.
    */
   uploadImage: (body: ImageUpload) => http<ImageUploaded>('POST', '/images', body),
-  customColumns: resource<CustomColumn, CustomColumnCreate, CustomColumnUpdate>('/custom-columns'),
-  customSections: resource<CustomSection, CustomSectionCreate, CustomSectionUpdate>('/custom-sections'),
 
-  duplicateEvent: (id: ID) => http<EventItem>('POST', `/events/${id}/duplicate`),
+  /** Move or copy a page, a Bereich or an item — within this season or into another one. */
+  transfer: (body: {
+    what: TransferWhat;
+    to: { season?: ID; page_id: ID; key?: string; index?: number };
+    mode: 'move' | 'copy';
+    include?: Record<string, boolean>;
+  }) => http<TransferResult>('POST', '/transfer', body),
+  /** The undo of every journaled action — transfer, Bereich removal, template adoption. */
+  undoToken: (token: string) => http<{ ok: true }>('POST', `/transfer/${encodeURIComponent(token)}/undo`),
 
   /** How many rows hold each option value, and the bulk rewrite that lets one be retired. */
   usage: () => http<OptionUsage>('GET', '/usage'),
   reassignOption: (r: OptionReassign) => http<{ ok: true; changed: number }>('POST', '/usage/reassign', r),
 
-  /** The archive's trash: list soft-deleted rows, restore one, or permanently (cascade) purge one. */
-  deleted: {
-    list: () => http<DeletedItem[]>('GET', '/deleted'),
-    restore: (type: DeletedType, id: ID) => http<{ ok: true }>('POST', `/deleted/${type}/${id}/restore`),
-    purge: (type: DeletedType, id: ID) =>
-      http<{ ok: true; removed: DeletedItem['dependents'] }>('DELETE', `/deleted/${type}/${id}`),
+  /** The Papierkorb, one entry per user action. */
+  trash: {
+    list: () => http<BatchView[]>('GET', '/deleted'),
+    restore: (batch: number) => http<unknown>('POST', `/trash/${batch}/restore`),
+    purge: (batch: number) => http<{ removed: unknown }>('DELETE', `/trash/${batch}`),
   },
 
   seasons: () => http<SeasonList>('GET', '/seasons'),
   seasonStats: () => http<SeasonStatsMap>('GET', '/seasons/stats'),
-  createSeason: (label: string, opts?: { copyFrom?: ID } & Partial<SeasonCopyOptions>) =>
-    http<Season>('POST', '/seasons', {
-      label,
-      copyFrom: opts?.copyFrom,
-      includeArtists: opts?.artists,
-      includeContacts: opts?.contacts,
-      includeEvents: opts?.events,
-      includeProjects: opts?.projects,
-      includeTasks: opts?.tasks,
-      includeColumns: opts?.columns,
-      includeSettings: opts?.settings,
-    }),
+  createSeason: (body: SeasonCreate) => http<Season>('POST', '/seasons', body),
   activateSeason: (id: ID) => http<SeasonList>('POST', `/seasons/${id}/activate`),
   updateSeason: (id: ID, patch: SeasonPatch) => http<SeasonList>('PATCH', `/seasons/${id}`, patch),
   deleteSeason: (id: ID) => http<SeasonList>('DELETE', `/seasons/${id}`),
@@ -283,22 +279,14 @@ export const api = {
   /** Cross-season landing-page content (Notizen, Dokumente, Textfelder, Layout). */
   landing: {
     get: () => http<LandingContent>('GET', '/landing'),
-    /**
-     * `rev` names the generation the patch was computed from; the server answers 409 (carrying
-     * the current content) instead of overwriting a newer one. Omit it only where there is no
-     * generation to name — nothing in the client does, and `useLanding().update()` is the one
-     * caller.
-     */
+    /** `rev` names the generation the patch was computed from; a stale one is refused with 409. */
     patch: (patch: LandingPatch, rev?: number) =>
       http<LandingContent>('PATCH', '/landing', rev === undefined ? patch : { ...patch, rev }),
   },
 
   /**
-   * The announcement overlay's feed (WP-63). Read-only apart from „gesehen": announcements are
-   * hand-installed into `seasons.json`, so there is no create and nothing to patch.
-   *
-   * `seen` takes a version *or* an id, never a day — the server stamps that with `localDay()`,
-   * so the client keeps having no date logic at all.
+   * The announcement overlay's feed (WP-63). `seen` takes a version *or* an id, never a day — the
+   * server stamps that, so the client keeps having no date logic at all.
    */
   announcements: {
     get: () => http<AnnouncementFeed>('GET', '/announcements'),

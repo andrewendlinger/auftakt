@@ -83,18 +83,6 @@ describe('sortRuleState', () => {
     expect(sortRuleState('custom:7', [custom(7, 'Bezahlt', 0)])).toBe('hidden');
     expect(sortRuleState('custom:7', [custom(8)])).toBe('gone');
   });
-
-  // WP-59: „visible" is the pair (column, page), so the same season-wide rule is in effect on one
-  // page and inert on the next. Both directions matter — a page may show what the season hides
-  // *and* hide what it shows — and the stored rule is untouched either way.
-  it('follows this page’s override in both directions', () => {
-    expect(sortRuleState('priority', FACTORY_COLUMNS, { priority: true })).toBe('active');
-    expect(sortRuleState('status', FACTORY_COLUMNS, { status: false })).toBe('hidden');
-  });
-
-  it('ignores an override naming a column that is not on this page', () => {
-    expect(sortRuleState('due', [builtin('status')], { due: true })).toBe('gone');
-  });
 });
 
 describe('activeSortRules', () => {
@@ -172,7 +160,7 @@ describe('describeSortColumn', () => {
     });
   });
 
-  // `useGlobalColumns()` returns [] while the query is in flight and permanently if it fails.
+  // `useTaskColumns()` returns [] while the query is in flight and permanently if it fails.
   // Reporting 'gone' there told the user their whole hierarchy had been removed.
   it('says nothing when there is nothing to resolve against', () => {
     expect(describeSortColumn('status', [])).toEqual({ label: 'Status', state: 'active' });

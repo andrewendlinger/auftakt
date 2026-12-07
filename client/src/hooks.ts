@@ -3,17 +3,20 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { QueryClient, QueryKey } from '@tanstack/react-query';
 import { api } from './api/client';
 import type {
-  Artist,
-  ColumnOverrides,
+  Bereich,
+  Contact,
+  ContentKind,
   CustomColumn,
+  EventItem,
   CustomColumnOption,
   ID,
   LabelOverride,
   LandingContent,
   LandingDocInput,
   LandingPatch,
+  LinkItem,
   OptionUsage,
-  Project,
+  PageType,
   Settings,
   SettingsArrayKey,
   SettingsArrayValue,
@@ -21,17 +24,14 @@ import type {
   TaskSortRule,
   WritableSettings,
 } from './api/types';
-import { doneValueOf } from './api/types';
 import { postBroadcast } from './lib/broadcast';
 import { retryOnConflict } from './lib/conflict';
 import { errorMessage } from './lib/errors';
-import { pendingKey, queueWrite, settlePending, trackPending } from './lib/pending';
-import { DEFAULT_EVENT_WINDOW_DAYS } from './lib/eventGroups';
+import { pendingKey, settlePending, trackPending } from './lib/pending';
 import { LABEL_DEFAULTS, labelText, resolveLabels, type LabelKey } from './lib/labels';
-import { typeLabels, type TypeLabels } from './lib/deletedTypes';
+import { parseLayout } from './lib/bereiche';
 import { getWindowSeason } from './lib/season';
 import { normalizeEventTypeOptions, normalizeSelectOptions } from './lib/selectOptions';
-import { parseColumnOverrides, withColumnVisible } from './lib/taskColumns';
 import {
   ALL_METRICS,
   DEFAULT_ATTENTION_DAYS,
@@ -213,30 +213,6 @@ export function useCurrentSeasonId(): number | undefined {
 }
 
 /**
- * The window's season's name, read from the seasons.json registry — the one place a rename
- * always lands. The per-season `settings.saison` row is *not* it: it is a mirror the rename
- * writes best-effort into the season's own file, after the registry save and without failing
- * the rename if it does not land. Reading that row instead left the season-scope label in the
- * task table and the kicker on the printed one-pagers disagreeing with the switcher and the
- * landing card, with no in-app way to repair it (CCL-06). The setting stays as the file's own
- * self-description (seed/demo).
- *
- * Rides on the ['seasons'] query the header switcher already fetches on every page.
- *
- * Empty until the registry answers, and empty for good if it never does. The old `'Auftakt'`
- * fallback is not a name the server can ever store — every season overwrites it with its registry
- * label — so it was a placeholder that a failed `GET /api/seasons` left on screen indefinitely,
- * including as the kicker of a printed one-pager. Consumers drop the fragment instead (CCL-33).
- */
-export function useSaison(): string {
-  const { data } = useSeasons();
-  // useCurrentSeasonId owns the pin-with-default rule; spelling it out a second time here left
-  // the header chip and this label free to disagree the moment the rule changed (PR50-11).
-  const current = useCurrentSeasonId();
-  return data?.seasons.find((s) => s.id === current)?.label ?? '';
-}
-
-/**
  * The user-renameable word for a season („Saison"/„Saisons" by default, e.g. „Jahr"/
  * „Jahre"). Stored in the seasons.json registry — app-global, not per season — and
  * rides on the ['seasons'] query the header switcher already fetches on every page.
@@ -250,7 +226,7 @@ export function useSeasonTerm(): { singular: string; plural: string } {
 }
 
 /**
- * The event-type / project-status options as coloured `{ value, label, color }[]`, normalising
+ * The event-type / page-status options as coloured `{ value, label, color }[]`, normalising
  * the legacy plain-string form so every read site gets the same shape. This is the single
  * boundary where the two settings are parsed — consumers never touch the raw setting.
  */
@@ -259,181 +235,28 @@ export function useEventTypeOptions(): CustomColumnOption[] {
   return useMemo(() => normalizeEventTypeOptions(data?.event_types), [data?.event_types]);
 }
 
-export function useProjectStatusOptions(): CustomColumnOption[] {
+export function usePageStatusOptions(): CustomColumnOption[] {
   const { data } = useSettings();
-  return useMemo(() => normalizeSelectOptions(data?.project_statuses), [data?.project_statuses]);
+  return useMemo(() => normalizeSelectOptions(data?.page_statuses), [data?.page_statuses]);
 }
 
 /**
- * The global column rows — every built-in plus the season-wide custom ones. Built-ins are
- * inserted with `scope: 'global'`, so this list is the whole answer for anything keyed off a
- * built-in: their `key`, their user-editable `name`, their options and their `enabled` flag.
+ * Every task column of the season — the built-ins plus the user's own. v2 has no per-page
+ * columns, so this list is the whole answer for every table: keys, names, options, `enabled`.
  */
-export function useGlobalColumns(): CustomColumn[] {
+export function useTaskColumns(): CustomColumn[] {
   const { data = [] } = useQuery({
-    queryKey: ['customColumns', 'global'],
-    queryFn: () => api.customColumns.list({ scope: 'global' }),
+    queryKey: ['customColumns'],
+    queryFn: () => api.customColumns.list(),
   });
   return data;
 }
 
-/** The owner of a scoped column set — an artist page or a project page (WP-51). */
-export type ColumnOwner = { scope: 'artist'; id: ID } | { scope: 'project'; id: ID };
-
 /**
- * One entity page's task columns: the global set plus that page's own, in `compareColumns` order.
- *
- * Both entity pages go through here rather than each writing the query out, because the two
- * halves have to agree on three things at once — the scope sent, the parent id sent with it (the
- * server 400s a scoped list without one), and that the globals lead the merged list. A second
- * copy of that is a second place for the artist page and the project page to drift apart.
- *
- * The merged list is the whole return value. `CustomColumnManager` takes it as-is and re-derives
- * the group it manages by scope, so the page's own columns are never threaded as a second list
- * that could disagree with the first about what is in it.
- */
-export function useScopedColumns(owner: ColumnOwner, enabled = true): CustomColumn[] {
-  const globals = useGlobalColumns();
-  const { data: scoped = [] } = useQuery({
-    queryKey: ['customColumns', owner.scope, owner.id],
-    queryFn: () =>
-      api.customColumns.list(
-        owner.scope === 'artist'
-          ? { scope: 'artist', artist_id: owner.id }
-          : { scope: 'project', project_id: owner.id },
-      ),
-    enabled,
-  });
-  return useMemo(() => [...globals, ...scoped], [globals, scoped]);
-}
-
-/** One page's task-column visibility, plus the two ways to change it (WP-59). */
-export interface EntityColumnsStore {
-  /** This page's departures from the season default; `{}` means it follows it outright. */
-  overrides: ColumnOverrides;
-  /** Whether anything is stored — what „Auf Saison-Vorgabe zurücksetzen" is offered for. */
-  hasOwn: boolean;
-  /** Show or hide one column **on this page**. Returns whether the write landed. */
-  setVisible: (col: CustomColumn, visible: boolean) => Promise<boolean>;
-  /** Back to `NULL` — the page follows the season default again. */
-  reset: () => Promise<boolean>;
-}
-
-/**
- * One artist's or one project's own task-column visibility (WP-59), the same „per entity, with a
- * season-wide template" shape `useEntityLayout` has for sections: `NULL` means „never configured"
- * and reads as `custom_columns.enabled`, so a database from before the column renders exactly as
- * it did. What is stored is a *sparse* map, so a column added in Einstellungen afterwards still
- * reaches a page that has been configured — see `ColumnOverrides` for why that is the safe default.
- *
- * The `[kind, id]` cache is published **before** the request is awaited, for the reason
- * `useEntityLayout` and `useSettingsArray` do it: the natural way to use this dialog is to toggle
- * three columns in a row, and each write persists the whole map, so a second toggle computed from
- * the pre-first-toggle value would silently undo it (SHL-10).
- *
- * `pending` closes the other half of the same race, which the layout store answers with
- * `trackPending`: `invalidate()` refetches this entity, and a refetch issued after write *n* can
- * land while write *n+1* is still out — republishing the older map over the newer one. The next
- * toggle would then be computed from it. Holding the last intent in a ref until the write it
- * belongs to has settled makes the composition true for the whole burst, not just within one
- * round trip.
- *
- * Both of those are about what this window *computes*. `queueWrite` closes the third one, which is
- * about what the **server** ends up with: composed or not, three toggles inside one round trip are
- * three PATCHes carrying a one-, a two- and a three-key map, and nothing orders them — the map
- * that survives is whichever arrives last. Sending them one at a time is what makes the last map
- * stored the last map asked for (WP-82; `lib/pending.ts` has the measurement).
- */
-export function useEntityColumns(
-  kind: 'artist' | 'project',
-  row: Artist | Project | undefined,
-): EntityColumnsStore {
-  const qc = useQueryClient();
-  const guard = useGuardedAction();
-  const invalidate = useInvalidateAll();
-  const id = row?.id;
-  const raw = row?.task_columns;
-  const overrides = useMemo(() => parseColumnOverrides(raw), [raw]);
-  const pending = useRef<ColumnOverrides | null>(null);
-
-  const patch = useCallback(
-    async (next: ColumnOverrides | null, fallback: string) => {
-      if (id == null) return false;
-      pending.current = next ?? {};
-      const mine = pending.current;
-      qc.setQueryData([kind, id], (old: unknown) =>
-        old && typeof old === 'object'
-          ? { ...(old as object), task_columns: next && JSON.stringify(next) }
-          : old,
-      );
-      const res = kind === 'artist' ? api.artists : api.projects;
-      // Queued on the *field*, not just the row: what may not overtake this write is another write
-      // of the same whole map, and a layout write to the same row rewrites a different column.
-      return queueWrite(pendingKey([kind, id, 'task_columns']), async () => {
-        const okay = await guard(fallback, () => res.update(id, { task_columns: next }));
-        await invalidate();
-        // Only the last write clears the latch; an earlier one settling must not hand the next
-        // toggle back to whatever the refetch above published.
-        if (pending.current === mine) pending.current = null;
-        return okay;
-      });
-    },
-    [qc, kind, id, guard, invalidate],
-  );
-
-  const setVisible = useCallback(
-    (col: CustomColumn, visible: boolean) =>
-      patch(
-        withColumnVisible(pending.current ?? overrides, col, visible),
-        'Die Spalte konnte nicht geändert werden.',
-      ),
-    [patch, overrides],
-  );
-  const reset = useCallback(
-    () => patch(null, 'Die Spalten konnten nicht zurückgesetzt werden.'),
-    [patch],
-  );
-
-  return {
-    overrides,
-    hasOwn: Object.keys(overrides).length > 0,
-    setVisible,
-    reset,
-  };
-}
-
-/**
- * The Status column's „done" value — what drives gray-out, sink-to-bottom, the open/done split
- * in the stats and the archive. The single derivation, replacing the copy that sat on five
- * pages and was then prop-threaded into TaskStatChips, AttentionList, ArtistCard and
- * ProjectCard: changing how done-ness resolves used to mean touching five pages and every prop
- * signature, and any site missed silently kept the old semantics (PGS-27).
- *
- * A project page's merged global+project list can never resolve a different Status column, because
- * `useGlobalColumns` is where the built-ins live.
- */
-export function useDoneValue(): string {
-  const columns = useGlobalColumns();
-  return useMemo(() => doneValueOf(columns), [columns]);
-}
-
-/**
- * Every task in the season, live **and** archived (`scope: 'all'`; soft-deleted rows are excluded
- * server-side) — the single boundary for everything that must not stop at the archive edge.
- *
- * Two kinds of consumer need it. The subtask tree (`TaskTable`, `MoveTaskDialog`) does, because a
- * child done longer ago than `ARCHIVE_AFTER_DAYS` is missing from a page's `scope: 'live'` list and
- * a subtree operation derived from that list would strand it (TTU-05). And the „Fortschritt"
- * statistics do: the live list is what the server has already stripped of done tasks older than
- * `ARCHIVE_AFTER_DAYS`, so `computeStats` fed that array reported a *falling* completion percentage
- * as work was finished and aged out — a project whose 12 tasks were all completed six weeks ago
- * rendered „0 %, 0/0" instead of „100 %, 12/12" (CCL-04, PGS-01, TTU-08).
- *
- * The other three metrics are indifferent: an archived task is done by definition, so it can never
- * add to „offen"/„überfällig"/„bald fällig". Only `done`/`total`/`pct` were ever wrong.
- *
- * One query key for one request — every page that renders a `TaskTable` already pays for this
- * fetch, so the statistics come for free.
+ * Every task in the season, live **and** archived (`scope: 'all'`) — what the subtask tree needs,
+ * because a child done longer ago than `ARCHIVE_AFTER_DAYS` is missing from a `live` list and a
+ * subtree delete derived from that list would strand it (TTU-05). The overview numbers come from
+ * `/api/dashboard` and never from here.
  */
 export function useAllTasks(): { tasks: Task[]; loaded: boolean } {
   const { data = [], isSuccess } = useQuery({
@@ -446,7 +269,7 @@ export function useAllTasks(): { tasks: Task[]; loaded: boolean } {
 /**
  * How many rows still hold each option value. The single boundary for the "still in use" delete
  * guards, replacing the per-page tallies built from live-only lists — those could not see
- * soft-deleted rows (PGS-02) or tasks moved out of a project (TTU-10), which is exactly the data
+ * soft-deleted rows (PGS-02) or tasks moved to another page (TTU-10), which is exactly the data
  * a delete would orphan. `ready` is false while the query is in flight so callers can gate the
  * save rather than let an empty map read as "unused".
  */
@@ -488,20 +311,6 @@ export function useTaskStatsConfig(): { metrics: TaskMetric[]; windowDays: numbe
 function windowDaysOr(raw: unknown, fallback: number): number {
   const n = Number(raw);
   return Number.isFinite(n) && n >= 1 ? Math.min(Math.round(n), 365) : fallback;
-}
-
-/**
- * How far „Nächste Termine" looks ahead before the rest collapses under „Danach" — the single
- * boundary where `event_window_days` is parsed. It decides where the divider falls, not what the
- * dashboard fetches: nothing is hidden past it (WP-33). Separate from `useTaskStatsConfig` on
- * purpose — that hook's subject is the task prefs, and the two windows are independent.
- */
-export function useEventWindowDays(): number {
-  const { data } = useSettings();
-  return useMemo(
-    () => windowDaysOr(data?.event_window_days, DEFAULT_EVENT_WINDOW_DAYS),
-    [data?.event_window_days],
-  );
 }
 
 /**
@@ -601,9 +410,8 @@ export function useSettingsArray<K extends SettingsArrayKey>(
   // assembled in an editor is not an intent a retry could re-apply, and a lost configuration
   // edit is on screen and one gesture from being redone.
   //
-  // The **within-tab** `write`-vs-`write` order is unguarded on purpose too. `useEntityLayout` took
-  // the `queueWrite` + `pending.current` latch pair in WP-87, and `write` has the identical shape —
-  // but no burst caller (one write per gesture from `TaskSortEditor` and the arrangers), and
+  // The **within-tab** `write`-vs-`write` order is unguarded on purpose too. `write` could take the
+  // `queueWrite` + latch pair (WP-87) — but it has no burst caller (one write per gesture from `TaskSortEditor` and the arrangers), and
   // `queueWrite` here *alone*, without also latching this broadly-read `value`, would trade the
   // server-ordering race for a composition one. Deferred, not half-done; see DECISIONS.md, „Only the
   // entity-layout store gets the serialized write".
@@ -860,9 +668,8 @@ export function useTaskSortRules(): TaskSortRule[] {
 
 /**
  * Resolves a heading id to its text: the user's override if there is one, else the default
- * from `LABEL_DEFAULTS`. A key this build does not know is ignored rather than rendered, and a
- * *retired* one resolves onto whatever it was folded into — both rules live in `resolveLabels`,
- * where `check:unit` can reach them.
+ * from `LABEL_DEFAULTS`. A key this build does not know is ignored rather than rendered — the rule
+ * lives in `resolveLabels`, where `check:unit` can reach it.
  */
 export function useLabel(): (key: LabelKey) => string {
   const { value } = useSettingsArray('labels', parseLabelOverrides);
@@ -876,8 +683,7 @@ export function useLabel(): (key: LabelKey) => string {
  *
  * On `update`, not `write` (WP-R5): renaming one heading is an intent over the stored array —
  * „this key, that text, everything else as it stands" — so it can be re-applied to what another
- * window wrote instead of replacing it. It is also the array most likely to be edited from two
- * windows at once, since every page shows renameable headings.
+ * window wrote instead of replacing it.
  */
 export function useRenameLabel(): (key: LabelKey, label: string) => Promise<void> {
   const { update } = useSettingsArray('labels', parseLabelOverrides);
@@ -893,19 +699,86 @@ export function useRenameLabel(): (key: LabelKey, label: string) => Promise<void
   );
 }
 
-/**
- * The one renameable heading that is also a *noun* the app puts in sentences — „+ Künstler",
- * „Künstler bearbeiten", „3 Künstler". One place resolves it, so a caller never has to remember
- * which of the two artist ids was the surviving one.
- */
-export function useArtistNoun(): string {
-  return useLabel()('dash.artists');
+/* ---------- the page tree ---------- */
+
+/** The season's live page tree — small, fetched once, the source of the sidebar and every chip. */
+export function usePageTree() {
+  return useQuery({ queryKey: ['pages'], queryFn: api.pages.tree });
 }
 
-/** `TYPE_LABELS` with the artist rename applied — for the archive pill and the cascade sentence. */
-export function useTypeLabels(): TypeLabels {
-  const artist = useArtistNoun();
-  return useMemo(() => typeLabels(artist), [artist]);
+/** The page types, in their configured order. */
+export function usePageTypes(): PageType[] {
+  const { data = [] } = useQuery({ queryKey: ['types'], queryFn: () => api.types.list() });
+  return data;
+}
+
+/** One page's full row (with `notes`). The key prefix is what `useUndoableDelete`'s `gone` names. */
+export function usePage(id: ID | undefined) {
+  return useQuery({
+    queryKey: ['page', id],
+    queryFn: () => api.pages.get(id!),
+    enabled: id != null,
+  });
+}
+
+/**
+ * A page's effective layout: its own, else its type's template. Parsed defensively — a bad blob
+ * renders as an empty page rather than a blank screen.
+ */
+export function effectiveLayout(page: { layout: string | null } | undefined, type: PageType | undefined): Bereich[] {
+  if (!page) return [];
+  return parseLayout(page.layout ?? type?.template ?? '[]');
+}
+
+/**
+ * The overview numbers for one page — the server's, displayed as they come (never recomputed
+ * here). `below` is the roll-up; a page whose Bereiche differ in it asks twice.
+ */
+export function useDashboard(pageId: ID | undefined, below: boolean, enabled = true) {
+  return useQuery({
+    queryKey: ['dashboard', pageId, below],
+    queryFn: () => api.dashboard(pageId!, below),
+    enabled: enabled && pageId != null,
+  });
+}
+
+/** The row type each content kind lists. */
+export interface KindRows {
+  aufgaben: Task;
+  termine: EventItem;
+  kontakte: Contact;
+  links: LinkItem;
+}
+
+const LISTS: { [K in ContentKind]: (params: Record<string, unknown>) => Promise<KindRows[K][]> } = {
+  aufgaben: (p) => api.tasks.list(p),
+  termine: (p) => api.events.list(p),
+  kontakte: (p) => api.contacts.list(p),
+  links: (p) => api.links.list(p),
+};
+
+/** The table key each content kind's query lives under — what a blanket invalidate refreshes. */
+const KIND_TABLE: Record<ContentKind, string> = { aufgaben: 'tasks', termine: 'events', kontakte: 'contacts', links: 'links' };
+
+/**
+ * One content kind's live rows on a page, or with `below` on its whole roll-up scope. Every
+ * Bereich of that kind on the page reads the same query and picks its own rows by placement.
+ */
+export function usePageItems<K extends ContentKind>(kind: K, pageId: ID, below: boolean): { rows: KindRows[K][]; loaded: boolean } {
+  const { data, isSuccess } = useQuery({
+    queryKey: [KIND_TABLE[kind], 'page', pageId, below],
+    queryFn: () => LISTS[kind]({ page_id: pageId, below: below ? 1 : undefined }),
+  });
+  return { rows: data ?? EMPTY_ROWS, loaded: isSuccess };
+}
+const EMPTY_ROWS: never[] = [];
+
+/** A page's Notiz texts, one per Notiz Bereich key. */
+export function usePageTexts(pageId: ID) {
+  return useQuery({
+    queryKey: ['texts', 'page', pageId],
+    queryFn: () => api.texts.list({ page_id: pageId }),
+  });
 }
 
 /**
@@ -985,9 +858,9 @@ export interface UndoableDeleteArgs {
   remove: () => Promise<unknown>;
   restore: () => Promise<unknown>;
   /**
-   * Query-key prefix of the row itself — `['artist', 7]`, `['project', 3]` — for a row that has
-   * a page of its own. Those queries are marked stale but **not asked for again**: see the
-   * settle step below for why refetching a row we just deleted is never right.
+   * Query-key prefix of the row itself — `['page', 7]` — for a row that has a page of its own.
+   * Those queries are marked stale but **not asked for again**: see the settle step below for
+   * why refetching a row we just deleted is never right.
    */
   gone?: readonly unknown[];
 }
@@ -1019,7 +892,7 @@ export function useUndoableDelete(): (args: UndoableDeleteArgs) => Promise<boole
        * A record delete redirects off the page it happened on, but `navigate()` is a React
        * Router transition and does not commit before this runs: the DELETE round trip to
        * localhost is a couple of milliseconds and the unmount loses that race often enough to
-       * be a bug report. A blanket invalidate then refetches the page's own `['artist', 7]`
+       * be a bug report. A blanket invalidate then refetches the page's own `['page', 7]`
        * while it is still mounted, the server answers 404 — correctly, the row is in the
        * Papierkorb — and `QueryCache.onError` (main.tsx) turns that into „Daten konnten nicht
        * aktualisiert werden. (not found)" next to the „gelöscht" toast. Nothing is wrong, and
