@@ -1104,6 +1104,19 @@ try {
     check('a purge destroys the batch and what still references it', purged.removed.task === 2, JSON.stringify(purged));
     check('…gone from every list', (await ok('GET', `/tasks?page_id=${artist.id}`)).every((t) => t.title !== 'bleibt lebendig'));
     check('…and from the Papierkorb', !(await ok('GET', '/deleted')).some((b) => b.id === single.batch));
+
+    // Purging a page takes what was trashed on it before, in batches of its own: the confirmation
+    // has to be able to say so before, and the answer after.
+    const tenant = await projectPage(artist.id, 'Stapel-Mieter');
+    const earlier = await ok('DELETE', `/contacts/${(await ok('POST', '/contacts', { page_id: tenant.id, name: 'vorher gelöscht' })).id}`);
+    await ok('POST', '/contacts', { page_id: tenant.id, name: 'mit der Seite' });
+    const tenantGone = await ok('DELETE', `/pages/${tenant.id}`);
+    const tenantEntry = (await ok('GET', '/deleted')).find((b) => b.id === tenantGone.batch);
+    check('a page batch counts its own rows to restore…', tenantEntry?.counts.contact === 1, JSON.stringify(tenantEntry?.counts));
+    check('…and every row on the page to destroy, older batches included', tenantEntry?.destroys.contact === 2, JSON.stringify(tenantEntry?.destroys));
+    const tenantPurged = await ok('DELETE', `/trash/${tenantGone.batch}`);
+    check('the purge answers the same count', tenantPurged.removed.contact === 2 && tenantPurged.removed.page === 1, JSON.stringify(tenantPurged));
+    check('…and the older batch it emptied leaves the Papierkorb', !(await ok('GET', '/deleted')).some((b) => b.id === earlier.batch));
   }
 
   // -------------------------------------------------------- layouts never hide content (SPEC §1)
@@ -1430,6 +1443,39 @@ try {
       db.prepare(`SELECT '${t}' AS t, r.id FROM ${t} r JOIN pages p ON p.id = r.page_id WHERE r.deleted_at IS NULL AND p.deleted_at IS NOT NULL`).all(),
     );
     check('no live row sits on a trashed page', orphans.length === 0, JSON.stringify(orphans));
+
+    /** A page's Bereiche, Gruppe children included: its own layout, else its type's template. */
+    const flatOf = (page) => {
+      const raw = page.layout ?? db.prepare('SELECT template FROM page_types WHERE id = ?').get(page.type_id).template;
+      return JSON.parse(raw).flatMap((b) => [b, ...(b.children ?? [])]);
+    };
+    const rootPage = db.prepare('SELECT * FROM pages WHERE parent_id IS NULL').get();
+    const rootLists = flatOf(rootPage).filter((b) => b.kind === 'unterseiten');
+    const unlisted = db
+      .prepare(
+        `SELECT DISTINCT t.key FROM pages p JOIN page_types t ON t.id = p.type_id
+          WHERE p.parent_id = ? AND p.deleted_at IS NULL`,
+      )
+      .all(rootPage.id)
+      .map((r) => r.key)
+      .filter((key) => !rootLists.some((b) => !b.config?.typeFilter || b.config.typeFilter.includes(key)));
+    check('every live child of the root is listed by a root Unterseiten Bereich', unlisted.length === 0, JSON.stringify(unlisted));
+    const KIND_OF = { tasks: 'aufgaben', events: 'termine', contacts: 'kontakte', links: 'links' };
+    const unseen = [];
+    for (const page of db.prepare('SELECT * FROM pages WHERE deleted_at IS NULL').all()) {
+      const flat = flatOf(page);
+      for (const [t, kind] of Object.entries(KIND_OF)) {
+        const n = db.prepare(`SELECT COUNT(*) AS n FROM ${t} WHERE page_id = ? AND deleted_at IS NULL`).get(page.id).n;
+        if (n && !flat.some((b) => b.kind === kind)) unseen.push(`${page.name}: ${n} ${t}`);
+      }
+      const texts = db
+        .prepare(`SELECT bereich_key FROM texts WHERE page_id = ? AND deleted_at IS NULL AND TRIM(COALESCE(body, '')) <> ''`)
+        .all(page.id);
+      for (const { bereich_key } of texts) {
+        if (!flat.some((b) => b.kind === 'notiz' && b.key === bereich_key)) unseen.push(`${page.name}: text ${bereich_key}`);
+      }
+    }
+    check('every live item and text has a Bereich to show it', unseen.length === 0, JSON.stringify(unseen));
     check('no foreign key dangles', db.prepare('PRAGMA foreign_key_check').all().length === 0);
     db.close();
   }
