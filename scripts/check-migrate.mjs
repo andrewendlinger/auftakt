@@ -864,6 +864,29 @@ console.log('\n── 13. What v1 kept, stays');
   check('…and the sweep leaves nothing dangling', rows(db, 'PRAGMA foreign_key_check').length === 0);
   db.close();
 }
+{
+  // References the conversion does not carry over: a column scoped to a trashed artist (made
+  // season-wide) and an empty link list on one (a Bereich, no row). v1 kept both artists.
+  const file = freshFile('expiry-refs.db');
+  {
+    const raw = lib.openDb(file);
+    raw.exec(`
+      INSERT INTO artists (id, name, deleted_at) VALUES (5, 'Emil', '${OLD_TRASH}'), (6, 'Fritz', '${OLD_TRASH}');
+      INSERT INTO custom_columns (id, name, type, scope, artist_id, kind) VALUES (53, 'Nur Dora', 'text', 'artist', 4, 'custom');
+      INSERT INTO custom_sections (id, artist_id, name, type) VALUES (12, 5, 'Leere Liste', 'links');
+    `);
+    raw.close();
+  }
+  const { db } = openV2(file);
+  db.exec("UPDATE trash_batches SET at = datetime(at, '-60 days')");
+  db.exec("UPDATE pages SET deleted_at = datetime(deleted_at, '-60 days') WHERE deleted_at IS NOT NULL");
+  db2.purgeExpired(db);
+  const artistLeft = (id) => n(db, 'SELECT COUNT(*) AS n FROM pages WHERE origin = ?', `artist:${id}`) === 1;
+  check('a trashed artist a scoped column pointed at survives the sweep', artistLeft(4));
+  check('…and so does one with a live link list on it', artistLeft(5));
+  check('…while one nothing pointed at goes', !artistLeft(6));
+  db.close();
+}
 
 rmSync(tmp, { recursive: true, force: true });
 console.log(`\n${count.failures ? `✗ ${count.failures} von ${count.checks} Prüfungen fehlgeschlagen` : `✓ alle ${count.checks} Prüfungen ok`}`);

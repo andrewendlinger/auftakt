@@ -31,6 +31,17 @@ type ItemTable = 'tasks' | 'events' | 'contacts' | 'links';
 const ITEM_TABLES: readonly ItemTable[] = ['tasks', 'events', 'contacts', 'links'];
 const KIND_OF: Record<ItemTable, ContentKind> = { tasks: 'aufgaben', events: 'termine', contacts: 'kontakte', links: 'links' };
 
+/** v1's foreign keys, child → parent: what its purge guarded with (the old CHILD_EDGES, reversed). */
+const V1_REFS: Record<string, ReadonlyArray<readonly [column: string, parent: string]>> = {
+  projects: [['artist_id', 'artists']],
+  tasks: [['artist_id', 'artists'], ['project_id', 'projects'], ['parent_id', 'tasks']],
+  events: [['artist_id', 'artists'], ['project_id', 'projects']],
+  contacts: [['artist_id', 'artists'], ['project_id', 'projects']],
+  links: [['artist_id', 'artists'], ['project_id', 'projects'], ['event_id', 'events'], ['task_id', 'tasks'], ['section_id', 'custom_sections']],
+  custom_sections: [['artist_id', 'artists'], ['project_id', 'projects']],
+  custom_columns: [['artist_id', 'artists'], ['project_id', 'projects']],
+};
+
 /** The v1 column set after the chain; a column outside it holding data stops the conversion. */
 const V1_COLUMNS: Record<string, readonly string[]> = {
   artists: ['id', 'name', 'color', 'notes', 'image', 'layout', 'task_columns', 'sort_order', 'created_at', 'updated_at', 'deleted_at'],
@@ -643,13 +654,41 @@ function convert(db: Database, generationFound: number): { report: ConversionRep
     else ref = pageRef(pageOf.links.get(id)!);
     absorb('links', id, ref);
   }
-  // A batch that took in live rows never expires: v1's purge skipped a trashed row anything still
-  // referenced, so their owner stayed until deleted by hand — and so do they now. The rows join
+  // What v1's purge would never have taken: it skipped a trashed row anything still referenced
+  // (the old CHILD_EDGES), so a trashed row a live row reaches through the v1 graph stayed until
+  // deleted by hand. Read off the v1 graph rather than the batches, because not every such
+  // reference survives the conversion — a scoped column becomes season-wide, a link loses its
+  // task or event, a link list stops being a row.
+  const v1Rows: Record<string, Row[]> = { artists, projects, custom_sections: sections, ...items, custom_columns: columns };
+  const v1Row = new Map<string, [string, Row]>();
+  for (const [t, rs] of Object.entries(v1Rows)) for (const r of rs) v1Row.set(`${t}:${r.id}`, [t, r]);
+  const pinned = new Set<string>();
+  const reach: Array<[string, Row]> = [];
+  for (const [t, rs] of Object.entries(v1Rows)) for (const r of rs) if (!r.deleted_at) reach.push([t, r]);
+  for (let next = reach.pop(); next; next = reach.pop()) {
+    const [t, r] = next;
+    for (const [col, parent] of V1_REFS[t] ?? []) {
+      const key = `${parent}:${num(r[col])}`;
+      const hit = v1Row.get(key);
+      if (!hit || !hit[1].deleted_at || pinned.has(key)) continue;
+      pinned.add(key);
+      reach.push(hit);
+    }
+  }
+  const v1KeyOf = (ref: string): string => {
+    const [kind, id] = ref.split(':') as [string, string];
+    if (kind === 'pages') {
+      const origin = pages.get(Number(id))!.origin;
+      return origin.startsWith('artist:') ? `artists:${origin.slice(7)}` : `projects:${origin.slice(8)}`;
+    }
+    return kind === 'texts' || kind === 'section' ? `custom_sections:${id}` : ref;
+  };
+  // Such a batch never expires; one that took in live rows is always such a batch. Its rows join
   // with the owner's date, the day they disappeared from view.
   const ordered = [...roots.values()].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : a.ref < b.ref ? -1 : 1));
   ordered.forEach((b, i) => {
     b.id = i + 1;
-    if (b.absorbed > 0) b.expires = 0;
+    if (b.absorbed > 0 || pinned.has(v1KeyOf(b.ref))) b.expires = 0;
   });
   report.batches.total = ordered.length;
   report.batches.kept = ordered.filter((b) => b.expires === 0).length;
