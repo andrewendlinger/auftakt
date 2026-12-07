@@ -613,8 +613,9 @@ verified by hand, and the gate itself is written from this list.
   in it. `-1` is then the one answer that matters — focus on `<body>`, on the page behind the
   backdrop, or in a portal are all „the trap let go" — and every WP-42 promise becomes a number:
   index 0 is always the header's ✕, so „the dialog focused its first *field*" is 1, and „the
-  forward wrap skipped the ✕" is a cycle that never returns to 0. On the artist dialog the walk is
-  `2 3 4 5 6 7 1`; a *confirm* has no tabbable in its body, so its wrap goes to the ✕ (`1 2 0 1`)
+  forward wrap skipped the ✕" is a cycle that never returns to 0. On the „Neuer Kontakt" dialog
+  (`#/p/21` → „+ Kontakt") the walk is `2 3 4 5 1` — „Speichern" is disabled until a name is in,
+  so it is not a stop; a *confirm* has no tabbable in its body, so its wrap goes to the ✕ (`1 2 0 1`)
   and only the record dialogs wrap to the first field.
 - **The topmost card is the *last* `.fixed.inset-0 > div`, and the topmost `.fixed.inset-0` is
   often not a dialog at all.** A `Modal` opened out of another one is rendered *inside* it
@@ -641,8 +642,8 @@ verified by hand, and the gate itself is written from this list.
 - **A tab walk that reaches a rich-text field never leaves it.** The editor's keymap handles Tab
   (WP-49 indents with it), so a walk through the Termin dialog stops moving at Notizen and every
   further press reports the same element — which reads as a broken tab order. Walk a dialog
-  *without* an editor when the assertion is about the cycle (the Künstler dialog is the clean one:
-  ✕, Name, Bild wählen, Farbe, Hex, Löschen, Abbrechen, Speichern).
+  *without* an editor when the assertion is about the cycle (the „Neuer Kontakt" dialog is the clean
+  one: ✕, Name, Rolle, E-Mail, Telefon, Abbrechen — plus „Speichern" once a name is in).
 - **React sets `value` as a *property***, so `input[value="…"]` never matches; address a focused
   field as `input:focus`. Since WP-42 *every* dialog autofocuses its first field, so `input:focus`
   is only unambiguous scoped to the dialog card — or outside any dialog, where an `InlineInput`
@@ -745,16 +746,15 @@ verified by hand, and the gate itself is written from this list.
 - **A column header's `innerText` is neither the column's name nor only its name.** The header is
   CSS-uppercased and prefixed with the column's icon, so „Abgabe" reads back as „📆 ABGABE" — an
   equality test against the name fails on a table that is rendering it correctly. Case-fold and test
-  for containment. `table thead th` also spans *every* table on the page, and on an artist or
-  project page the Besetzung table („Position", „Person") comes first, so a positional read of that
-  list is not the task table's.
+  for containment. `table thead th` also spans *every* table on the page, and on `#/p/1` the
+  note's Markdown table („Position", „Person") comes first, so a positional read of that list is
+  not the task table's.
 - **A row located by its title stops matching the moment that title is being edited.** React sets
   `value` as a property, so an open `InlineInput` has no text — `locator('tr').filter({ hasText:
   title })` resolves to nothing and every follow-up call waits out its timeout while the editor is
   right there on screen. Anchor the row on something that stays rendered (its Bereich pill, its
   comment) and address the cells by `td` index; `td` 0 is the tree gutter, so with the demo's
-  columns Fällig is 3 and Abgabe 8. `#/artist/1` has one more column („Freigabe") but it sits
-  *after* those, so both indices still hold there.
+  columns Fällig is 3 and Abgabe 8 on every page, „Freigabe" (9) sitting after both.
 - **Typing one segment into a *filled* date cell does not produce a half-typed date** — it replaces
   that segment and the value stays complete, so a check for „Enter must not commit" passes
   vacuously against working code and would pass against the bug too. Reproduce it in an **empty**
@@ -790,7 +790,7 @@ verified by hand, and the gate itself is written from this list.
   has moved since the explicit scroll — a background refetch committing, which is exactly what a
   loaded runner produces — the click has something to scroll, opens the popover, and the queued
   event then reaches `useAnchoredPopover`'s capture-phase listener, which closes the menu the same
-  click opened. Measured on `#/project/2` with the move injected (`window.scrollBy(0, -160)`
+  click opened. Measured on `#/p/2` with the move injected (`window.scrollBy(0, -160)`
   between the two scrolls): `listbox+` at 1104 ms, `scroll` (document) at 1105 ms, `listbox-` at
   1111 ms — **4 of 12 runs**, the rate the `browser` job showed on 2026-08-26. Which wait after it
   reports the damage is a coin toss, so one close wears three faces — „Menü false", „Menü true,
@@ -819,7 +819,7 @@ verified by hand, and the gate itself is written from this list.
   behind it. Reach a late column with `scrollIntoViewIfNeeded` and the wrapper is at its right-hand
   end; the narrowing then forces the browser to pull `scrollLeft` back into range, and **that
   clamp is dispatched as a `scroll` event**, which `useAnchoredPopover` used to read as „the user
-  scrolled". Measured on `#/project/2` with nothing injected: `editor-` at 217 ms, `scroll`
+  scrolled". Measured on `#/p/2` with nothing injected: `editor-` at 217 ms, `scroll`
   (wrapper, left 269 → 200, scrollWidth 1501 → 1432) at 229 ms, `listbox-` at 238 ms. Where that
   lands decides which face it wears — before `shown()` the retry above eats it (**6 of 30** runs at
   24 windows and 6× CPU throttling), after it the click detaches and the run reads „sichtbar true,
@@ -871,7 +871,8 @@ verified by hand, and the gate itself is written from this list.
   Navigate straight to the slug: `#/einstellungen/aufgaben` („Aufgaben & Übersicht"),
   `/kategorien`, `/daten` („<Saison> & Daten") or `/hilfe` („Programm & Hilfe"). The labels moved
   in WP-54 and the slugs did not, so a script keyed on a slug survived it and one keyed on a
-  label did not. `a[href^="#/einstellungen/"]` is the tab bar and exactly four elements; a bare
+  label did not. `a[href^="#/einstellungen/"]` is the tab bar and exactly five elements
+  (`/typen`, „Seitentypen", sits second); a bare
   `nav a` also takes the header's own links, and `#/einstellungen` itself is an index route that
   redirects rather than a page — assert that as a navigation (`waitForURL`), because after a
   `reload()` the URL is the redirected one either way.
@@ -972,7 +973,7 @@ verified by hand, and the gate itself is written from this list.
   `mouse.down`, `mouse.move` to the target with `{ steps: … }`, `mouse.up`.
 - **Match the handle's title with `^=`, not `=`.** In a link list *with* categories the tooltip is
   „Zum Verschieben ziehen (innerhalb der Kategorie)"; everywhere else it is the bare sentence. An
-  exact-match selector finds nothing on `#/project/1`.
+  exact-match selector finds nothing on `#/p/1`.
 - **Two more moves belong in the recipe, and both are silent when missing.** The pointer has to
   *travel* before Chromium turns the press into a native drag, so a single `mouse.move` to the
   destination starts nothing — go there with `{ steps: 25 }`. And the last `dragover` before the
@@ -1016,7 +1017,7 @@ verified by hand, and the gate itself is written from this list.
   `mouse.up`), poll `getComputedStyle` until one foreign group has dropped, then assert — and
   assert the **source** group is still `1` in the same sample, which is the half that fails if the
   dimming is simply applied to everything. The wrappers are `div.transition-opacity` inside
-  `[data-section="links"]`, one per group, each holding its heading `span`.
+  `[data-bereich="links"]`, one per group (three on `#/p/1`), each holding its heading `span`.
 - **The drop target's cue is a different property on every surface, and one of them is a colour
   that no literal may name.** A task row gets `outline-style: solid` where every other row reads
   `none`; a **section in „Bereiche bearbeiten" is always outlined** (dashed `neutral-300`) and only
@@ -1082,8 +1083,8 @@ verified by hand, and the gate itself is written from this list.
   `invalidateQueries` goes through `refetchQueries`, whose `cancelRefetch` defaults to **true**, so
   the next invalidate aborts the fetch still in flight and its late answer is dropped rather than
   published (`@tanstack/query-core` 5.101.4, `build/modern/queryClient.js:168` — the same line is
-  `build/legacy/queryClient.js:179` and `src/queryClient.ts:319`). Measured in WP-82 on
-  `#/project/2`: refetch 1 read a one-key `task_columns`, its answer was held 2.5 s and settled
+  `build/legacy/queryClient.js:179` and `src/queryClient.ts:319`). Measured in WP-82 on project 2,
+  on the per-page column map v2 dropped: refetch 1 read a one-key `task_columns`, its answer was held 2.5 s and settled
   1.4 s after refetch 3 had published all three — and the page still showed three. So „an earlier
   invalidate republished the older value over the newer one" is **not** a mechanism here, for any
   store that invalidates on write; it is the same first line of defence the two-window landing
@@ -1324,8 +1325,9 @@ in `scripts/check-browser/browser.mjs`; call the helper rather than re-deriving 
 
 - **It is invisible until you install a payload, and that is deliberate.** There is no fixture in
   `server/src/demo.ts` and no UI that creates one — a card in front of every `npm run demo` would
-  be in the way of every other visual check. Write the key by hand into `.demo/seasons.json`
-  (gitignored), the way the real one is installed:
+  be in the way of every other visual check. Write the key by hand into the demo's `seasons.json`
+  — `.demo/` under `npm run demo`, `.demo-<port>/` under the gate's built mode (`DEMO_DIR`), both
+  gitignored — the way the real one is installed:
   `announcements: [{ id, title, body, date: 'MM-DD', celebrate: true }]`. The registry is re-read
   from disk on every request, so the next `reload()` picks it up — no server restart.
 - **…but write that file the way the server does: to a `.tmp` and `renameSync` over it.** „Re-read
@@ -1393,9 +1395,8 @@ in `scripts/check-browser/browser.mjs`; call the helper rather than re-deriving 
   `<tbody>` per *top-level* task, holding that task and everything folded under it, so „does this
   subtask sit under that parent" is a containment question and not a distance in row indices. Two
   riders. `data-depth` is a **render position**, not `parent_id` — an orphan (below) is `0` while
-  its `parent_id` is still set — and a bare `tbody` is not the task table's: the Besetzung grid is
-  one, and on `#/project/1` the description's Markdown table is another, both *before* the first
-  group. Neither carries the attribute, which is what makes it the handle;
+  its `parent_id` is still set — and a bare `tbody` is not the task table's: on `#/p/1` the note's
+  Markdown table („Position", „Person") is one, *before* the first group. Neither carries the attribute, which is what makes it the handle;
   `document.querySelectorAll('tbody')` is ahead of the task table by however many that page
   happens to have, exactly as `document.querySelector('table')` is.
 - **A folded subtask has no row at all.** `buildTaskRows` simply does not emit it — nothing is
@@ -1539,11 +1540,11 @@ playwright-core 1.62.1.
   `chooser.setFiles({ name, mimeType, buffer })`.
 - **A conditional request needs `'cache-control': ''`** — the undici entry at the top of this file,
   and `/api/images/:token` is the route it was found on. Without it a 304 reads as a 200.
-- **`.prose-md img` on an artist page is not the note's image.** Every project card renders its own
-  description, so `#/artist/1` has four `<img>` page-wide where the note has two. The artist note is
-  **not a section** either — it lives in the header `Card` (`ArtistPage.tsx`, „the one general
-  free-text field lives inside the header"), so there is no `[data-section="notizen"]` and a
-  selector built on one matches nothing. It is the *first* `.prose-md:not(.rte-content)` on the page.
+- **`.prose-md` on a page is not only the note.** A page's notes live in its header
+  (`[data-page-header]`), not in a Bereich, so there is no `[data-bereich="notizen"]` and a selector
+  built on one matches nothing — while a Notiz Bereich and a subpage card below render `.prose-md`
+  of their own (five on `#/p/21`, whose two `<img>` are both the note's). The note is the *first*
+  `.prose-md:not(.rte-content)` on the page.
 - **„Bild nicht gefunden" latching onto the *next* note (IMG-05) is not reachable through a
   navigation.** The bug needs one `MdImage` instance to render two different notes, and every route
   change remounts the note — the fetch for the other row goes through a loading state, so the
@@ -2175,14 +2176,14 @@ lives on the root page 20. So „task 29 on `#/project/7`" is task 29 on `#/p/7`
   orders anything. Task 5 („Bühnenplan an Technik schicken") carries a Fällig date, an Abgabe date
   and a comment — the one row that exercises every editable cell — and task 2 has neither date,
   which is the empty cell a half-typed-date repro needs.
-- **The done row with every cell filled is task 29 („Programmtext eingereicht") on `#/project/7`**
+- **The done row with every cell filled is task 29 („Programmtext eingereicht") on `#/p/7`**
   (WP-58) — status and Priorität pills, a Fällig date, a Markdown comment, both timestamps, the
   „Bereich" pill, the „Bestätigt" checkbox and the „Abgabe" date. Its sibling task 28 is the done
   row with *empty* date cells, i.e. the „—" placeholders that must stay unstruck, and task 30 is
   the open control. **Priorität still ships hidden**, so anything about that column has to enable
   it first (`PATCH /api/custom-columns/<id> {"enabled":1}`) and `reload()`. In „Archiv", task 25
   („Technikrider geprüft") is the one archived row carrying a comment.
-- **The coloured-text pair is tasks 29 and 30 on `#/project/7`** (WP-62): both comments carry a
+- **The coloured-text pair is tasks 29 and 30 on `#/p/7`** (WP-62): both comments carry a
   `<span class="tc-rot">` run, task 29 done and task 30 open. The done one has to take the row's
   grey and the open one has to stay red, and the *pair* is the assertion — on the done row alone,
   „grey wins" also passes on a build that never paints the colour at all. The demo's
@@ -2195,9 +2196,9 @@ lives on the root page 20. So „task 29 on `#/project/7`" is task 29 on `#/p/7`
   the cut-over made it a season column like the rest, so it heads every Aufgaben Bereich, with
   values on tasks 16 and 51 only. No column belongs to one page any more.
 - **Three of the four custom column *types* have a demo fixture and `text` has none.** „Bereich"
-  (select, id 8), „Bestätigt" (checkbox, 9) and „Abgabe" (date, 10) are the global customs, and
-  „Freigabe" (select, 11) is the scoped one — so `CustomCell`'s fallthrough branch, the one every
-  unrecognised type also lands in, is reachable on the demo only by creating a column. `#/project/2`
+  (select, id 8), „Bestätigt" (checkbox, 9), „Abgabe" (date, 10) and „Freigabe" (select, 11) are
+  the season's custom columns — so `CustomCell`'s fallthrough branch, the one every unrecognised
+  type also lands in, is reachable on the demo only by creating a column. `#/p/2`
   („NQ2 · Schulworkshop") is where to do it: three tasks (34 „Schulen kontaktieren" with a Fällig
   date, 35 and 40 without), none done, none a subtask, and `custom_values` empty on all three — so
   nothing a poll waits for can be satisfied by a value that was already there. Under the season
@@ -2212,7 +2213,7 @@ lives on the root page 20. So „task 29 on `#/project/7`" is task 29 on `#/p/7`
 - **Under the default `[status]`, any two open rows of the same status are draggable.** The tuned
   same-rank block in `demo.ts` (tasks 41–45) is no longer the only place a drop is accepted; task 45
   is the odd rank there, and it is odd by *status* now, not by priority. The whole block sits on
-  `#/project/5`, with tasks 46–48 as task 41's children — which makes that one page the place to
+  `#/p/5`, with tasks 46–48 as task 41's children — which makes that one page the place to
   drive all three of the task table's rules: a drop between 41–44 is accepted, one on 45 is refused
   by rank, and one from 46 onto 42 is refused by the *parent* although both are of equal rank.
 - **A clone keeps the orphan.** `cloneSeason` copies the Papierkorb with the ids, so F1 — task 11
@@ -2220,14 +2221,11 @@ lives on the root page 20. So „task 29 on `#/project/7`" is task 29 on `#/p/7`
   without building anything. Task 12 has task 13's status on purpose: `canDrop` tests the
   effective parent *first* and the rank second, so a drop partner of another status would be
   refused for the wrong reason and prove nothing about the promotion.
-- **Every demo artist has exactly two live projects, artist 5 (WP-78) included.** So a project-card
-  reorder there can be
-  driven but not *asserted*: „and the other cards kept their relative order" is a statement about a
-  list of one. Add a third card over the API (`POST /api/projects`) before opening the page — it
-  arrives with `sort_order: 0`, i.e. tied with the first, so read the starting order off the DOM
-  rather than assuming it. Project `sort_order` is seeded globally (project 1 → 0, project 3 → 2),
-  so the values interleave across artists and „the other artist's cards are untouched" is a real
-  check.
+- **Every demo Künstler page (21–25) has exactly two live Projekte below it.** So a sibling
+  reorder *under* one can be driven but not *asserted*: „and the others kept their relative order"
+  is a statement about a list of one. Reorder the root's children instead, as case J does, or add a
+  third page first (`POST /api/pages`). Page order is the sidebar's — an Unterseiten card is a drop
+  target only (Seitenbaum trap 21).
 - **The season cards are the registry array itself.** `POST /api/seasons/reorder` rewrites
   `reg.seasons` — there is no column and no per-season database involved — so the assertion is
   `GET /api/seasons`, and the window must **not** have switched season over it (the pin and
@@ -2254,18 +2252,18 @@ lives on the root page 20. So „task 29 on `#/project/7`" is task 29 on `#/p/7`
   sits in the grid as a cell of its own, and the anchor is the cell before it. The arrangement is
   the registry's (`GET /api/landing` → `layout`), so no fixture season isolates a write to it.
 - **The subtask trees, and which one answers which question.** The showcase is task 1
-  („Instrumente – Anmietung und Transport", `#/project/1`): three *live* children — 2, 3 (coloured)
+  („Instrumente – Anmietung und Transport", `#/p/1`): three *live* children — 2, 3 (coloured)
   and 4 (done three days ago, so still in the live list) — which is why its counter reads **„1/3"**,
   plus an **archived** fourth (task 53, done past `ARCHIVE_AFTER_DAYS`) that the table does not
   render. That gap is the fixture: its delete dialog says „4 Unteraufgaben" over a group of three,
   which is TTU-05 asserted rather than argued, and both numbers change together if a child is added
-  here. Task 31 (`#/project/8`) is the childless row to grow a *first* subtask on — a leaf with no
+  here. Task 31 (`#/p/8`) is the childless row to grow a *first* subtask on — a leaf with no
   chevron and no counter until then — and task 32 beside it already has one (33), which is the
-  folded-parent case. Task 12 („Verwaiste Unteraufgabe", `#/project/5`) is the orphan: its parent
+  folded-parent case. Task 12 („Verwaiste Unteraufgabe", `#/p/5`) is the orphan: its parent
   (task 11) is soft-deleted, so it renders at depth 0 with no connector while `parent_id` still
   says 11, and the pair survives every purge (SDL-01) — the Papierkorb row for the parent says so,
   „bleibt, bis abhängige Einträge entfernt sind". The **widest** tree is task 100 („Bühnenaufbau
-  planen", `#/project/10`) with six live children, which is the field's maximum and the one to use
+  planen", `#/p/10`) with six live children, which is the field's maximum and the one to use
   for anything about the counter pill's width, the connectors or a fold at real depth; its counter
   reads „2/6".
 - **Five archived tasks, one per shape of Zuordnung.** `demo.ts` stamps them at
@@ -2440,7 +2438,7 @@ lives on the root page 20. So „task 29 on `#/project/7`" is task 29 on `#/p/7`
   `ColorSwatchPicker` (the task row's „Farbe wählen"), `SeasonSwitcher`, `SectionArranger` all
   render `<div className="fixed inset-0 z-30">` — so „a colour picker's click-away layer is a
   second `.fixed.inset-0`" is true of that one and false of this one, and the two are easy to
-  confuse by name. Measured on `#/project/2`: `.fixed.inset-0` counts **0 before and 0 after** the
+  confuse by name. Measured on `#/p/2`: `.fixed.inset-0` counts **0 before and 0 after** the
   palette opens, and the menu's `closest('.rte-root')` is the editor. `topDialog(page)` therefore
   never becomes the palette and stays usable for a real dialog behind it (the Termin editor's
   Notizen). The discriminator for the missing backdrop is not the count, though — a build that
@@ -2531,11 +2529,11 @@ lives on the root page 20. So „task 29 on `#/project/7`" is task 29 on `#/p/7`
   in the mounting commit — is silently moved to the end of the note a tick later, and the editor
   looks like it ignores `posAtCoords`. `RichTextEditor` turns the autofocus *off* when it has a
   click to honour rather than racing it (WP-56); `onCreate` would be the other ordering-safe door.
-- **The task table's Kommentar cell is ~2500 px down `#/project/1`.** `wordBox`-style coordinates
+- **The task table's Kommentar cell is ~2200 px down `#/p/1`.** `wordBox`-style coordinates
   read before scrolling are outside the viewport, so `mouse.dblclick` lands on nothing and the run
   reads „the comment editor never opens". `scrollIntoView({ block: 'center' })` first, then
   measure. The demo's one comment worth clicking into is task 5's („… — Monitorwege."), and
-  `document.querySelector('table')` is the Besetzung grid, not the task table.
+  `document.querySelector('table')` is the note's Markdown table, not the task table.
 - **…and it opens on a *double* click, where a note opens on a single one.** `CommentCell` binds
   `onDoubleClick` (plus „+ Kommentar" on an empty cell and the row's „bearbeiten" button);
   `InlineNotes` binds `onClick`. So the recipe that opens a project description silently opens
@@ -2556,7 +2554,7 @@ lives on the root page 20. So „task 29 on `#/project/7`" is task 29 on `#/p/7`
 - **A selection built out of counted keystrokes has to be *asserted*, not assumed** — the same
   ~20 ms flush, one step further. `End` pressed straight after a click runs against the caret the
   editor had before it, so the arrows that follow start from the wrong place: measured on
-  `#/project/2`, click → `End` → nine `Shift+ArrowLeft` left the editor with a **five**-character
+  `#/p/2`, click → `End` → nine `Shift+ArrowLeft` left the editor with a **five**-character
   selection, and „Standard" then un-coloured half the run, which reads as „removing a colour is
   broken". A mark applied to an *empty* selection is worse, because it changes nothing at all and
   every assertion after it fails for a reason that is not the one under test. Wait for
@@ -2630,11 +2628,11 @@ two projects carrying the field's numbers. It is purely additive — no row, dat
 that existed before it moved — which is why the six entries below are all *new* handles rather than
 corrections to the ones above.
 
-- **`#/project/10` („EW1 · Festivalzentrum") is the field-sized page.** 45 tasks (the customer's
+- **`#/p/10` („EW1 · Festivalzentrum") is the field-sized page.** 45 tasks (the customer's
   busiest project has 46; the demo's had 11), 23 of them subtasks under 11 parents, ids 100–144.
   This is where to look at anything that changes with length: the grouping rail, a header-click
   sort, the ⠿ over a long list, the „mitverschoben" count of a move, and the **print sheet** —
-  `#/print/project/10` prints 18 contacts and 30 open tasks in two status groups, which is the
+  `#/print/p/10` prints 18 contacts and 30 open tasks in two status groups, which is the
   first demo sheet long enough to say anything about how paper handles a real list
   (`check:browser`'s N2 builds its own tuned fixture for the page break itself and does not touch
   this one).
@@ -2652,7 +2650,7 @@ corrections to the ones above.
   widgets are `custom_sections` 6–15; four of them are `links` widgets holding 26 documents between
   them (the customer hangs 30 of one season's 44 links off sections, and across his installation
   sections carry 41 % of every link he files; the demo had four).
-- **`#/project/11` („EW2 · Nachwuchsreihe") is the unsorted, statusless page.** Its `status` is
+- **`#/p/11` („EW2 · Nachwuchsreihe") is the unsorted, statusless page.** Its `status` is
   **NULL** — 8 of the customer's 10 projects have none, so „every project wears a status pill" was
   a demo artefact, and this is the page to check what a missing pill does to a header or a print
   sheet. And **every row that hangs off it sits at `sort_order = 0`** (6 tasks, 8 contacts, 2 live
@@ -2688,9 +2686,9 @@ corrections to the ones above.
 
 Since WP-55 the window can go down to **624×560**, which is smaller than anything the interface
 was designed against, and no check ever set a viewport — Playwright's default is 1280×720, so
-nothing would have noticed. `check:browser`'s case L does now, over `#/dashboard`, `#/`,
-`#/artist/1`, `#/project/1`, `#/archiv` and `#/einstellungen`; everything else at this width is
-still by hand.
+nothing would have noticed. `check:browser`'s case L does now, over `#/`, `#/saisons`, `#/p/21`,
+`#/p/1`, `#/p/10`, `#/archiv`, `#/papierkorb`, `#/einstellungen/aufgaben` and
+`#/einstellungen/typen`; everything else at this width is still by hand.
 
 - **The viewport is not the window.** `useContentSize` is false, so `WINDOW_MINIMUM` is the outer
   size and the frame comes off before the renderer sees anything. Driving at 624×560 checks a
@@ -2729,7 +2727,7 @@ still by hand.
   `div.overflow-x-auto > div.flex` for the add row matched before that and matches nothing now.
 - **Measure the add row with `offsetWidth`, not `scrollWidth`.** Its content is short; the
   question is how wide the box is, and `scrollWidth` answers the other one.
-- **`#/project/1` needs `waitForSelector('div.overflow-x-auto table tbody tr')`.**
+- **`#/p/1` needs `waitForSelector('div.overflow-x-auto table tbody tr')`.**
   `html[data-app-ready]` fires before the rows are laid out, and a table measured in that window
   reports a *narrower* preferred width than the one the user sees — the same run gave 758 and 1347
   for the same page.
