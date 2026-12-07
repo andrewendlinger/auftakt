@@ -2004,8 +2004,17 @@ try {
     const batch = (await ok('GET', '/deleted')).find((b) => b.reason === 'moved-out' && b.note?.moved_to?.page_id === tRoot.id && b.counts?.page === 2);
     check('…as one moved-out batch in the Papierkorb', !!batch, JSON.stringify((await ok('GET', '/deleted')).map((b) => [b.reason, b.note, b.counts])));
     check('…whose note names the target season', batch?.note?.moved_to?.season === T.id && batch?.note?.moved_to?.label === 'Transfer-Zielsaison', JSON.stringify(batch?.note));
-    const days = batch ? (Date.parse(batch.purge_at.replace(' ', 'T')) - Date.now()) / 86_400_000 : 0;
-    check('…kept for 30 days', days > 29 && days <= 30, String(days));
+    // Against a batch deleted by hand: a moved-out batch is kept just as long, and expires.
+    const sdb = openDb(seasonFile('auftakt.db'), { readonly: true });
+    const stored = batch ? sdb.prepare('SELECT reason, expires FROM trash_batches WHERE id = ?').get(batch.id) : undefined;
+    sdb.close();
+    const plain = (await ok('GET', '/deleted')).find((b) => b.reason === 'delete' && b.purge_at);
+    const span = (b) => Date.parse(b.purge_at.replace(' ', 'T')) - Date.parse(b.at.replace(' ', 'T'));
+    check(
+      '…stored as moved-out, expiring after the same 30 days as a deleted batch',
+      stored?.reason === 'moved-out' && stored?.expires === 1 && !!plain && span(batch) === span(plain) && Math.round(span(batch) / 86_400_000) === 30,
+      JSON.stringify([stored, batch && span(batch), plain && span(plain)]),
+    );
     const undoMove = await req('POST', `/transfer/${moved.body.token}/undo`);
     check('the move undoes from the source season’s window', undoMove.status === 200, `${undoMove.status} ${JSON.stringify(undoMove.body)}`);
     check('…the page is back in the source with its rows', (await ok('GET', `/pages/${venue.id}`)).deleted_at === null && (await ok('GET', `/tasks/${venueTask.id}`)).deleted_at === null);
@@ -2272,6 +2281,41 @@ try {
     const batches = zdb.prepare("SELECT COUNT(*) AS n FROM trash_batches WHERE root_table = 'custom_columns'").get().n;
     zdb.close();
     check('…and its undo takes the column and its batch away again', left === 0 && batches === 0, JSON.stringify([left, batches]));
+  }
+
+  // ------------------------------------------- the two-file undo's edges (M3-C1 review)
+  // Both files or neither: a source side that refuses after the target side has applied rolls the
+  // target back too. A token undoes once, in either window; without the other season, never.
+  console.log('\n== a cross-season undo changes both files or neither (M3-C1 review)');
+  {
+    const Q = await ok('POST', '/seasons', { label: 'Beide-oder-keine' });
+    const QH = { 'x-auftakt-season': String(Q.id) };
+    const parent = await artistPage('Rollback-Eltern');
+    const child = await projectPage(parent.id, 'Rollback-Kind');
+    const childTask = await ok('POST', '/tasks', { page_id: child.id, title: 'Rollback-Aufgabe' });
+    const moved = await ok('POST', '/transfer', { what: { kind: 'page', id: child.id }, to: { season: Q.id }, mode: 'move' });
+    const movedOut = (await ok('GET', '/deleted')).find((b) => b.reason === 'moved-out' && b.root.id === child.id);
+    // The page the source side would bring the child back under goes to the Papierkorb.
+    const parentGone = await ok('DELETE', `/pages/${parent.id}`);
+    const refused = await req('POST', `/transfer/${moved.token}/undo`, undefined, QH);
+    check('an undo whose source side refuses after the target side applied is refused (409)', refused.status === 409, `${refused.status} ${JSON.stringify(refused.body)}`);
+    const stillThere = await ok('GET', `/tasks?page_id=${moved.id}`, undefined, QH);
+    const pageThere = await req('GET', `/pages/${moved.id}`, undefined, QH);
+    check('…the target keeps what the transfer brought: its side rolled back', pageThere.status === 200 && stillThere.some((t) => t.title === 'Rollback-Aufgabe'), String(pageThere.status));
+    check('…the source keeps the moved-out batch', (await ok('GET', '/deleted')).some((b) => b.id === movedOut?.id) && (await req('GET', `/tasks/${childTask.id}`)).status === 404);
+    await ok('POST', `/trash/${parentGone.batch}/restore`);
+    const retried = await req('POST', `/transfer/${moved.token}/undo`, undefined, QH);
+    check('…and the same token undoes once the source parent is back', retried.status === 200 && (await ok('GET', `/tasks/${childTask.id}`)).deleted_at === null, `${retried.status} ${JSON.stringify(retried.body)}`);
+    const again = await req('POST', `/transfer/${moved.token}/undo`);
+    const againThere = await req('POST', `/transfer/${moved.token}/undo`, undefined, QH);
+    check('a cross-season token undoes once, in either window (404)', again.status === 404 && againThere.status === 404, `${again.status} / ${againThere.status}`);
+
+    const orphan = await artistPage('Verwaist');
+    const sent = await ok('POST', '/transfer', { what: { kind: 'page', id: orphan.id }, to: { season: Q.id }, mode: 'move' });
+    await ok('DELETE', `/seasons/${Q.id}`);
+    const gone = await req('POST', `/transfer/${sent.token}/undo`);
+    check('an undo whose other season was deleted is refused (409)', gone.status === 409, `${gone.status} ${JSON.stringify(gone.body)}`);
+    check('…and leaves the source as it was', (await ok('GET', '/deleted')).some((b) => b.reason === 'moved-out' && b.root.id === orphan.id) && (await req('GET', `/pages/${orphan.id}`)).status === 404);
   }
 
   // ----------------------------------------------------------- per-window season routing

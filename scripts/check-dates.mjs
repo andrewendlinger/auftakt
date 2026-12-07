@@ -97,7 +97,7 @@ check('two fileStamp() calls 2 ms apart differ (DBW-09)', f1 !== f2, `${f1} / ${
     process.env.AUFTAKT_DATA_DIR = ${JSON.stringify(dir)};
     const { getDb, closeDb, getSetting, snapshotDb, createSeason, seasonById, seasonDb } =
       await import('${join(REPO, 'server/src/db.ts')}');
-    const { copySeasonData } = await import('${join(REPO, 'server/src/lib/seasonTransfer.ts')}');
+    const { copySeasonData, DEFAULT_INCLUDE } = await import('${join(REPO, 'server/src/lib/seasonTransfer.ts')}');
     let db = getDb();
     const fresh = getSetting(db, 'stamps_localtime');
     db.prepare("INSERT INTO tasks (page_id, title, status, created_at, updated_at, erledigt_am, deleted_at) VALUES ((SELECT id FROM pages WHERE parent_id IS NULL),'t','new','2026-03-04 23:30:00','2026-03-04 23:30:00','2026-03-04T23:30:00.000Z','2026-03-04 23:30:00')").run();
@@ -112,14 +112,20 @@ check('two fileStamp() calls 2 ms apart differ (DBW-09)', f1 !== f2, `${f1} / ${
     // A second season to snapshot: born marked, like every season this build creates.
     closeDb();
     createSeason('Zweite');
-    // A copy writes local stamps into its new season, so that season must be born marked too.
+    // A copy writes local stamps into its new season, so that season must be born marked too —
+    // or its next open shifts what the copy wrote.
+    const srcPage = Number(getDb().prepare("INSERT INTO pages (type_id, parent_id, name) VALUES ((SELECT id FROM page_types WHERE key = 'kuenstler'), (SELECT id FROM pages WHERE parent_id IS NULL), 'Kopierte Seite')").run().lastInsertRowid);
     const kopie = createSeason('Kopie');
-    copySeasonData(kopie.id, { setupFrom: 1, pagesFrom: null });
+    copySeasonData(kopie.id, { setupFrom: 1, pagesFrom: { season: 1, pageIds: [srcPage], include: DEFAULT_INCLUDE } });
+    const copiedOf = () => seasonDb(seasonById(kopie.id)).prepare("SELECT created_at FROM pages WHERE name = 'Kopierte Seite'").get();
     const copiedMarker = getSetting(seasonDb(seasonById(kopie.id)), 'stamps_localtime');
+    const copiedOnce = copiedOf();
+    closeDb();
+    const copiedTwice = copiedOf();
     closeDb();
     const snap = ${JSON.stringify(join(dir, 'snap.db'))};
     snapshotDb(${JSON.stringify(join(dir, 'season-2.db'))}, snap);
-    console.log('@@' + JSON.stringify({ fresh, once, twice, marker, copiedMarker, snap }));
+    console.log('@@' + JSON.stringify({ fresh, once, twice, marker, copiedMarker, copiedOnce, copiedTwice, snap }));
   `;
   // A .mts file, not `tsx -e`: the inline form compiles to CJS and rejects top-level await.
   const scriptPath = join(dir, 'mig.mts');
@@ -137,7 +143,11 @@ check('two fileStamp() calls 2 ms apart differ (DBW-09)', f1 !== f2, `${f1} / ${
     check("legacy ISO-'T' erledigt_am is normalised to space format", r.once.erledigt_am === expected, r.once.erledigt_am);
     check('a second open shifts nothing (idempotent)', r.twice.created_at === r.once.created_at, `${r.once.created_at} → ${r.twice.created_at}`);
     check('the marker is set after converting', r.marker === '1');
-    check('a copied season is already marked (no double shift)', r.copiedMarker === '1', String(r.copiedMarker));
+    check(
+      'a copied season is already marked (no double shift)',
+      r.copiedMarker === '1' && r.copiedOnce?.created_at?.slice(0, 10) === localDay() && r.copiedTwice?.created_at === r.copiedOnce?.created_at,
+      JSON.stringify([r.copiedMarker, r.copiedOnce, r.copiedTwice]),
+    );
     const snapMarker = existsSync(r.snap)
       ? openDb(r.snap, { readonly: true }).prepare("SELECT value FROM settings WHERE key = 'stamps_localtime'").get()?.value
       : null;
