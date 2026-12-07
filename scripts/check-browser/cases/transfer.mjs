@@ -392,7 +392,7 @@ export async function runTransfer(fixtures) {
   const notFound = await a.locator('[data-transfer-problem="red"]').innerText({ timeout: 10_000 }).catch(() => '');
   check(
     'BP: a row gone since the dialog opened is refused in red, and the dialog stays',
-    notFound.includes('Aufgabe „Saalbestuhlung klären“ ließ sich nicht übertragen') &&
+    notFound.includes('Aufgabe „Saalbestuhlung klären“ ließ sich nicht übertragen. (Der Eintrag existiert nicht mehr.)') &&
       (await a.locator('[data-transfer-confirm]').isVisible().catch(() => false)),
     notFound,
   );

@@ -332,7 +332,7 @@ export function transferAcross(src: Database, srcSeason: Season, what: What, to:
       if (problem) throw new HttpError(409, problem);
     }
   } else if (!srcRow(src, ITEM_TABLE[what.kind]!, what.id)) {
-    throw new HttpError(404, 'not found');
+    throw new HttpError(404, 'Der Eintrag existiert nicht mehr.');
   }
 
   const written = transaction(dst, () => {
