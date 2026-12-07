@@ -9,7 +9,7 @@ import { api, send } from '../stack.mjs';
 
 /** @param {import('../fixtures.mjs').Fixtures} fixtures */
 export async function runSeasons(fixtures) {
-  const { HOME, context, data, makeSeason } = fixtures;
+  const { HOME, cloneSeason, context, data, emptySeason } = fixtures;
   // ======================================================================== A · the #54 canary
   //
   // The focus listener behind `refetchOnWindowFocus` is the backstop under the cross-window
@@ -93,7 +93,7 @@ export async function runSeasons(fixtures) {
   // Season switching is window-local: repin and reload *this* window, move the registry default
   // for future windows best-effort, and leave every other window alone.
   console.log('\nC · Saisonwechsel ist fensterlokal');
-  const target = await makeSeason('Wechselziel');
+  const target = await emptySeason('Wechselziel');
   // A season created over the API broadcasts nothing, so the switcher menu of a window that was
   // already open does not list it — the click would wait out its timeout on a button that is not
   // there. Only a reload makes a curl-created season visible.
@@ -133,7 +133,7 @@ export async function runSeasons(fixtures) {
   // invalidate, and the pinned window then heals *before* the step under test — the repro
   // silently stops reproducing.
   console.log('\nD · Saison unter einem Fenster gelöscht');
-  const doomed = await makeSeason('Opfer');
+  const doomed = await emptySeason('Opfer');
   const c = await open(context, '/dashboard');
   await pin(c, doomed.id);
   check('the third window sits on the doomed season', (await chip(c)) === doomed.label);
@@ -169,7 +169,7 @@ export async function runSeasons(fixtures) {
   // page — that wait is the whole point of the case (PR50-13).
   console.log('\nD2 · Der Hinweis nennt den umbenannten Begriff');
   await send('PATCH', '/seasons/terms', { season: 'Festival' });
-  const doomed2 = await makeSeason('Opfer 2');
+  const doomed2 = await emptySeason('Opfer 2');
   await pin(c, doomed2.id);
   await send('DELETE', `/seasons/${doomed2.id}`);
   await sleep(STALE_MS + 500);
@@ -208,7 +208,7 @@ export async function runSeasons(fixtures) {
     exportSeasons.join(','),
   );
 
-  const doomed3 = await makeSeason('Opfer 3', true);
+  const doomed3 = await cloneSeason('Opfer 3');
   await pin(c, doomed3.id, '/project/1');
   await send('DELETE', `/seasons/${doomed3.id}`);
   await c.getByRole('button', { name: '⬇ Excel' }).first().click();

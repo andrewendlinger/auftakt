@@ -9,7 +9,7 @@ import { api, scoped, send } from '../stack.mjs';
 
 /** @param {import('../fixtures.mjs').Fixtures} fixtures */
 export async function runSettings(fixtures) {
-  const { HOME, config, context, makeSeason, registry } = fixtures;
+  const { HOME, config, context, emptySeason, registry } = fixtures;
   // ======================================================================== O · the four tabs
   //
   // Einstellungen is four *routes*, each behind a `NavLink`, and not four buttons — so
@@ -432,7 +432,7 @@ export async function runSettings(fixtures) {
   // own fixture, not a promise of the app — `refetchOnWindowFocus` is on, so „it is not on screen
   // yet" is a state a stray focus event may end at any moment, and asserting it would be asserting
   // cache staleness as if it were an invariant.
-  const doomedSeason = await makeSeason('Löschziel');
+  const doomedSeason = await emptySeason('Löschziel');
   await s.reload();
   await ready(s);
   const doomedRow = seasonRows.filter({ hasText: doomedSeason.label });

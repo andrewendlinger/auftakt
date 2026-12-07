@@ -656,7 +656,7 @@ export async function runRender(fixtures) {
   // heads that page, and „n text runs after it" is how much of its group came along.
   console.log('\nN2 · Der Gruppenkopf am Seitenumbruch');
   const p4 = await open(context, '/dashboard');
-  await pin(p4, pageBreak.seasonId, `/print/project/${pageBreak.project.id}`);
+  await pin(p4, pageBreak.seasonId, `/print/p/${pageBreak.page.id}`);
   await p4.locator('.print-group-head').first().waitFor({ timeout: 10_000 });
   const heads = await p4.evaluate(() =>
     Array.from(document.querySelectorAll('.print-group-head span')).map((s) => ({
