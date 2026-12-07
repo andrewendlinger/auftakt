@@ -552,6 +552,159 @@ console.log('\n── 8. Versions');
   db.close();
 }
 
+/* ---------- 9. the oldest shapes the v1 chain still repairs ---------- */
+
+// The pre-states check:api used to plant one at a time, now all in one file, since the frozen chain
+// is reachable only through the conversion: a links table from before link lists (no section_id,
+// no notes), no per-entity layout columns, the „exactly one parent" CHECKs from before season-level
+// rows, a custom_columns without the artist scope (with the straggler and the mirror row that
+// scope's CHECK used to trip on), no images table — on top of generation 0.
+console.log('\n── 9. The oldest shapes');
+const fileOld = freshFile('oldest.db', 0);
+{
+  const db = lib.openDb(fileOld);
+  // Each table is rebuilt empty in its old shape around one planted row: season-level rows, link
+  // lists and scoped columns could not exist in it.
+  db.exec(`
+    PRAGMA foreign_keys = OFF;
+    ALTER TABLE artists DROP COLUMN layout;
+    ALTER TABLE projects DROP COLUMN layout;
+    DROP TABLE images;
+    DROP TABLE contacts;
+    CREATE TABLE contacts (
+      id         INTEGER PRIMARY KEY AUTOINCREMENT,
+      artist_id  INTEGER REFERENCES artists(id),
+      project_id INTEGER REFERENCES projects(id),
+      role       TEXT,
+      name       TEXT NOT NULL,
+      email      TEXT,
+      phone      TEXT,
+      notes      TEXT,
+      color      TEXT,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+      deleted_at TEXT,
+      CHECK ((artist_id IS NOT NULL) + (project_id IS NOT NULL) = 1)
+    );
+    INSERT INTO contacts (id, artist_id, name, role, sort_order) VALUES (1, 1, 'Altkontakt', 'Technik', 2);
+    DROP TABLE events;
+    CREATE TABLE events (
+      id         INTEGER PRIMARY KEY AUTOINCREMENT,
+      artist_id  INTEGER REFERENCES artists(id),
+      project_id INTEGER REFERENCES projects(id),
+      type       TEXT NOT NULL,
+      title      TEXT NOT NULL,
+      start_at   TEXT,
+      end_at     TEXT,
+      all_day    INTEGER NOT NULL DEFAULT 0,
+      location   TEXT,
+      notes      TEXT,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+      deleted_at TEXT,
+      CHECK ((artist_id IS NOT NULL) + (project_id IS NOT NULL) = 1)
+    );
+    INSERT INTO events (id, project_id, type, title, start_at, all_day, sort_order) VALUES (1, 1, 'Auftritt', 'Alttermin', '2026-05-01', 1, 4);
+    DROP TABLE links;
+    CREATE TABLE links (
+      id         INTEGER PRIMARY KEY AUTOINCREMENT,
+      artist_id  INTEGER REFERENCES artists(id),
+      project_id INTEGER REFERENCES projects(id),
+      event_id   INTEGER REFERENCES events(id),
+      task_id    INTEGER REFERENCES tasks(id),
+      label      TEXT NOT NULL,
+      url        TEXT,
+      color      TEXT,
+      category   TEXT,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+      deleted_at TEXT,
+      CHECK ((artist_id IS NOT NULL) + (project_id IS NOT NULL) + (event_id IS NOT NULL) + (task_id IS NOT NULL) = 1)
+    );
+    INSERT INTO links (id, task_id, label, url, category, sort_order) VALUES (1, 10, 'Altdokument', 'https://e.org/a', 'technik', 3);
+    INSERT INTO links (id, artist_id, label, url, sort_order) VALUES (2, 1, 'Künstler-Dokument', 'https://e.org/b', 1);
+    DROP TABLE custom_columns;
+    CREATE TABLE custom_columns (
+      id         INTEGER PRIMARY KEY AUTOINCREMENT,
+      name       TEXT NOT NULL,
+      type       TEXT NOT NULL,
+      scope      TEXT NOT NULL DEFAULT 'global',
+      project_id INTEGER REFERENCES projects(id),
+      options    TEXT,
+      icon       TEXT,
+      key        TEXT,
+      kind       TEXT NOT NULL DEFAULT 'custom',
+      enabled    INTEGER NOT NULL DEFAULT 1,
+      deletable  INTEGER NOT NULL DEFAULT 1,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+      deleted_at TEXT
+    );
+    INSERT INTO custom_columns (id, name, type, scope, project_id, icon, sort_order) VALUES
+      (901, 'Altspalte', 'text', 'global', NULL, '📎', 7),
+      (902, 'Altprojektspalte', 'text', 'project', 1, NULL, 8),
+      (903, 'Heimatlose Spalte', 'text', 'project', NULL, NULL, 9),
+      (904, 'Spalte mit Fremdeltern', 'text', 'global', 1, NULL, 10);
+    -- A value under a legacy column, keyed by its id as task values are.
+    UPDATE tasks SET custom_values = '{"901":"alt"}' WHERE id = 10;
+  `);
+  db.close();
+}
+/** @type {any} */
+let RO = null;
+/** @type {any} */
+let errOld = null;
+try {
+  const opened = openV2(fileOld);
+  RO = opened.report;
+  opened.db.close();
+} catch (e) {
+  errOld = e;
+}
+check('a file in the oldest shapes converts', RO?.generationFound === 0 && errOld === null, errOld?.message ?? json(RO?.generationFound));
+if (RO) {
+  const O = lib.openDb(fileOld, { readonly: true });
+  const anna = one(O, "SELECT id FROM pages WHERE origin = 'artist:1'")?.id;
+  const contact = one(O, 'SELECT * FROM contacts WHERE id = 1');
+  check('the contact from the one-parent table came through on its page', contact?.page_id === anna && contact?.role === 'Technik' && contact?.sort_order === 2, json(contact));
+  const event = one(O, 'SELECT * FROM events WHERE id = 1');
+  check('…and the event', event?.page_id === 1 && event?.title === 'Alttermin' && event?.all_day === 1 && event?.sort_order === 4, json(event));
+  const onTask = one(O, 'SELECT * FROM links WHERE id = 1');
+  check('a link from before link lists, on a task, lands on that task\'s page with its fields',
+    onTask?.page_id === 1 && onTask?.label === 'Altdokument' && onTask?.category === 'technik' && onTask?.sort_order === 3 && onTask?.notes === null, json(onTask));
+  check('…and one on an artist on the artist\'s page', one(O, 'SELECT page_id FROM links WHERE id = 2')?.page_id === anna);
+  // Without the column every page reads as never arranged: Clara and Gamma, arranged in
+  // generation 1, get the Standard less the promoted text neither of them has…
+  const followsOf = (db, origin) => one(db, 'SELECT layout FROM pages WHERE origin = ?', origin)?.layout ?? null;
+  const keysOf = (layout) => layout.map((b) => b.key).join(',');
+  const standardKeys = (type) =>
+    keysOf(JSON.parse(one(O, 'SELECT template FROM page_types WHERE key = ?', type).template).filter((b) => b.kind !== 'notiz'));
+  const claraOld = keysOf(layoutOf(O, one(O, "SELECT id FROM pages WHERE origin = 'artist:3'").id));
+  const gammaOld = keysOf(layoutOf(O, 5));
+  check('pages from before per-entity layouts read as never arranged',
+    claraOld === standardKeys('kuenstler') && gammaOld === standardKeys('projekt'), json([claraOld, gammaOld]));
+  // …and the pages that never were arranged come out exactly as from a generation-1 file.
+  {
+    const a = lib.openDb(fileA, { readonly: true });
+    const same = ['artist:1', 'artist:2', 'project:1'].filter((o) => followsOf(O, o) !== followsOf(a, o));
+    check('…the same as an unarranged generation-1 page', same.length === 0, json(same));
+    a.close();
+  }
+  const col = (id) => one(O, 'SELECT * FROM custom_columns WHERE id = ?', id);
+  check('the legacy columns all come through, season-wide',
+    [901, 902, 903, 904].every((id) => col(id)?.deleted_at === null) && col(901)?.icon === '📎' && col(901)?.sort_order === 7,
+    json([901, 902, 903, 904].map((id) => col(id)?.name ?? null)));
+  check('…with their values', JSON.parse(one(O, 'SELECT custom_values FROM tasks WHERE id = 10')?.custom_values ?? '{}')['901'] === 'alt');
+  check('…and the built-ins back beside them', n(O, "SELECT COUNT(*) AS n FROM custom_columns WHERE kind = 'builtin'") > 0);
+  check('the images table exists again', n(O, "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'images'") === 1);
+  check('…and nothing dangles', rows(O, 'PRAGMA foreign_key_check').length === 0);
+  O.close();
+}
+
 rmSync(tmp, { recursive: true, force: true });
 console.log(`\n${count.failures ? `✗ ${count.failures} von ${count.checks} Prüfungen fehlgeschlagen` : `✓ alle ${count.checks} Prüfungen ok`}`);
 process.exit(count.failures ? 1 : 0);
