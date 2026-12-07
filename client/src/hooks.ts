@@ -704,14 +704,23 @@ export function useRenameLabel(): (key: LabelKey, label: string) => Promise<void
 
 /* ---------- the page tree ---------- */
 
+/*
+ * The three reads a layout write publishes into wait for this window's writes still in flight
+ * (`sendQueued`): a GET answered before the last PATCH lands would put a pre-gesture layout back
+ * on screen in the middle of a burst.
+ */
+
 /** The season's live page tree — small, fetched once, the source of the sidebar and every chip. */
 export function usePageTree() {
-  return useQuery({ queryKey: ['pages'], queryFn: api.pages.tree });
+  return useQuery({ queryKey: ['pages'], queryFn: () => settlePending(pendingKey(['pages'])).then(api.pages.tree) });
 }
 
 /** The page types, in their configured order. */
 export function usePageTypes(): PageType[] {
-  const { data = [] } = useQuery({ queryKey: ['types'], queryFn: () => api.types.list() });
+  const { data = [] } = useQuery({
+    queryKey: ['types'],
+    queryFn: () => settlePending(pendingKey(['types'])).then(() => api.types.list()),
+  });
   return data;
 }
 
@@ -719,7 +728,7 @@ export function usePageTypes(): PageType[] {
 export function usePage(id: ID | undefined) {
   return useQuery({
     queryKey: ['page', id],
-    queryFn: () => api.pages.get(id!),
+    queryFn: () => settlePending(pendingKey(['page', id])).then(() => api.pages.get(id!)),
     enabled: id != null,
   });
 }
@@ -1004,24 +1013,32 @@ type ItemRes = {
 /** Layout writes per page still waiting for their answer — the refetch waits for the last one. */
 const layoutsInFlight = new Map<string, number>();
 
+/** Where a layout write goes: its queue, and the reads that must wait for it. */
+type LayoutTarget = { queue: readonly unknown[]; reads: ReadonlyArray<readonly unknown[]> };
+
+const pageTarget = (pageId: ID): LayoutTarget => ({ queue: ['page', pageId], reads: [['page', pageId], ['pages']] });
+const templateTarget = (typeId: ID): LayoutTarget => ({ queue: ['types', typeId], reads: [['types']] });
+
 /**
  * Publish a layout (or a template) to its caches, then send it through `queueWrite` so a burst of
- * gestures reaches the server in the order they were made (WP-87, C2). The next gesture composes
- * on the published value, so it never undoes the one still in flight. The refetch that replaces
- * the optimistic value with the server's (NULL for „equals the template") runs after the *last*
- * queued write only — an earlier one would put a pre-gesture layout back on screen mid-burst.
+ * gestures reaches the server in the order they were made (WP-87). The next gesture composes on
+ * the published value, so it never undoes the one still in flight; a refetch already running is
+ * cancelled, and the target's reads wait for the write. The refetch that replaces the optimistic
+ * value with the server's (NULL for „equals the template") runs after the *last* queued write only.
  */
 async function sendQueued<T>(
-  key: readonly unknown[],
+  target: LayoutTarget,
   publish: () => void,
   run: () => Promise<T>,
   invalidate: () => Promise<void>,
 ): Promise<T> {
-  const k = pendingKey(key);
+  const k = pendingKey(target.queue);
   publish();
   layoutsInFlight.set(k, (layoutsInFlight.get(k) ?? 0) + 1);
   try {
-    return await trackPending(k, queueWrite(k, run));
+    const sent = queueWrite(k, run);
+    for (const r of target.reads) trackPending(pendingKey(r), sent);
+    return await sent;
   } finally {
     const n = (layoutsInFlight.get(k) ?? 1) - 1;
     if (n > 0) layoutsInFlight.set(k, n);
@@ -1037,6 +1054,9 @@ const rawLayout = (layout: Bereich[] | string | null): string | null =>
 
 function publishPageLayout(qc: QueryClient, pageId: ID, layout: Bereich[] | string | null) {
   const raw = rawLayout(layout);
+  // Synchronous: the cancelled fetch reverts before the publish below, never after it.
+  void qc.cancelQueries({ queryKey: ['page', pageId], exact: true });
+  void qc.cancelQueries({ queryKey: ['pages'], exact: true });
   qc.setQueryData<Page>(['page', pageId], (old) => (old ? { ...old, layout: raw } : old));
   qc.setQueryData<TreePage[]>(['pages'], (old) => old?.map((p) => (p.id === pageId ? { ...p, layout: raw } : p)));
 }
@@ -1060,7 +1080,7 @@ export function useLayoutWriter(): (pageId: ID, next: Bereich[] | null, label: s
         null;
       const send = (layout: Bereich[] | string | null) =>
         sendQueued(
-          ['page', pageId],
+          pageTarget(pageId),
           () => publishPageLayout(qc, pageId, layout),
           () => api.pages.update(pageId, { layout }),
           invalidate,
@@ -1090,11 +1110,13 @@ export function useTemplateWriter(): (typeId: ID, next: Bereich[], label: string
       const before = qc.getQueryData<PageType[]>(['types'])?.find((t) => t.id === typeId)?.template ?? '[]';
       const send = (template: Bereich[] | string) =>
         sendQueued(
-          ['types', typeId],
-          () =>
+          templateTarget(typeId),
+          () => {
+            void qc.cancelQueries({ queryKey: ['types'], exact: true });
             qc.setQueryData<PageType[]>(['types'], (old) =>
               old?.map((t) => (t.id === typeId ? { ...t, template: rawLayout(template) ?? '[]' } : t)),
-            ),
+            );
+          },
           async () => ((await api.types.update(typeId, { template })) as PageType & { frozen?: ID[] }).frozen ?? [],
           invalidate,
         );
@@ -1289,12 +1311,17 @@ export function useMoveItem(): (
 /**
  * Run a server-composed change to a page's layout (a Bereich removed or moved away) behind the
  * layout writes already queued for that page, so a gesture still in flight cannot land after it
- * and put the Bereich back. `optimistic` is published first, like a gesture.
+ * and put the Bereich back — and counted with them, so the refetch waits for the last of either.
+ * `optimistic` is published first, like a gesture.
  */
-function inLayoutQueue<T>(qc: QueryClient, pageId: ID, optimistic: Bereich[] | undefined, run: () => Promise<T>): Promise<T> {
-  if (optimistic) publishPageLayout(qc, pageId, optimistic);
-  const k = pendingKey(['page', pageId]);
-  return trackPending(k, queueWrite(k, run));
+function inLayoutQueue<T>(
+  qc: QueryClient,
+  pageId: ID,
+  optimistic: Bereich[] | undefined,
+  run: () => Promise<T>,
+  invalidate: () => Promise<void>,
+): Promise<T> {
+  return sendQueued(pageTarget(pageId), () => optimistic && publishPageLayout(qc, pageId, optimistic), run, invalidate);
 }
 
 /** Move a Bereich with its entries to another page, where it is appended as itself (no merge). */
@@ -1305,15 +1332,14 @@ export function useMoveBereich(): (pageId: ID, key: string, toPage: ID, message:
   const tokenUndo = useTokenUndo();
   return useCallback(
     async (pageId: ID, key: string, toPage: ID, message: string, optimistic?: Bereich[]) => {
-      const transfer = async (published?: Bereich[]) => {
-        try {
-          return await inLayoutQueue(qc, pageId, published, async () =>
-            (await api.transfer({ what: { kind: 'bereich', page_id: pageId, key }, to: { page_id: toPage }, mode: 'move' })).token,
-          );
-        } finally {
-          await invalidate();
-        }
-      };
+      const transfer = (published?: Bereich[]) =>
+        inLayoutQueue(
+          qc,
+          pageId,
+          published,
+          async () => (await api.transfer({ what: { kind: 'bereich', page_id: pageId, key }, to: { page_id: toPage }, mode: 'move' })).token,
+          invalidate,
+        );
       let token = '';
       const ok = await guard('Der Bereich konnte nicht verschoben werden.', async () => {
         token = await transfer(optimistic);
@@ -1345,13 +1371,8 @@ export function useRemoveBereich(): (
       message: string,
       optimistic?: Bereich[],
     ) => {
-      const remove = async (published?: Bereich[]) => {
-        try {
-          return await inLayoutQueue(qc, pageId, published, async () => (await api.pages.removeBereich(pageId, key, body)).token);
-        } finally {
-          await invalidate();
-        }
-      };
+      const remove = (published?: Bereich[]) =>
+        inLayoutQueue(qc, pageId, published, async () => (await api.pages.removeBereich(pageId, key, body)).token, invalidate);
       let token = '';
       const ok = await guard('Der Bereich konnte nicht entfernt werden.', async () => {
         token = await remove(optimistic);
