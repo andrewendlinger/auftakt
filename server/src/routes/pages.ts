@@ -6,6 +6,7 @@ import { crudRouter } from '../lib/crud';
 import { Journal } from '../lib/journal';
 import {
   ITEM_TABLES,
+  KIND_OF_TABLE,
   ensureVisible,
   freezeFollowers,
   getPage,
@@ -16,6 +17,7 @@ import {
   liveSubtree,
   movePage,
   parseLayout,
+  pinKeys,
   refRefusal,
   requestLayout,
   storedLayout,
@@ -25,7 +27,7 @@ import {
   type PageRef,
 } from '../lib/pages';
 import { HttpError } from '../lib/query';
-import { transaction } from '../lib/sqlite';
+import { transaction, type Database } from '../lib/sqlite';
 import { openBatch, trashRows } from '../lib/trash';
 
 /**
@@ -316,6 +318,7 @@ typesRouter.post('/:id/adopt', (req, res) => {
     journal.touch('page_types', type.id, ['template']);
     db.prepare("UPDATE page_types SET template = ?, updated_at = datetime('now', 'localtime') WHERE id = ?").run(JSON.stringify(newT), type.id);
     const frozen = freezeFollowers(db, type.id, oldT, newT);
+    repinFollowers(db, journal, type.id);
     const collapse = db.prepare("UPDATE pages SET layout = NULL, updated_at = datetime('now', 'localtime') WHERE id = ?");
     const collapsed: number[] = [];
     for (const p of pages) {
@@ -360,7 +363,32 @@ const typesCrud = crudRouter({
     const followers = db.prepare('SELECT id FROM pages WHERE type_id = ? AND layout IS NULL AND deleted_at IS NULL').all(id) as Array<{ id: number }>;
     for (const p of followers) journal.touch('pages', p.id, ['layout']);
     const frozen = freezeFollowers(db, id, parseLayout(before.template), parseLayout(row.template));
+    repinFollowers(db, journal, id);
     return { frozen, token: journal.save() };
   },
 });
 typesRouter.use(typesCrud);
+
+/**
+ * After a template write, on the pages still following it: an item keyed to a Bereich the new
+ * template no longer has is re-keyed to the primary it now shows in, in the same journal. Left
+ * stale, the next Bereich of its kind arriving above that primary would take it along.
+ */
+function repinFollowers(db: Database, journal: Journal, typeId: number): void {
+  const flat = flatBereiche(templateOf(db, typeId));
+  const followers = db.prepare('SELECT id FROM pages WHERE type_id = ? AND layout IS NULL AND deleted_at IS NULL').all(typeId) as Array<{ id: number }>;
+  for (const { id } of followers) {
+    let stale = false;
+    for (const table of ITEM_TABLES) {
+      const kind = KIND_OF_TABLE[table];
+      // Every state: a trashed subtask follows its re-keyed task.
+      const rows = db.prepare(`SELECT id, bereich_key FROM ${table} WHERE page_id = ? AND bereich_key IS NOT NULL`).all(id) as Array<{ id: number; bereich_key: string }>;
+      for (const r of rows) {
+        if (flat.some((b) => b.key === r.bereich_key && b.kind === kind)) continue;
+        journal.touch(table, r.id, ['bereich_key']);
+        stale = true;
+      }
+    }
+    if (stale) pinKeys(db, id, { stale: true });
+  }
+}

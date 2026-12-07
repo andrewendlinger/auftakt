@@ -1589,6 +1589,47 @@ try {
     check('…as a whole: template and arrangement stay', (await template()) === edited && (await layoutOf(held.id)) === arranged);
   }
 
+  // A template that drops a list re-keys its followers' entries to the primary they now show in —
+  // left stale, the next list moved above the primary would take them. Journalled with the edit,
+  // so its token puts template and keys back together, or nothing.
+  console.log('\n== a template that drops a list re-keys its entries; its undo puts both back');
+  {
+    const L = (key, y) => ({ key, kind: 'links', x: 0, w: 12, y });
+    const type = await ok('POST', '/types', { name: 'Ablage', plural: 'Ablagen', color: '#446688', template: [L('links', 0), L('l2', 1), L('l3', 2)] });
+    const original = (await ok('GET', `/types/${type.id}`)).template;
+    const links = [];
+    for (const name of ['Ablage-1', 'Ablage-2']) {
+      const page = await ok('POST', '/pages', { type_id: type.id, parent_id: ROOT, name });
+      links.push(await ok('POST', '/links', { page_id: page.id, label: `in l2 auf ${name}`, url: 'https://e.org/l2', bereich_key: 'l2' }));
+    }
+    const keys = async () => Promise.all(links.map(async (l) => (await ok('GET', `/links/${l.id}`)).bereich_key));
+
+    const dropped = await ok('PATCH', `/types/${type.id}`, { template: [L('links', 0), L('l3', 2)] });
+    check('dropping a list freezes nobody', dropped.frozen.length === 0, JSON.stringify(dropped.frozen));
+    check('…and re-keys its entries to the primary they now show in', (await keys()).every((k) => k === 'links'), JSON.stringify(await keys()));
+    const reordered = await ok('PATCH', `/types/${type.id}`, { template: [L('l3', 0), L('links', 1)] });
+    check('a list then moved above the primary leaves them where they are', (await keys()).every((k) => k === 'links'), JSON.stringify(await keys()));
+    await ok('POST', `/transfer/${reordered.token}/undo`);
+    const undone = await req('POST', `/transfer/${dropped.token}/undo`);
+    check('undoing the drop puts the template back', undone.status === 200 && (await ok('GET', `/types/${type.id}`)).template === original, `${undone.status} ${JSON.stringify(undone.body)}`);
+    check('…and the keys', (await keys()).every((k) => k === 'l2'), JSON.stringify(await keys()));
+
+    const again = await ok('PATCH', `/types/${type.id}`, { template: [L('links', 0), L('l3', 2)] });
+    const edited = (await ok('GET', `/types/${type.id}`)).template;
+    await ok('PATCH', `/links/${links[0].id}`, { bereich_key: 'l3' });
+    const refused = await req('POST', `/transfer/${again.token}/undo`);
+    check('an undo after a re-keyed entry moved on is refused', refused.status === 409, String(refused.status));
+    check('…as a whole: template and keys stay', (await ok('GET', `/types/${type.id}`)).template === edited && JSON.stringify(await keys()) === JSON.stringify(['l3', 'links']), JSON.stringify(await keys()));
+
+    // „Als Vorlage" writes the template too.
+    const model = await ok('POST', '/pages', { type_id: type.id, parent_id: ROOT, name: 'Ablage-Vorbild' });
+    await ok('PATCH', `/pages/${model.id}`, { layout: [L('links', 0)] });
+    const adopted = await ok('POST', `/types/${type.id}/adopt`, { page_id: model.id });
+    check('an adoption that drops a list re-keys its entries as well', (await keys()).every((k) => k === 'links'), JSON.stringify(await keys()));
+    await ok('POST', `/transfer/${adopted.token}/undo`);
+    check('…and its undo puts them back', JSON.stringify(await keys()) === JSON.stringify(['l3', 'links']), JSON.stringify(await keys()));
+  }
+
   // ------------------------------------------------------------- bereich_key placement (SPEC §1)
   console.log('\n== bereich_key: subtasks follow, PATCH moves between Bereiche (SPEC §1)');
   {
