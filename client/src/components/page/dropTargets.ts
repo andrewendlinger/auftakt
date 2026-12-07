@@ -2,8 +2,18 @@ import { useCallback, useSyncExternalStore, type DragEvent } from 'react';
 import type { Bereich, ContentKind, ID, TreePage } from '../../api/types';
 import { useCurrentSeasonId, useMoveItem, useMovePage } from '../../hooks';
 import { isContentKind } from '../../lib/bereiche';
-import { DRAG_MIME, judgeBereichDrop, judgePageDrop, peekTypes, readPayload, type DragPayload, type Peek, type Verdict } from '../../lib/dragPayload';
-import { isWithin } from '../../lib/treeMoves';
+import {
+  DRAG_MIME,
+  judgeBereichDrop,
+  judgePageDrop,
+  peekTypes,
+  readPayload,
+  type DragPayload,
+  type Peek,
+  type TreeFacts,
+  type Verdict,
+} from '../../lib/dragPayload';
+import { appendIndex, isNoMove, isWithin } from '../../lib/treeMoves';
 import type { PageTree } from '../../lib/pageTree';
 
 /**
@@ -46,6 +56,14 @@ export function useDropHover(): DropHover | null {
 window.addEventListener('dragend', () => setDropHover(null));
 window.addEventListener('drop', () => setDropHover(null));
 
+export function treeFacts(tree: PageTree): TreeFacts {
+  return {
+    isWithin: (a, b) => isWithin(tree, a, b),
+    parentOf: (id) => tree.byId.get(id)?.parent_id ?? null,
+    isNoAppend: (id, parentId) => isNoMove(tree, id, { parentId, index: appendIndex(tree, id, parentId) }),
+  };
+}
+
 /** Chromium fires dragleave whenever the pointer crosses into a child — ask the geometry instead. */
 function reallyLeft(e: DragEvent): boolean {
   const r = e.currentTarget.getBoundingClientRect();
@@ -61,8 +79,7 @@ function useStartMove(tree: PageTree) {
       const target = tree.byId.get(pageId);
       if (!target) return;
       if (p.what.kind === 'page') {
-        const index = (tree.children.get(pageId) ?? []).filter((c) => c.id !== p.page_id).length;
-        void movePage(p.page_id, { parent_id: pageId, index }, `„${p.label}“ liegt jetzt unter „${target.name}“`);
+        void movePage(p.page_id, { parent_id: pageId, index: appendIndex(tree, p.page_id, pageId) }, `„${p.label}“ liegt jetzt unter „${target.name}“`);
       } else if (p.what.kind !== 'bereich') {
         void moveItem(p.what, p.page_id, { page_id: pageId, key }, `„${p.label}“ verschoben nach „${target.name}“`);
       }
@@ -77,7 +94,7 @@ export function usePageDrop(tree: PageTree): (page: TreePage) => Record<string, 
   const start = useStartMove(tree);
   return useCallback(
     (page: TreePage) => {
-      const judge = (peek: Peek) => judgePageDrop(peek, { pageId: page.id, season }, (a, b) => isWithin(tree, a, b));
+      const judge = (peek: Peek) => judgePageDrop(peek, { pageId: page.id, season }, treeFacts(tree));
       const over = (e: DragEvent) => {
         const peek = peekTypes([...e.dataTransfer.types]);
         const v = peek && judge(peek);

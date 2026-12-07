@@ -454,7 +454,7 @@ export function TaskTable({
             what: { kind: 'task', id },
             season,
             page_id: t.page_id,
-            bereich_key: t.page_id === target.page_id ? target.bereich_key : null,
+            bereich_key: t.page_id === target.page_id ? target.bereich_key : t.bereich_key,
             sub: t.parent_id !== null,
             label: t.title,
           };
@@ -578,7 +578,7 @@ export function TaskTable({
             itemMove({
               what: { kind: 'task', id: t.id },
               page_id: t.page_id,
-              bereich_key: t.page_id === target.page_id ? target.bereich_key : null,
+              bereich_key: t.page_id === target.page_id ? target.bereich_key : t.bereich_key,
               label: t.title,
               sub: t.parent_id !== null,
             })

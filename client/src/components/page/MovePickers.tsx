@@ -1,9 +1,10 @@
-import type { ContentKind, ID, TreePage } from '../../api/types';
+import type { ID, TreePage } from '../../api/types';
 import { effectiveLayout, useMoveBereich, useMoveItem, useMovePage, usePageRefs } from '../../hooks';
-import { withoutKey } from '../../lib/arrange';
+import { sameList, withoutKey } from '../../lib/arrange';
+import { KIND_OF_ITEM } from '../../lib/dragPayload';
 import { bereichTitle, flatBereiche } from '../../lib/bereiche';
 import type { PageTree } from '../../lib/pageTree';
-import { moveRefusal, refRefusal } from '../../lib/treeMoves';
+import { appendIndex, isNoMove, moveRefusal, refRefusal } from '../../lib/treeMoves';
 import type { ItemMoveRequest } from './arrangeCtx';
 import { MenuItem, MenuSeparator, PagePicker, Panel, type SubTarget } from './ArrangeDialogs';
 import { useGoToPage } from './atoms';
@@ -15,13 +16,6 @@ export type MovePick =
   | { kind: 'show-here'; underId: ID }
   | { kind: 'move-bereich'; pageId: ID; key: string }
   | { kind: 'move-item'; req: ItemMoveRequest };
-
-const KIND_OF_ITEM: Record<ItemMoveRequest['what']['kind'], ContentKind> = {
-  task: 'aufgaben',
-  event: 'termine',
-  contact: 'kontakte',
-  link: 'links',
-};
 
 export function MovePicker({ tree, pick, onClose }: { tree: PageTree; pick: MovePick; onClose: () => void }) {
   const movePage = useMovePage();
@@ -45,15 +39,12 @@ export function MovePicker({ tree, pick, onClose }: { tree: PageTree; pick: Move
           tree={tree}
           title={`„${page.name}“ verschieben nach …`}
           intro="Die Seite kommt mit allem darunter als letzte Unterseite dorthin."
-          disabledReason={(p) => moveRefusal(tree, page.id, p.id) ?? (p.id === page.parent_id ? 'liegt schon hier' : null)}
+          disabledReason={(p) =>
+            moveRefusal(tree, page.id, p.id) ??
+            (isNoMove(tree, page.id, { parentId: p.id, index: appendIndex(tree, page.id, p.id) }) ? 'liegt schon hier' : null)
+          }
           onPick={(to) =>
-            done(
-              movePage(
-                page.id,
-                { parent_id: to, index: (tree.children.get(to) ?? []).filter((c) => c.id !== page.id).length },
-                `„${page.name}“ liegt jetzt unter „${name(to)}“`,
-              ),
-            )
+            done(movePage(page.id, { parent_id: to, index: appendIndex(tree, page.id, to) }, `„${page.name}“ liegt jetzt unter „${name(to)}“`))
           }
           onClose={onClose}
         />
@@ -111,17 +102,16 @@ export function MovePicker({ tree, pick, onClose }: { tree: PageTree; pick: Move
       const subTargets = (p: TreePage): SubTarget[] => {
         const lists = listsOf(p);
         if (lists.length < 2) return [];
+        const here = p.id === req.page_id;
         return lists.map((b) => ({
           key: b.key,
           label: bereichTitle(b, types),
           reason:
-            p.id === req.page_id
-              ? b.key === req.bereich_key
-                ? 'liegt schon hier'
-                : req.sub
-                  ? 'bleibt bei ihrer Aufgabe'
-                  : null
-              : null,
+            here && sameList(layoutOf(p), kind, b.key, req.bereich_key)
+              ? 'liegt schon hier'
+              : here && req.sub
+                ? 'bleibt bei ihrer Aufgabe'
+                : null,
         }));
       };
       return (

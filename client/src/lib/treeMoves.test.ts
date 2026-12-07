@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { PageType, TreePage } from '../api/types';
 import { buildTree } from './pageTree';
-import { isNoMove, isWithin, moveRefusal, refRefusal, TREE_INDENT, treeDrop, type TreeRow } from './treeMoves';
+import { appendIndex, isNoMove, isWithin, moveRefusal, refRefusal, TREE_INDENT, treeDrop, type TreeRow } from './treeMoves';
 
 const page = (id: number, parent_id: number | null, extra: Partial<TreePage> = {}): TreePage =>
   ({ id, parent_id, type_id: 1, sort_order: id, name: `S${id}`, color: null, icon: null, refs: [], ...extra }) as TreePage;
@@ -114,5 +114,15 @@ describe('treeDrop — the sidebar re-nest gesture', () => {
     expect(treeDrop(tree, rows, grab(4), { x: X, y: rowAt('ref:3:5', 0.5), alt: true })).toMatchObject({
       reason: 'ein Verweis kann nichts enthalten',
     });
+  });
+});
+
+describe('appendIndex', () => {
+  it('is the end under a parent, counted without the page itself', () => {
+    expect(appendIndex(tree, 6, 2)).toBe(2);
+    expect(appendIndex(tree, 5, 2)).toBe(1);
+    // 5 is already 2's last child: appending it there is no move; 4 would move to the end.
+    expect(isNoMove(tree, 5, { parentId: 2, index: appendIndex(tree, 5, 2) })).toBe(true);
+    expect(isNoMove(tree, 4, { parentId: 2, index: appendIndex(tree, 4, 2) })).toBe(false);
   });
 });

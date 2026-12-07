@@ -41,8 +41,8 @@ import {
 import { useToast } from './components/Toast';
 import { useUndo } from './components/UndoProvider';
 import type { Page, PagePlace, TemplateAdoption, TreePage } from './api/types';
-import { adoptionMessage } from './lib/arrange';
-import type { ItemKind } from './lib/dragPayload';
+import { adoptionMessage, sameList } from './lib/arrange';
+import { KIND_OF_ITEM, type ItemKind } from './lib/dragPayload';
 import { queueWrite } from './lib/pending';
 
 /**
@@ -1079,6 +1079,7 @@ export function useLayoutWriter(): (pageId: ID, next: Bereich[] | null, label: s
         qc.getQueryData<Page>(['page', pageId])?.layout ??
         qc.getQueryData<TreePage[]>(['pages'])?.find((p) => p.id === pageId)?.layout ??
         null;
+      if (rawLayout(next) === before) return true;
       const send = (layout: Bereich[] | string | null) =>
         sendQueued(
           pageTarget(pageId),
@@ -1202,6 +1203,8 @@ export function useMovePage(): (id: ID, to: { parent_id: ID; index: number }, me
         before = (await move(to)).before;
       });
       if (!ok || !before) return false;
+      const was: PagePlace = before;
+      if (was.parent_id === to.parent_id && was.index === to.index) return true;
       pushWithToast(
         {
           label: 'Verschieben der Seite',
@@ -1268,6 +1271,7 @@ export function useMoveItem(): (
   to: { page_id: ID; key?: string },
   message: string,
 ) => Promise<boolean> {
+  const qc = useQueryClient();
   const { pushWithToast } = useUndo();
   const guard = useGuardedAction();
   const invalidate = useInvalidateAll();
@@ -1277,6 +1281,7 @@ export function useMoveItem(): (
       if (to.page_id === fromPage) {
         const res = ITEM_RES[what.kind] as unknown as ItemRes;
         let was: string | null = null;
+        let moved = false;
         const set = async (key: string | null) => {
           try {
             await res.update(what.id, { bereich_key: key });
@@ -1286,9 +1291,11 @@ export function useMoveItem(): (
         };
         const ok = await guard('Der Eintrag konnte nicht verschoben werden.', async () => {
           was = (await res.get(what.id)).bereich_key;
+          if (sameList(cachedLayout(qc, fromPage), KIND_OF_ITEM[what.kind], was, to.key ?? null)) return;
           await set(to.key ?? null);
+          moved = true;
         });
-        if (ok) pushWithToast({ label: 'Verschieben', apply: () => set(to.key ?? null), revert: () => set(was) }, message);
+        if (ok && moved) pushWithToast({ label: 'Verschieben', apply: () => set(to.key ?? null), revert: () => set(was) }, message);
         return ok;
       }
       const transfer = async () => {
@@ -1305,8 +1312,14 @@ export function useMoveItem(): (
       if (ok) tokenUndo({ label: 'Verschieben', message, token, redo: transfer });
       return ok;
     },
-    [pushWithToast, guard, invalidate, tokenUndo],
+    [qc, pushWithToast, guard, invalidate, tokenUndo],
   );
+}
+
+/** A page's effective layout as this window has it — the page's own row, else the tree's. */
+function cachedLayout(qc: QueryClient, pageId: ID): Bereich[] {
+  const page = qc.getQueryData<Page>(['page', pageId]) ?? qc.getQueryData<TreePage[]>(['pages'])?.find((p) => p.id === pageId);
+  return effectiveLayout(page, page && qc.getQueryData<PageType[]>(['types'])?.find((t) => t.id === page.type_id));
 }
 
 /**

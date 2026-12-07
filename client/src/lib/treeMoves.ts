@@ -168,3 +168,8 @@ export function isNoMove(tree: PageTree, id: ID, drop: { parentId: ID; index: nu
   const sib = (tree.children.get(drop.parentId) ?? []).map((p) => p.id);
   return sib.indexOf(id) === drop.index;
 }
+
+/** The index a page takes appended under `parentId` — the end, counted without itself. */
+export function appendIndex(tree: PageTree, id: ID, parentId: ID): number {
+  return (tree.children.get(parentId) ?? []).filter((p) => p.id !== id).length;
+}

@@ -3,6 +3,7 @@ import type { Bereich } from '../api/types';
 import {
   addToGroup,
   adoptionMessage,
+  sameList,
   freeColumn,
   freshKey,
   holdingCounts,
@@ -175,5 +176,21 @@ describe('adoptionMessage', () => {
     expect(adoptionMessage(base, { frozen: [2], collapsed: [] }, 5)).toBe(
       `${base} — eine Seite behält ihr Layout, weil sonst Einträge verschwänden`,
     );
+  });
+});
+
+describe('sameList', () => {
+  const layout = [
+    { key: 'a1', kind: 'aufgaben', x: 0, w: 8, y: 0 },
+    { key: 'a2', kind: 'aufgaben', x: 0, w: 8, y: 1 },
+  ] as Bereich[];
+  it('reads NULL and unknown keys as the primary', () => {
+    expect(sameList(layout, 'aufgaben', null, 'a1')).toBe(true);
+    expect(sameList(layout, 'aufgaben', 'gone', 'a1')).toBe(true);
+    expect(sameList(layout, 'aufgaben', null, 'a2')).toBe(false);
+    expect(sameList(layout, 'aufgaben', 'a2', 'a2')).toBe(true);
+  });
+  it('never calls two keys the same on a page with no list of the kind', () => {
+    expect(sameList([], 'aufgaben', null, 'a1')).toBe(false);
   });
 });

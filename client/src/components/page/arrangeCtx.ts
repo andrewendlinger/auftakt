@@ -43,7 +43,7 @@ export function useGridCtx(): GridCtxValue | null {
 export interface ItemMoveRequest {
   what: { kind: ItemKind; id: ID };
   page_id: ID;
-  /** The Bereich the row shows in on its page; null for a rolled-up row. */
+  /** The row's list on its page; for a rolled-up row its stored key (NULL = primary, `placementKey`). */
   bereich_key: string | null;
   label: string;
   sub?: boolean;

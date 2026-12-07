@@ -281,3 +281,13 @@ export function adoptionMessage(base: string, result: { frozen: readonly ID[]; c
   if (again) parts.push(`${again === 1 ? 'eine Seite folgt' : `${again} Seiten folgen`} ihr wieder`);
   return parts.length ? `${base} — ${parts.join(', ')}` : base;
 }
+
+/**
+ * Whether two `bereich_key`s put an item in the same list on a page — NULL and unknown keys land
+ * in the primary (`placementKey`). A move between them changes nothing and is not offered.
+ */
+export function sameList(layout: readonly Bereich[], kind: ContentKind, a: string | null, b: string | null): boolean {
+  if (a === b) return true;
+  const at = placementKey(layout, kind, a);
+  return at !== null && at === placementKey(layout, kind, b);
+}

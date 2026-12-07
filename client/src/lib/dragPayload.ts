@@ -23,6 +23,21 @@ export const ITEM_OF_KIND: Record<ContentKind, ItemKind> = {
   links: 'link',
 };
 
+export const KIND_OF_ITEM: Record<ItemKind, ContentKind> = {
+  task: 'aufgaben',
+  event: 'termine',
+  contact: 'kontakte',
+  link: 'links',
+};
+
+/** What a page drop needs to know about the tree (`lib/treeMoves.ts` answers it). */
+export interface TreeFacts {
+  isWithin: (id: ID, ancestor: ID) => boolean;
+  parentOf: (id: ID) => ID | null;
+  /** Whether appending `id` under `parentId` would leave it where it is (already the last child). */
+  isNoAppend: (id: ID, parentId: ID) => boolean;
+}
+
 export interface DragPayload {
   v: 1;
   what: TransferWhat;
@@ -30,7 +45,7 @@ export interface DragPayload {
   season: ID | null;
   /** The page the thing lives on (a page: the page itself). */
   page_id: ID;
-  /** The Bereich it shows in on that page; null when the source cannot say (a rolled-up row). */
+  /** Its list on that page: the Bereich it shows in, or a rolled-up row's stored key (NULL = primary). */
   bereich_key: string | null;
   /** A subtask — it may leave its page, but not its task's Bereich on that page. */
   sub?: boolean;
@@ -102,15 +117,15 @@ export const OTHER_SEASON: Verdict = { ok: false, text: 'aus einer anderen Saiso
  * A drop onto a page (a sidebar row, a breadcrumb, a subpage card): a page goes under it, an item
  * onto it. Null for a Bereich, which is the grid's own gesture.
  */
-export function judgePageDrop(
-  peek: Peek,
-  target: { pageId: ID; season: ID | null },
-  isWithin: (id: ID, ancestor: ID) => boolean,
-): Verdict | null {
+export function judgePageDrop(peek: Peek, target: { pageId: ID; season: ID | null }, tree: TreeFacts): Verdict | null {
   if (peek.kind === 'bereich') return null;
   if (peek.season !== target.season) return OTHER_SEASON;
   if (peek.kind === 'page') {
-    if (isWithin(target.pageId, peek.page_id)) return { ok: false, text: 'nicht in sich selbst' };
+    if (tree.isWithin(target.pageId, peek.page_id)) return { ok: false, text: 'nicht in sich selbst' };
+    if (tree.parentOf(peek.page_id) === target.pageId)
+      return tree.isNoAppend(peek.page_id, target.pageId)
+        ? { ok: false, text: 'liegt schon hier' }
+        : { ok: true, text: 'ans Ende verschieben' };
     return { ok: true, text: 'hierunter verschieben' };
   }
   if (target.pageId === peek.page_id) return { ok: false, text: 'liegt schon hier' };
