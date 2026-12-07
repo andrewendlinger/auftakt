@@ -76,14 +76,14 @@ import { runTrash } from './check-browser/cases/trash.mjs';
  * @type {Array<{ name: string, run: (f: import('./check-browser/fixtures.mjs').Fixtures) => Promise<void>, checks: number | null, needs?: string[] }>}
  */
 const SCENARIOS = [
-  { name: 'seasons', run: runSeasons, checks: null },
-  { name: 'tasks', run: runTasks, checks: null },
-  { name: 'records', run: runRecords, checks: null },
-  { name: 'render', run: runRender, checks: null },
-  { name: 'settings', run: runSettings, checks: null },
-  { name: 'keyboard', run: runKeyboard, checks: null },
-  { name: 'electron', run: runElectron, checks: null },
-  { name: 'announcements', run: runAnnouncements, checks: null },
+  { name: 'seasons', run: runSeasons, checks: 21 },
+  { name: 'tasks', run: runTasks, checks: 7 },
+  { name: 'records', run: runRecords, checks: 37 },
+  { name: 'render', run: runRender, checks: 168 },
+  { name: 'settings', run: runSettings, checks: 59 },
+  { name: 'keyboard', run: runKeyboard, checks: 35 },
+  { name: 'electron', run: runElectron, checks: 41 },
+  { name: 'announcements', run: runAnnouncements, checks: 33 },
   { name: 'subtasks', run: runSubtasks, checks: null },
   { name: 'toolbox', run: runToolbox, checks: null, needs: ['subtasks'] },
   { name: 'images', run: runImages, checks: null, needs: ['subtasks', 'toolbox'] },
