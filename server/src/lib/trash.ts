@@ -1,7 +1,7 @@
 import { PURGE_AFTER_DAYS } from '../db';
 import { KIND_META, findBereich, flatBereiche, validateLayout, type Bereich } from './bereiche';
 import { CHILD_EDGES, DELETE_ORDER, TABLE_TYPE, collect, type Collected } from './cascade';
-import { appendBereich, ensureVisible, getPage, layoutOf, writeLayout } from './pages';
+import { ITEM_TABLES, appendBereich, ensureVisible, getPage, layoutOf, pinKeys, writeLayout } from './pages';
 import { HttpError } from './query';
 import { transaction, type Database } from './sqlite';
 
@@ -269,8 +269,18 @@ export function restoreBatch(db: Database, batchId: unknown): { restored: Record
       bereich ??= { page_id: t.page_id, key: placed.key };
     }
 
+    // Read before `untrash` clears `del_batch`.
+    const landing = new Set(
+      ITEM_TABLES.flatMap((t) =>
+        (db.prepare(`SELECT DISTINCT page_id AS p FROM ${t} WHERE del_batch = ?`).all(batch.id) as Array<{ p: number }>).map((r) => r.p),
+      ),
+    );
     const restored = untrash(db, batch.id);
     for (const id of touched) if (getPage(db, id)?.deleted_at === null) ensureVisible(db, id, titles);
+    // Once the batch's own Bereiche are back: a key that still names no Bereich of its kind (a
+    // template dropped it meanwhile, and repinFollowers reaches live rows only) is pinned to the
+    // primary it shows in, or the next Bereich arriving above that would take the row along.
+    for (const id of landing) pinKeys(db, id, { stale: true });
     return { restored, bereich };
   })();
 }

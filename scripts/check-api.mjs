@@ -1630,6 +1630,24 @@ try {
     check('…and its undo puts them back', JSON.stringify(await keys()) === JSON.stringify(['l3', 'links']), JSON.stringify(await keys()));
   }
 
+  // The re-keying above reaches live rows only: a trashed entry keeps the dropped list's key. Its
+  // restore pins it to the primary it comes back into, or the next list above that would take it.
+  console.log('\n== an entry restored after its list left the template is pinned to the primary');
+  {
+    const L = (key, y) => ({ key, kind: 'links', x: 0, w: 12, y });
+    const type = await ok('POST', '/types', { name: 'Fundus', plural: 'Fundi', color: '#668844', template: [L('links', 0), L('l2', 1)] });
+    const page = await ok('POST', '/pages', { type_id: type.id, parent_id: ROOT, name: 'Fundus-1' });
+    const link = await ok('POST', '/links', { page_id: page.id, label: 'in l2, im Papierkorb', url: 'https://e.org/fundus', bereich_key: 'l2' });
+    await ok('DELETE', `/links/${link.id}`);
+    await ok('PATCH', `/types/${type.id}`, { template: [L('links', 0)] });
+    await ok('POST', `/links/${link.id}/restore`);
+    const back = (await ok('GET', `/links/${link.id}`)).bereich_key;
+    check('a restored entry whose list the template dropped is keyed to the primary', back === 'links', String(back));
+    await ok('PATCH', `/types/${type.id}`, { template: [L('l3', 0), L('links', 1)] });
+    const after = (await ok('GET', `/links/${link.id}`)).bereich_key;
+    check('…so a list then moved above the primary leaves it where it is', after === 'links', String(after));
+  }
+
   // ------------------------------------------------------------- bereich_key placement (SPEC §1)
   console.log('\n== bereich_key: subtasks follow, PATCH moves between Bereiche (SPEC §1)');
   {

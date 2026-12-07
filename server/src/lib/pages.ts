@@ -527,8 +527,9 @@ export function ensureVisible(db: Database, pageId: number, titles: ReadonlyMap<
  * Store, for every live item on the page whose `bereich_key` is NULL, the key of the Bereich it
  * shows in — with `stale`, also for a key naming no Bereich of its kind here. Placement falls back
  * to the first Bereich of a kind in reading order, which the next layout gesture can change, so an
- * item left NULL would follow it out of its list. Arrivals pass `stale`; a restore does not, so a
- * row can still rejoin a Bereich a later restore brings back. Not an edit: `updated_at` stays.
+ * item left NULL would follow it out of its list. Arrivals and `restoreBatch` pass `stale`;
+ * elsewhere a row keeps a key naming no Bereich, so it can still rejoin one a later restore brings
+ * back. Not an edit: `updated_at` stays.
  */
 export function pinKeys(db: Database, pageId: number, opts: { stale?: boolean } = {}): void {
   const page = getPage(db, pageId);
