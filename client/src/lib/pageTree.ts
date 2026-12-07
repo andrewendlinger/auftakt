@@ -43,6 +43,12 @@ export function pathTo(tree: PageTree, id: ID): TreePage[] {
   return out;
 }
 
+/** The deepest of `ids` (root first) that `tree` still has — where a view of a vanished page goes. */
+export function nearestLive(tree: PageTree, ids: readonly ID[]): ID | undefined {
+  for (let i = ids.length - 1; i >= 0; i--) if (tree.byId.has(ids[i]!)) return ids[i];
+  return undefined;
+}
+
 /** Every page in the home subtree below `id`, depth-first in sibling order. Guarded against a cycle. */
 export function descendants(tree: PageTree, id: ID): TreePage[] {
   const out: TreePage[] = [];

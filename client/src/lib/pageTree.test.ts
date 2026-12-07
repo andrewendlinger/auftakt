@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { PageType, TreePage } from '../api/types';
 import { projectShade } from './colors';
-import { buildTree, descendants, pageColor, pathTo } from './pageTree';
+import { buildTree, descendants, nearestLive, pageColor, pathTo } from './pageTree';
 
 const page = (id: number, parent_id: number | null, extra: Partial<TreePage> = {}): TreePage =>
   ({ id, parent_id, type_id: 1, sort_order: id, name: `S${id}`, color: null, icon: null, refs: [], ...extra }) as TreePage;
@@ -43,6 +43,13 @@ describe('tree walks', () => {
   it('lists the home subtree only — a reference is not a descendant', () => {
     expect(descendants(tree, 2).map((p) => p.id)).toEqual([3, 4]);
     expect(tree.refsUnder.get(2)?.map((p) => p.id)).toEqual([5]);
+  });
+
+  it('finds the deepest ancestor still in a fresher tree', () => {
+    const after = buildTree([page(1, null), page(2, 1)], types);
+    expect(nearestLive(after, [1, 2, 3])).toBe(2);
+    expect(nearestLive(buildTree([page(1, null)], types), [1, 2, 3])).toBe(1);
+    expect(nearestLive(buildTree([], types), [1, 2])).toBeUndefined();
   });
 
   it('survives a cycle in a corrupt answer', () => {

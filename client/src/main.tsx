@@ -5,7 +5,7 @@ import { QueryCache, QueryClient, QueryClientProvider, focusManager } from '@tan
 import './index.css';
 import { ApiError } from './api/client';
 import { coalesced, onBroadcast } from './lib/broadcast';
-import { reportError } from './lib/errors';
+import { isNotFound, reportError } from './lib/errors';
 import { errorParts, logAppEvent } from './lib/logEvent';
 import { signalFailed } from './boot';
 import { installTypedArrows } from './lib/typedArrows';
@@ -36,6 +36,7 @@ const queryClient = new QueryClient({
     // story — it renders an ErrorState with a retry — but a background refetch has no such
     // surface, so a season switch or a stopped server silently left stale rows in place.
     onError: (err, query) => {
+      if (query.meta?.pageScoped && isNotFound(err)) return;
       if (query.state.data !== undefined) reportError(err, 'Daten konnten nicht aktualisiert werden.');
     },
   }),

@@ -526,58 +526,90 @@ export async function runTransfer(fixtures) {
     z32.length === 1 && isFresh(z32[0], zOpen) && (await status(Q('/tasks/32'))) === 200 && (await row32.isVisible().catch(() => false)),
   );
 
-  // A page by its header icon. The source learns „it was a move" only from its own dragend, whose
-  // `dropEffect` the OS sets — stood in for here. In a real drag that dragend lands while the drop's
-  // transfer is still on its way, so the transfer is held until it has: otherwise the driver's
-  // round trip decides the order.
-  await gotoPage(a, 6);
-  const page6 = await captureDragPayload(a, a.locator('[data-page-header]'), '[data-page-drag]');
-  /** @type {(v?: unknown) => void} */
-  let releaseDrop = () => {};
-  const dropHeld = new Promise((r) => (releaseDrop = r));
-  heldRoutes.push({ release: releaseDrop });
-  const holdDrop = async (route) => {
-    await dropHeld;
-    await route.continue().catch(() => {});
+  // A page by its header icon. The source learns „it was a move" from its own dragend, whose
+  // `dropEffect` the OS sets — stood in for here — or, when the drop's transfer lands first, from
+  // its own refetch answering 404. Either way it leaves for the parent, never „nicht gefunden".
+  /** The dragend the OS sends a drag source after a move into another window. */
+  const endDrag = (icon) =>
+    icon
+      ?.evaluate((el) => {
+        const dt = new DataTransfer();
+        // Chromium ignores `dropEffect` writes on a constructed DataTransfer.
+        Object.defineProperty(dt, 'dropEffect', { value: 'move' });
+        el.dispatchEvent(new DragEvent('dragend', { bubbles: true, cancelable: true, dataTransfer: dt }));
+      })
+      .catch(() => {});
+  /** Whether `text` ever shows in the window from now on — a flash between two reads included. */
+  const watchFor = async (page, text) => {
+    const key = `sawText${Math.random().toString(36).slice(2)}`;
+    await page.evaluate(
+      ([k, t]) => {
+        const w = /** @type {any} */ (window);
+        w[k] = false;
+        const look = () => {
+          if (document.body.textContent?.includes(t)) w[k] = true;
+        };
+        new MutationObserver(look).observe(document.body, { childList: true, subtree: true, characterData: true });
+      },
+      [key, text],
+    );
+    return () => page.evaluate((k) => /** @type {any} */ (window)[k], key).catch(() => null);
   };
-  await b.route(isTransfer, holdDrop);
-  const pageDrop = await dropPayload(b, treeRow(b, 23), carried(page6));
-  await a
-    .locator('[data-page-drag]')
-    .evaluate((el) => {
-      const dt = new DataTransfer();
-      // Chromium ignores `dropEffect` writes on a constructed DataTransfer.
-      Object.defineProperty(dt, 'dropEffect', { value: 'move' });
-      el.dispatchEvent(new DragEvent('dragend', { bubbles: true, cancelable: true, dataTransfer: dt }));
-    })
-    .catch(() => {});
-  await a.waitForURL(/#\/p\/23$/, { timeout: 10_000 }).catch(() => {});
-  /** @type {string[]} */
-  const askedFor6 = [];
-  a.on('request', (r) => {
-    if (new URL(r.url()).pathname === '/api/pages/6') askedFor6.push(r.method());
-  });
-  // The broadcast refetch: every query still on screen in A is asked for in this one pass.
-  const refetched = a
-    .waitForResponse((r) => new URL(r.url()).pathname === '/api/pages' && r.request().method() === 'GET', { timeout: 10_000 })
-    .catch(() => null);
-  releaseDrop();
+  const leftToast = (page) => toast(page, /Diese Seite wurde verschoben oder gelöscht/);
+  /**
+   * Drags page `id` from A onto Ziel's 23. `late` holds A's dragend until A has left on its own;
+   * otherwise it follows the drop at once and the two race as in a real drag. What A shows is read
+   * once every request it made about the page has its answer.
+   */
+  const pageAcross = async (id, name, late) => {
+    await gone(leftToast(a));
+    await gotoPage(a, id);
+    const icon = await a.locator('[data-page-drag]').elementHandle().catch(() => null);
+    const payload = await captureDragPayload(a, a.locator('[data-page-header]'), '[data-page-drag]');
+    const missing = await watchFor(a, 'Seite nicht gefunden');
+    const stale = await watchFor(a, 'nicht aktualisiert');
+    const asking = new Set();
+    const about = (r) => {
+      const u = new URL(r.url());
+      return u.pathname === `/api/pages/${id}` || (u.pathname === '/api/dashboard' && u.searchParams.get('page_id') === String(id));
+    };
+    const onAsk = (r) => about(r) && asking.add(r);
+    const onAnswer = (r) => asking.delete(r);
+    a.on('request', onAsk);
+    a.on('requestfinished', onAnswer);
+    a.on('requestfailed', onAnswer);
+    const drop = await dropPayload(b, treeRow(b, 23), carried(payload));
+    if (!late) await endDrag(icon);
+    const moved =
+      drop.taken &&
+      (await shown(toast(b, new RegExp(`„${name}“ nach .* verschoben`)))) &&
+      (await until(() => status(Q(`/pages/${id}`)), (s) => s === 404)) === 404;
+    if (late && (await shown(leftToast(a)))) await endDrag(icon);
+    await a.waitForURL(/#\/p\/23$/, { timeout: 10_000 }).catch(() => {});
+    const left = await gone(treeRow(a, id));
+    await until(async () => asking.size, (n) => n === 0);
+    a.off('request', onAsk);
+    a.off('requestfinished', onAnswer);
+    a.off('requestfailed', onAnswer);
+    return { moved, hash: await hash(a), left, said: await leftToast(a).count(), missing: await missing(), stale: await stale() };
+  };
+
+  const raced = await pageAcross(5, 'Klanginstallation', false);
+  check('BR: a page dropped on the other season’s tree moves there', raced.moved, JSON.stringify(raced));
   check(
-    'BR: a page dropped on the other season’s tree moves there',
-    pageDrop.taken && (await shown(toast(b, /„Late-Night-Set“ nach .* verschoben/))) && (await until(() => status(Q('/pages/6')), (s) => s === 404)) === 404,
+    '…and the source window leaves for the parent, whichever of drop and dragend lands first — never „nicht gefunden“',
+    raced.hash === '#/p/23' && raced.left && raced.missing === false && raced.stale === false,
+    JSON.stringify(raced),
   );
-  await b.unroute(isTransfer, holdDrop);
-  await refetched;
-  const left = {
-    hash: await hash(a),
-    gone: await gone(treeRow(a, 6)),
-    askedFor6,
-    stale: await toast(a, /nicht aktualisiert/).count(),
-    missing: await a.getByText('Seite nicht gefunden').count(),
-  };
+  const held = await pageAcross(6, 'Late-Night-Set', true);
   check(
-    'BR: told its drag ended as a move nobody here took, the source window leaves for the parent — no „nicht gefunden“',
-    left.hash === '#/p/23' && left.gone && askedFor6.length === 0 && left.stale === 0 && left.missing === 0,
-    JSON.stringify(left),
+    'BR: with its dragend held back, the source window learns of the move from its own refetch',
+    held.moved && held.said > 0,
+    JSON.stringify(held),
+  );
+  check(
+    '…leaves for the parent and says so once — no „nicht gefunden“, no stale-data toast, the late dragend changes nothing',
+    held.hash === '#/p/23' && held.left && held.said === 1 && held.missing === false && held.stale === false,
+    JSON.stringify(held),
   );
 }

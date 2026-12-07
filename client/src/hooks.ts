@@ -743,12 +743,19 @@ export function usePageTypes(): PageType[] {
   return data;
 }
 
+/**
+ * Marks a query that 404s once its page is gone elsewhere — no stale-data toast for it: the page
+ * view leaves for an ancestor and says so (`PageRoute`).
+ */
+const PAGE_SCOPED = { pageScoped: true } as const;
+
 /** One page's full row (with `notes`). The key prefix is what `useUndoableDelete`'s `gone` names. */
 export function usePage(id: ID | undefined) {
   return useQuery({
     queryKey: ['page', id],
     queryFn: () => settlePending(pendingKey(['page', id])).then(() => api.pages.get(id!)),
     enabled: id != null,
+    meta: PAGE_SCOPED,
   });
 }
 
@@ -770,6 +777,7 @@ export function useDashboard(pageId: ID | undefined, below: boolean, enabled = t
     queryKey: ['dashboard', pageId, below],
     queryFn: () => api.dashboard(pageId!, below),
     enabled: enabled && pageId != null,
+    meta: PAGE_SCOPED,
   });
 }
 

@@ -1,3 +1,4 @@
+import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { api } from '../../api/client';
@@ -19,6 +20,7 @@ import {
 import { findKey, holdingCounts, removalOf, withoutKey, type Held } from '../../lib/arrange';
 import { bereichTitle } from '../../lib/bereiche';
 import { withAlpha } from '../../lib/colors';
+import { isNotFound } from '../../lib/errors';
 import { writeDragPayload } from '../../lib/dragPayload';
 import { pageColor, pageIcon, pathTo, type PageTree } from '../../lib/pageTree';
 import { AliasIcon, ArrowLeftIcon, ArrowRightIcon, MoreIcon, PencilIcon, PlusIcon, ResetIcon, TemplateIcon, TrashIcon, XIcon } from '../icons';
@@ -59,6 +61,22 @@ export function PageView({
 }) {
   const { data: page, isError, error, refetch } = usePage(pageId);
   const treePage = tree.byId.get(pageId);
+  const qc = useQueryClient();
+  // A 404 here means the page went elsewhere (another window moved or deleted it): ask the tree
+  // again, and once the page is out of it `PageRoute` leaves for an ancestor. Only a tree that
+  // still lists the page makes this „nicht gefunden".
+  const gone = isError && isNotFound(error);
+  const [stillListed, setStillListed] = useState(false);
+  useEffect(() => {
+    if (!gone) return;
+    let live = true;
+    void qc.refetchQueries({ queryKey: ['pages'], exact: true }).then(() => {
+      if (live && qc.getQueryData<TreePage[]>(['pages'])?.some((p) => p.id === pageId)) setStillListed(true);
+    });
+    return () => {
+      live = false;
+    };
+  }, [gone, qc, pageId]);
   const location = useLocation();
   const navigate = useNavigate();
   const [deleting, setDeleting] = useState(false);
@@ -121,7 +139,7 @@ export function PageView({
   }, [cols, setEditing]);
   const openItemMove = useCallback((req: ItemMoveRequest) => setPick({ kind: 'move-item', req }), []);
 
-  if (isError)
+  if (isError && (!gone || stillListed))
     return (
       <LoadError
         error={error}

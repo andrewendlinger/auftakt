@@ -1,13 +1,14 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
-import { Link, NavLink, Navigate, Outlet, useMatch, useOutletContext, useParams } from 'react-router-dom';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Link, NavLink, Navigate, Outlet, useMatch, useNavigate, useOutletContext, useParams } from 'react-router-dom';
 import type { ID } from '../api/types';
-import type { PageTree } from '../lib/pageTree';
+import { nearestLive, pathTo, type PageTree } from '../lib/pageTree';
 import { isValidId } from '../lib/routeParams';
 import { GlobalSearch } from './GlobalSearch';
 import { SeasonSwitcher } from './SeasonSwitcher';
 import { BoxIcon, CalendarIcon, SidebarIcon, SlidersIcon, TrashIcon } from './icons';
+import { useToast } from './Toast';
 import { ErrorState, Spinner } from './ui';
-import { useTreeIndex } from './page/atoms';
+import { pageHref, useTreeIndex } from './page/atoms';
 import { NewPageMenu } from './page/PageActions';
 import { PageView } from './page/PageView';
 import { Sidebar } from './page/Sidebar';
@@ -122,12 +123,38 @@ export function Padded() {
 export function PageRoute() {
   const { tree, treeReady, openNewPage } = useShell();
   const { id } = useParams();
-  if (!treeReady) return <Spinner />;
   const pageId = id === undefined ? tree.root?.id : Number(id);
+  const leaving = useLeaveVanished(tree, treeReady ? pageId : undefined);
+  if (!treeReady || leaving) return <Spinner />;
   if (pageId === undefined) return <ErrorState title="Diese Saison hat keine Startseite." />;
   // Junk in the hash, or not in the live tree: deleted, or a link from another season.
   if (!isValidId(pageId) || !tree.byId.has(pageId)) return <MissingPage />;
   return <PageView key={pageId} tree={tree} pageId={pageId} onNewPage={openNewPage} />;
+}
+
+/**
+ * The page on screen dropped out of the tree — moved to another season or deleted in another
+ * window. Off to its nearest ancestor still here, with one calm toast instead of „nicht gefunden".
+ * A page that was never on screen here (junk, a link from another season) stays `MissingPage`.
+ */
+function useLeaveVanished(tree: PageTree, pageId: ID | undefined): boolean {
+  const shown = useRef<{ id: ID; above: ID[] } | null>(null);
+  const navigate = useNavigate();
+  const { show } = useToast();
+  const here = pageId !== undefined && tree.byId.has(pageId);
+  const vanished = pageId !== undefined && !here && shown.current?.id === pageId;
+  useEffect(() => {
+    const last = shown.current;
+    if (pageId !== undefined && here) {
+      shown.current = { id: pageId, above: pathTo(tree, pageId).slice(0, -1).map((p) => p.id) };
+    } else if (vanished && last?.id === pageId) {
+      shown.current = null;
+      const to = nearestLive(tree, last.above);
+      navigate(to === undefined ? '/' : pageHref(tree, to), { replace: true });
+      show({ message: 'Diese Seite wurde verschoben oder gelöscht.' });
+    }
+  }, [tree, pageId, here, vanished, navigate, show]);
+  return vanished;
 }
 
 function HomeLink() {
