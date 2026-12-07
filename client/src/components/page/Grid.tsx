@@ -516,7 +516,9 @@ export function Grid({
                   top: r.top,
                   width: r.width,
                   height: fixed ?? undefined,
-                  zIndex: isDragged ? 30 : 1,
+                  // No z-index at rest: one would make every tile a stacking context, and a dialog
+                  // opened inside it (modals are not portalled) would sit under the sticky page bar.
+                  zIndex: isDragged ? 30 : undefined,
                   touchAction: editing ? 'none' : undefined,
                   pointerEvents: isDragged && drag?.kind === 'move' ? 'none' : undefined,
                   opacity: isDragged && drag?.target.mode === 'page' ? 0 : 1,
