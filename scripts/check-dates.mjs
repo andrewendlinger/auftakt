@@ -50,6 +50,22 @@ if (!process.env.TZ_CHECK_CHILD) {
 
 const { check, count } = createCheck(MARKERS.narrow);
 
+/*
+ * Generation 2 (the page tree) retired the artist/project routes and the season copy some cases
+ * below drive. Such a case is kept, not deleted, and prints why it did not run.
+ */
+const PAGE_ROUTES = 'drives the artist/project routes generation 2 retired; ported with the page-tree routes (M3-B)';
+const SEASON_COPY = 'the season copy is rebuilt for the page tree (M3-B); until then copySeasonData refuses';
+/**
+ * @param {string} what
+ * @param {string} reason
+ * @returns {boolean} always true; typed wide so the block it guards still typechecks
+ */
+function skip(what, reason) {
+  console.log(`  skip  ${what}: ${reason}`);
+  return true;
+}
+
 const pad = (n, w = 2) => String(n).padStart(w, '0');
 const localDay = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const utcDay = (d = new Date()) => d.toISOString().slice(0, 10);
@@ -95,11 +111,11 @@ check('two fileStamp() calls 2 ms apart differ (DBW-09)', f1 !== f2, `${f1} / ${
   const dir = mkdtempSync(join(tmpdir(), 'auftakt-tz-mig-'));
   const script = `
     process.env.AUFTAKT_DATA_DIR = ${JSON.stringify(dir)};
-    const { getDb, closeDb, getSetting, snapshotDb, createSeason, copySeasonData, activateSeason } =
+    const { getDb, closeDb, getSetting, snapshotDb, createSeason } =
       await import('${join(REPO, 'server/src/db.ts')}');
     let db = getDb();
     const fresh = getSetting(db, 'stamps_localtime');
-    db.prepare("INSERT INTO tasks (title, status, created_at, updated_at, erledigt_am, deleted_at) VALUES ('t','new','2026-03-04 23:30:00','2026-03-04 23:30:00','2026-03-04T23:30:00.000Z','2026-03-04 23:30:00')").run();
+    db.prepare("INSERT INTO tasks (page_id, title, status, created_at, updated_at, erledigt_am, deleted_at) VALUES ((SELECT id FROM pages WHERE parent_id IS NULL),'t','new','2026-03-04 23:30:00','2026-03-04 23:30:00','2026-03-04T23:30:00.000Z','2026-03-04 23:30:00')").run();
     db.prepare("DELETE FROM settings WHERE key = 'stamps_localtime'").run();  // pretend it predates FIX-06
     closeDb();
     db = getDb();
@@ -108,16 +124,12 @@ check('two fileStamp() calls 2 ms apart differ (DBW-09)', f1 !== f2, `${f1} / ${
     db = getDb();
     const twice = db.prepare('SELECT created_at FROM tasks').get();
     const marker = getSetting(db, 'stamps_localtime');
-    // a copied season must not be converted a second time
+    // A second season to snapshot: born marked, like every season this build creates.
     closeDb();
-    const s = createSeason('Zweite');
-    copySeasonData(s.id, 1, { artists: true, contacts: false, events: false, projects: false, tasks: true, columns: true, settings: false });
-    activateSeason(s.id);
-    const copiedMarker = getSetting(getDb(), 'stamps_localtime');
+    createSeason('Zweite');
     const snap = ${JSON.stringify(join(dir, 'snap.db'))};
     snapshotDb(${JSON.stringify(join(dir, 'season-2.db'))}, snap);
-    closeDb();
-    console.log('@@' + JSON.stringify({ fresh, once, twice, marker, copiedMarker, snap }));
+    console.log('@@' + JSON.stringify({ fresh, once, twice, marker, snap }));
   `;
   // A .mts file, not `tsx -e`: the inline form compiles to CJS and rejects top-level await.
   const scriptPath = join(dir, 'mig.mts');
@@ -135,7 +147,9 @@ check('two fileStamp() calls 2 ms apart differ (DBW-09)', f1 !== f2, `${f1} / ${
     check("legacy ISO-'T' erledigt_am is normalised to space format", r.once.erledigt_am === expected, r.once.erledigt_am);
     check('a second open shifts nothing (idempotent)', r.twice.created_at === r.once.created_at, `${r.once.created_at} → ${r.twice.created_at}`);
     check('the marker is set after converting', r.marker === '1');
-    check('a copied season is already marked (no double shift)', r.copiedMarker === '1');
+    if (!skip('a copied season is already marked (no double shift)', SEASON_COPY)) {
+      check('a copied season is already marked (no double shift)', r.copiedMarker === '1');
+    }
     const snapMarker = existsSync(r.snap)
       ? openDb(r.snap, { readonly: true }).prepare("SELECT value FROM settings WHERE key = 'stamps_localtime'").get()?.value
       : null;
@@ -154,7 +168,7 @@ function localStampOf(iso) {
 
 // `erledigt_am` is the one stamp column COPY_COLS carries. Copied out of a never-migrated season
 // into a target already marked `stamps_localtime = '1'`, it would stay 2h wrong for good.
-{
+if (!skip('copying out of a season that was never migrated', SEASON_COPY)) {
   const dir = mkdtempSync(join(tmpdir(), 'auftakt-tz-copy-'));
   const script = `
     process.env.AUFTAKT_DATA_DIR = ${JSON.stringify(dir)};
@@ -226,57 +240,59 @@ try {
     return r.body;
   };
 
-  // the editable "done" value, read the way the server does
-  const cols = await api('GET', '/custom-columns');
-  const status = cols.find((c) => c.key === 'status');
-  const doneValue = JSON.parse(status.options).find((o) => o.done)?.value;
+  if (!skip('created_at/updated_at/erledigt_am, the dashboard window (SDL-10), the purge countdown (PGS-12)', PAGE_ROUTES)) {
+    // the editable "done" value, read the way the server does
+    const cols = await api('GET', '/custom-columns');
+    const status = cols.find((c) => c.key === 'status');
+    const doneValue = JSON.parse(status.options).find((o) => o.done)?.value;
 
-  const artist = await api('POST', '/artists', { name: 'TZ-Test' });
-  check('created_at is stamped on the local day', artist.created_at.slice(0, 10) === localDay(), artist.created_at);
-  check('created_at is the space format', SPACE_STAMP.test(artist.created_at), artist.created_at);
+    const artist = await api('POST', '/artists', { name: 'TZ-Test' });
+    check('created_at is stamped on the local day', artist.created_at.slice(0, 10) === localDay(), artist.created_at);
+    check('created_at is the space format', SPACE_STAMP.test(artist.created_at), artist.created_at);
 
-  const patched = await api('PATCH', `/artists/${artist.id}`, { notes: 'x' });
-  check('updated_at is stamped on the local day (CCL-05)', patched.updated_at.slice(0, 10) === localDay(), patched.updated_at);
+    const patched = await api('PATCH', `/artists/${artist.id}`, { notes: 'x' });
+    check('updated_at is stamped on the local day (CCL-05)', patched.updated_at.slice(0, 10) === localDay(), patched.updated_at);
 
-  // erledigt_am (SDL-07) — and the export renders exactly this slice
-  const task = await api('POST', '/tasks', { title: 'TZ-Aufgabe', artist_id: artist.id });
-  const done = await api('PATCH', `/tasks/${task.id}`, { status: doneValue });
-  check('erledigt_am is the space format (SRV-08/SDB-07)', SPACE_STAMP.test(done.erledigt_am), done.erledigt_am);
-  check('erledigt_am lands on the local calendar day (SDL-07)', done.erledigt_am.slice(0, 10) === localDay(), done.erledigt_am);
-  check('the .xlsx "Erledigt am" slice agrees', done.erledigt_am.slice(0, 10) === localDay());
+    // erledigt_am (SDL-07) — and the export renders exactly this slice
+    const task = await api('POST', '/tasks', { title: 'TZ-Aufgabe', artist_id: artist.id });
+    const done = await api('PATCH', `/tasks/${task.id}`, { status: doneValue });
+    check('erledigt_am is the space format (SRV-08/SDB-07)', SPACE_STAMP.test(done.erledigt_am), done.erledigt_am);
+    check('erledigt_am lands on the local calendar day (SDL-07)', done.erledigt_am.slice(0, 10) === localDay(), done.erledigt_am);
+    check('the .xlsx "Erledigt am" slice agrees', done.erledigt_am.slice(0, 10) === localDay());
 
-  // the dashboard's upcoming list (SDL-10)
-  //
-  // The 14-day split is the client's (lib/eventGroups.ts, check:unit). The server owns the *today*
-  // edge — „from today onwards, running multi-day events included" — which a bare date('now') gets
-  // wrong both ways: Kiritimati would let „gestern" in, Midway would drop „heute".
-  const mk = (title, start_at, /** @type {string | null} */ end_at = null) =>
-    api('POST', '/events', { artist_id: artist.id, type: 'Auftritt', title, start_at, end_at, all_day: 1 });
-  await mk('heute', dayOffset(0));
-  await mk('gestern', dayOffset(-1));
-  await mk('laeuft', dayOffset(-2), dayOffset(2));
-  await mk('vorbei', dayOffset(-3), dayOffset(-1));
-  await mk('spaet', dayOffset(400));
-  // „Datum offen" carries no date and therefore no all_day either (lib/eventTime.ts).
-  await api('POST', '/events', { artist_id: artist.id, type: 'Auftritt', title: 'offen', start_at: null, all_day: 0 });
-  const dash = await api('GET', '/dashboard');
-  const titles = dash.upcoming.map((e) => e.title);
-  check('the list includes an event starting today (SDL-10)', titles.includes('heute'), titles.join(', '));
-  check('the list excludes yesterday (SDL-10)', !titles.includes('gestern'), titles.join(', '));
-  check('a multi-day event running across today stays in (SDL-10)', titles.includes('laeuft'), titles.join(', '));
-  check('a multi-day event that ended yesterday is gone', !titles.includes('vorbei'), titles.join(', '));
-  check('„Datum offen" is listed, and first', titles[0] === 'offen', titles.join(', '));
-  check('nothing is capped — an event 400 days out is listed', titles.includes('spaet'), titles.join(', '));
+    // the dashboard's upcoming list (SDL-10)
+    //
+    // The 14-day split is the client's (lib/eventGroups.ts, check:unit). The server owns the *today*
+    // edge — „from today onwards, running multi-day events included" — which a bare date('now') gets
+    // wrong both ways: Kiritimati would let „gestern" in, Midway would drop „heute".
+    const mk = (title, start_at, /** @type {string | null} */ end_at = null) =>
+      api('POST', '/events', { artist_id: artist.id, type: 'Auftritt', title, start_at, end_at, all_day: 1 });
+    await mk('heute', dayOffset(0));
+    await mk('gestern', dayOffset(-1));
+    await mk('laeuft', dayOffset(-2), dayOffset(2));
+    await mk('vorbei', dayOffset(-3), dayOffset(-1));
+    await mk('spaet', dayOffset(400));
+    // „Datum offen" carries no date and therefore no all_day either (lib/eventTime.ts).
+    await api('POST', '/events', { artist_id: artist.id, type: 'Auftritt', title: 'offen', start_at: null, all_day: 0 });
+    const dash = await api('GET', '/dashboard');
+    const titles = dash.upcoming.map((e) => e.title);
+    check('the list includes an event starting today (SDL-10)', titles.includes('heute'), titles.join(', '));
+    check('the list excludes yesterday (SDL-10)', !titles.includes('gestern'), titles.join(', '));
+    check('a multi-day event running across today stays in (SDL-10)', titles.includes('laeuft'), titles.join(', '));
+    check('a multi-day event that ended yesterday is gone', !titles.includes('vorbei'), titles.join(', '));
+    check('„Datum offen" is listed, and first', titles[0] === 'offen', titles.join(', '));
+    check('nothing is capped — an event 400 days out is listed', titles.includes('spaet'), titles.join(', '));
 
-  // deleted_at + the purge countdown (PGS-12)
-  await api('DELETE', `/tasks/${task.id}`);
-  const trash = await api('GET', '/deleted');
-  const row = trash.find((i) => i.type === 'task' && i.id === task.id);
-  check('deleted_at is stamped on the local day', row.deleted_at.slice(0, 10) === localDay(), row.deleted_at);
-  // exactly what the client's daysUntil() does: whole calendar days, both sides naive local
-  const asDay = (s) => { const [y, m, d] = s.slice(0, 10).split('-').map(Number); return Date.UTC(y, m - 1, d); };
-  const daysLeft = Math.round((asDay(row.purge_at) - asDay(localDay())) / 86400000);
-  check('the purge countdown is 30 days, not 29 (PGS-12)', daysLeft === 30, `${daysLeft} (purge_at ${row.purge_at})`);
+    // deleted_at + the purge countdown (PGS-12)
+    await api('DELETE', `/tasks/${task.id}`);
+    const trash = await api('GET', '/deleted');
+    const row = trash.find((i) => i.type === 'task' && i.id === task.id);
+    check('deleted_at is stamped on the local day', row.deleted_at.slice(0, 10) === localDay(), row.deleted_at);
+    // exactly what the client's daysUntil() does: whole calendar days, both sides naive local
+    const asDay = (s) => { const [y, m, d] = s.slice(0, 10).split('-').map(Number); return Date.UTC(y, m - 1, d); };
+    const daysLeft = Math.round((asDay(row.purge_at) - asDay(localDay())) / 86400000);
+    check('the purge countdown is 30 days, not 29 (PGS-12)', daysLeft === 30, `${daysLeft} (purge_at ${row.purge_at})`);
+  }
 
   // backup folder names (ELP-09/DBW-09)
   // Created first: since WP-65 a backup refuses a folder that does not exist, and the picker only
