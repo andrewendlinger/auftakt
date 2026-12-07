@@ -17,7 +17,7 @@ import {
   useSeasonTree,
 } from '../hooks';
 import { Modal } from './fields';
-import { Btn, ErrorState, Spinner } from './ui';
+import { Btn, ErrorState } from './ui';
 import { Check, DialogSection, Notice, treeRows } from './season/parts';
 
 type PageInclude = Omit<TransferInclude, 'subpages'>;
@@ -68,7 +68,9 @@ export function NewSeasonDialog({ onClose }: { onClose: () => void }) {
   const rehomed = tree ? rehomedPicks(tree, selected) : new Set<ID>();
 
   const taken = seasons.some((s) => s.label.trim().toLowerCase() === name.trim().toLowerCase());
-  const ok = name.trim().length > 0 && !taken && srcId !== undefined && !busy;
+  // The picks are read off the tree: before it is there, „Anlegen" would post no pages at all.
+  const pagesReady = !pagesOn || (!!tree && !treeError);
+  const ok = name.trim().length > 0 && !taken && srcId !== undefined && pagesReady && !busy;
 
   const types = tree ? [...tree.types.values()].sort((a, b) => a.sort_order - b.sort_order || a.id - b.id) : [];
   const statusCol = setup.columns?.find((c) => c.kind === 'builtin' && c.key === 'status');
@@ -87,7 +89,9 @@ export function NewSeasonDialog({ onClose }: { onClose: () => void }) {
       )}, ${plural(customCols.length, 'Zusatzspalte', 'Zusatzspalten')}`
     : 'Grundeinrichtung: Festival, Künstler, Projekt mit den Standard-Vorlagen';
   const what = includeText(inc, counts);
-  const pagesLine = chosen.length
+  const pagesLine = !pagesReady
+    ? 'Seiten werden geladen …'
+    : chosen.length
     ? `${plural(chosen.length, 'Seite', 'Seiten')} (${[...byType]
         .map(([tid, n]) => {
           const t = tree?.types.get(tid);
@@ -275,7 +279,9 @@ export function NewSeasonDialog({ onClose }: { onClose: () => void }) {
                 hint={treeError instanceof Error ? treeError.message : undefined}
               />
             ) : !tree ? (
-              <Spinner />
+              <div className="rounded-lg border border-neutral-100 px-3 py-6 text-center text-sm text-neutral-400" data-season-pages-loading>
+                Seiten aus {src?.label ?? '…'} werden geladen …
+              </div>
             ) : (
               <div className="grid grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)] gap-5">
                 <div>
