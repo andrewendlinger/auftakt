@@ -1229,6 +1229,94 @@ try {
     check('no page_id is the whole season', ['X fremd', 'X Fern', 'X Projektaufgabe'].every((t) => season.includes(t)), `${season.length} rows`);
   }
 
+  // ------------------------------------------------------------ the Ein-Pager's data (SPEC Q2)
+  // The page's Bereiche in layout order with what each shows; „mit Unterseiten" (on by default
+  // where pages lie below) adds every page of the roll-up scope as its own sheet, each once.
+  console.log('\n== the Ein-Pager prints the page as laid out, with or without its Unterseiten (SPEC Q2)');
+  {
+    const artist = await artistPage('Druck');
+    const p1 = await projectPage(artist.id, 'Druck-P1', { code: 'DP1' });
+    const p1a = await projectPage(p1.id, 'Druck-P1a');
+    const p2 = await projectPage(artist.id, 'Druck-P2');
+    const far = await artistPage('Druck-Fern');
+    await ok('POST', `/pages/${far.id}/refs`, { under_id: p2.id });
+    await ok('POST', `/pages/${artist.id}/refs`, { under_id: far.id }); // a loop back to the top
+    const template = JSON.parse((await ok('GET', '/types')).find((t) => t.key === 'kuenstler').template);
+    const layout = [
+      ...template.map((b) => (b.kind === 'aufgaben' ? { ...b, config: { rollup: true } } : b)),
+      { key: 'a2', kind: 'aufgaben', x: 0, w: 8, y: 5, title: 'Zweite Liste' },
+      { key: 'g1', kind: 'gruppe', x: 0, w: 12, y: 6, children: [{ key: 'n1', kind: 'notiz', x: 0, w: 6, y: 0, title: 'Ablauf' }] },
+    ];
+    await ok('PATCH', `/pages/${artist.id}`, { layout });
+    await ok('POST', '/texts', { page_id: artist.id, bereich_key: 'n1', body: '<p>Soundcheck 16 Uhr</p>' });
+    const projektNotiz = JSON.parse((await ok('GET', '/types')).find((t) => t.key === 'projekt').template).find((b) => b.kind === 'notiz');
+    await ok('POST', '/texts', { page_id: p1.id, bereich_key: projektNotiz.key, body: '<p>P1-Notiz</p>' });
+    await ok('POST', '/tasks', { page_id: artist.id, title: 'D Kuenstler', due_date: '2099-04-01' });
+    await ok('POST', '/tasks', { page_id: artist.id, bereich_key: 'a2', title: 'D Zweite' });
+    await ok('POST', '/tasks', { page_id: p1.id, title: 'D P1', due_date: '2099-01-01' });
+    await ok('POST', '/tasks', { page_id: p1a.id, title: 'D P1a', due_date: '2099-02-01' });
+    await ok('POST', '/tasks', { page_id: p2.id, title: 'D P2', due_date: '2099-03-01' });
+    await ok('POST', '/tasks', { page_id: far.id, title: 'D Fern' });
+    await ok('POST', '/contacts', { page_id: artist.id, name: 'K Kuenstler' });
+    await ok('POST', '/contacts', { page_id: p1.id, name: 'K P1' });
+    await ok('POST', '/events', { page_id: p1.id, type: 'Termin', title: 'T P1', start_at: '2099-05-01', all_day: 1 });
+
+    const bereich = (sheet, key) => sheet.bereiche.flatMap((b) => [b, ...(b.children ?? [])]).find((b) => b.key === key);
+    const titles = (b) => (b?.rows ?? []).map((r) => r.title ?? r.name);
+
+    const withSub = await ok('GET', `/print/${artist.id}`);
+    check('„mit Unterseiten" is on by default where pages lie below', withSub.unterseiten === true && withSub.has_unterseiten === true, JSON.stringify([withSub.unterseiten, withSub.has_unterseiten]));
+    const order = withSub.sheets.map((s) => [s.page.id, s.depth]);
+    check(
+      'every page below is a sheet, depth-first, each once through the loop',
+      JSON.stringify(order) === JSON.stringify([[artist.id, 0], [p1.id, 1], [p1a.id, 2], [p2.id, 1], [far.id, 2]]),
+      JSON.stringify(order),
+    );
+    const top = withSub.sheets[0];
+    check(
+      'the Bereiche come in layout order, the Gruppe with its children',
+      JSON.stringify(top.bereiche.map((b) => b.key)) === JSON.stringify([...template.map((b) => b.key), 'a2', 'g1']) &&
+        JSON.stringify(bereich(top, 'g1').children.map((b) => b.key)) === JSON.stringify(['n1']),
+      JSON.stringify(top.bereiche.map((b) => b.key)),
+    );
+    check('a Notiz in a Gruppe carries its text', bereich(top, 'n1')?.body === '<p>Soundcheck 16 Uhr</p>', JSON.stringify(bereich(top, 'n1')));
+    const aufgaben = template.find((b) => b.kind === 'aufgaben').key;
+    check(
+      'with the Unterseiten printed, a roll-up Bereich holds its own rows only',
+      JSON.stringify(titles(bereich(top, aufgaben))) === JSON.stringify(['D Kuenstler']) && bereich(top, aufgaben).rollup === false,
+      JSON.stringify(titles(bereich(top, aufgaben))),
+    );
+    check('a keyed row prints in its own Bereich', JSON.stringify(titles(bereich(top, 'a2'))) === JSON.stringify(['D Zweite']), JSON.stringify(titles(bereich(top, 'a2'))));
+    const projekte = top.bereiche.find((b) => b.kind === 'unterseiten');
+    check(
+      'the Unterseiten Bereich lists its pages with their counts',
+      JSON.stringify(titles(projekte)) === JSON.stringify(['Druck-P1', 'Druck-P2']) && projekte.rows[0].total === 2 && projekte.rows[0].children === 1,
+      JSON.stringify(projekte.rows),
+    );
+    const p1Sheet = withSub.sheets[1];
+    check('a sub-page sheet carries its Notiz and its Termine', bereich(p1Sheet, projektNotiz.key)?.body === '<p>P1-Notiz</p>' && JSON.stringify(titles(p1Sheet.bereiche.find((b) => b.kind === 'termine'))) === JSON.stringify(['T P1']), JSON.stringify(p1Sheet.bereiche.map((b) => b.key)));
+    check('a sheet carries the page’s notes field', 'notes' in p1Sheet.page, JSON.stringify(Object.keys(p1Sheet.page)));
+
+    const alone = await ok('GET', `/print/${artist.id}?unterseiten=0`);
+    check('without Unterseiten it is one sheet', alone.unterseiten === false && alone.sheets.length === 1, String(alone.sheets.length));
+    const rolled = bereich(alone.sheets[0], aufgaben);
+    check(
+      '…where a roll-up Bereich takes every task below, keyed or not, each once, by deadline',
+      rolled.rollup === true && JSON.stringify(titles(rolled)) === JSON.stringify(['D P1', 'D P1a', 'D P2', 'D Kuenstler', 'D Fern']),
+      JSON.stringify(titles(rolled)),
+    );
+    const kontakte = alone.sheets[0].bereiche.find((b) => b.kind === 'kontakte');
+    check('…and a Bereich without roll-up only its own', JSON.stringify(titles(kontakte)) === JSON.stringify(['K Kuenstler']), JSON.stringify(titles(kontakte)));
+
+    const leaf = await ok('GET', `/print/${p1a.id}`);
+    check('a page with nothing below prints alone by default', leaf.unterseiten === false && leaf.has_unterseiten === false && leaf.sheets.length === 1, JSON.stringify([leaf.unterseiten, leaf.sheets.length]));
+    await ok('DELETE', `/pages/${p2.id}`);
+    const after = await ok('GET', `/print/${artist.id}`);
+    check('a trashed sub-page leaves the print with what it showed', JSON.stringify(after.sheets.map((s) => s.page.id)) === JSON.stringify([artist.id, p1.id, p1a.id]), JSON.stringify(after.sheets.map((s) => s.page.id)));
+    const gone = await req('GET', `/print/${p2.id}`);
+    check('the print of a trashed page is a 404', gone.status === 404, String(gone.status));
+  }
+
   // ------------------------------------------------------------ the Papierkorb by batch (C4)
   console.log('\n== the Papierkorb restores and purges by batch (SPEC §1 trash_batches)');
   {

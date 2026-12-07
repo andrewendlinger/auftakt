@@ -101,6 +101,8 @@ export function rollupScope(db: Database, id: number): number[] {
 export interface TreeIndex {
   /** Live direct children, in their order. */
   children(id: number): number[];
+  /** The live pages also shown under this one. */
+  shownUnder(id: number): number[];
   /** `rollupScope` over this snapshot. */
   scope(id: number): number[];
   /** The same pages in reading order — depth-first, a page's children before the pages shown under it. */
@@ -131,6 +133,7 @@ export function treeIndex(db: Database): TreeIndex {
   const next = (id: number): number[] => [...(kids.get(id) ?? []), ...(shown.get(id) ?? [])];
   return {
     children: (id) => kids.get(id) ?? [],
+    shownUnder: (id) => shown.get(id) ?? [],
     scope(id) {
       const out = [id];
       const seen = new Set(out);
