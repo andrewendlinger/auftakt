@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DRAG_MIME, judgeBereichDrop, judgePageDrop, payloadTypes, peekTypes, readPayload, type DragPayload, type Peek } from './dragPayload';
+import { DRAG_MIME, judgeBereichDrop, judgePageDrop, OTHER_SEASON, payloadTypes, peekTypes, readPayload, type DragPayload, type Peek } from './dragPayload';
 
 const payload: DragPayload = {
   v: 1,
@@ -46,9 +46,13 @@ describe('drop verdicts', () => {
     expect(judgePageDrop(peek({ kind: 'page', page_id: 21 }), { pageId: 30, season: 3 }, within)?.ok).toBe(true);
   });
 
-  it('leaves drags from another season and Bereich drags to their own handlers', () => {
-    expect(judgePageDrop(peek({ season: 4 }), { pageId: 30, season: 3 }, within)).toBeNull();
+  it('refuses a drag from another season with a reason, and leaves Bereich drags to the grid', () => {
+    expect(judgePageDrop(peek({ season: 4 }), { pageId: 30, season: 3 }, within)).toEqual(OTHER_SEASON);
+    expect(judgePageDrop(peek({ kind: 'page', season: 4 }), { pageId: 30, season: 3 }, within)).toEqual(OTHER_SEASON);
     expect(judgePageDrop(peek({ kind: 'bereich' }), { pageId: 30, season: 3 }, within)).toBeNull();
+    const target = { pageId: 12, key: 'a2', kind: 'aufgaben' as const, rollup: false, season: 3 };
+    expect(judgeBereichDrop(peek({ season: 4 }), target, within)).toEqual(OTHER_SEASON);
+    expect(judgeBereichDrop(peek({ season: 4, kind: 'event' }), target, within)).toBeNull();
   });
 
   it('takes rows of its own kind from another Bereich or page, not from its own list', () => {

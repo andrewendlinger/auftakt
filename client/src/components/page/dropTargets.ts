@@ -10,7 +10,8 @@ import type { PageTree } from '../../lib/pageTree';
  * The drop targets of a native move drag — an item row by its ⠿, a page by its header icon: any
  * page in the sidebar, a breadcrumb or a subpage card, and the content Bereiche of the open page.
  * What a drop does is judged by `lib/dragPayload.ts`; this is the DOM half and the one place the
- * moves are started from. A drag from another season is left alone here (M4-C's transfer).
+ * moves are started from. A drag from another season is refused with a reason until M4-C's
+ * transfer takes it.
  *
  * The grid's own gesture (a Bereich dragged onto a page) is a pointer drag; it finds the page by
  * `data-drop-page` and paints the same hover through `setDropHover`.

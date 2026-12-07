@@ -95,17 +95,20 @@ export interface Verdict {
   text: string;
 }
 
+/** A drag from another season's window — refused until the cross-season transfer is wired (M4-C). */
+export const OTHER_SEASON: Verdict = { ok: false, text: 'aus einer anderen Saison — noch nicht möglich' };
+
 /**
  * A drop onto a page (a sidebar row, a breadcrumb, a subpage card): a page goes under it, an item
- * onto it. Null for what this window does not handle — a drag from another season (M4-C's
- * cross-season transfer) or a Bereich (the grid's own gesture).
+ * onto it. Null for a Bereich, which is the grid's own gesture.
  */
 export function judgePageDrop(
   peek: Peek,
   target: { pageId: ID; season: ID | null },
   isWithin: (id: ID, ancestor: ID) => boolean,
 ): Verdict | null {
-  if (peek.season !== target.season || peek.kind === 'bereich') return null;
+  if (peek.kind === 'bereich') return null;
+  if (peek.season !== target.season) return OTHER_SEASON;
   if (peek.kind === 'page') {
     if (isWithin(target.pageId, peek.page_id)) return { ok: false, text: 'nicht in sich selbst' };
     return { ok: true, text: 'hierunter verschieben' };
@@ -117,14 +120,15 @@ export function judgePageDrop(
 /**
  * A row dropped onto a content Bereich of the open page: from another Bereich of that page it
  * changes lists, from another page it moves here, into this list. Null when the row is not this
- * Bereich's business — another kind, another season, or its own list (where the ⠿ reorders).
+ * Bereich's business — another kind, or its own list (where the ⠿ reorders).
  */
 export function judgeBereichDrop(
   peek: Peek,
   target: { pageId: ID; key: string; kind: ContentKind; rollup: boolean; season: ID | null },
   isWithin: (id: ID, ancestor: ID) => boolean,
 ): Verdict | null {
-  if (peek.season !== target.season || peek.kind !== ITEM_OF_KIND[target.kind]) return null;
+  if (peek.kind !== ITEM_OF_KIND[target.kind]) return null;
+  if (peek.season !== target.season) return OTHER_SEASON;
   if (peek.page_id === target.pageId) {
     if (peek.bereich_key === target.key) return null;
     if (peek.sub) return { ok: false, text: 'Unteraufgabe — bleibt bei ihrer Aufgabe' };
