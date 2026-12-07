@@ -1630,10 +1630,10 @@ the Papierkorb" and the fixture facts (F1–F4).
   anything compared against `deleted_at`'s purge window.
 - **The archive is the pair `(status = the done option) AND (erledigt_am <= cutoff)`, so moving the
   „erledigt" flag to another category empties it.** That is the only path in the UI that takes a
-  task back *out* of the archive — and it is a **write**: the flag change re-derives `erledigt_am`
-  (cf9a82d), so the tasks that stop being done lose their stamp and the ones that become done are
-  stamped *now*. Moving the flag back therefore does not refill the archive: every task in the
-  done category is fresh again and sits in the live tables until it ages. The door is
+  task back *out* of the archive — and it is a **write** that clears nothing: the tasks that become
+  done are stamped *now* unless they carry a stamp, the ones that stop being done keep theirs
+  (every reader ignores a stamp on an open task). Moving the flag back therefore refills the
+  archive with the same rows under their own dates. The door is
   `#/einstellungen/aufgaben` → „Verwalten" → the Status row's ✎ — **not** the Kategorien tab, which
   holds the other three option lists (Termin-Typen, Projekt-Status, Link-Kategorien) and not this
   one. „erledigt" there is a **radio**, not a checkbox: picking one clears the others
