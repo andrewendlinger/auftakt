@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { seasonById, seasonDb } from '../db';
-import { getPage, hiddenBy, layoutOf, movePage, type PageRef } from './pages';
+import { flatBereiche, withoutBereich } from './bereiche';
+import { getPage, hiddenBy, layoutOf, movePage, writeLayout, type PageRef } from './pages';
 import { HttpError } from './query';
 import { transaction, type Database, type SqlValue } from './sqlite';
 import { blockingPage, untrash } from './trash';
@@ -24,6 +25,10 @@ export type JournalOp =
   | { op: 'place'; id: number; expect_parent: number; parent_id: number; index: number; refs: PageRef[] }
   /** Bring a batch the change trashed back to live. */
   | { op: 'untrash'; batch: number }
+  /** Delete setup the change created (a page type) if it is unchanged and nothing uses it — else keep it. */
+  | { op: 'drop'; table: string; id: number; expect: Values }
+  /** Take Bereiche the change appended to a page away again, each only while that hides nothing. */
+  | { op: 'unappend'; page: number; keys: string[] }
   /**
    * A cross-season transfer journals in both files under one token; this names the other season
    * and this file's side, so an undo arriving in either window finds both.
@@ -37,6 +42,7 @@ export const newToken = (): string => randomBytes(16).toString('hex');
 export class Journal {
   private readonly touched = new Map<string, { table: string; id: number; before: Values }>();
   private readonly made: Array<{ table: string; id: number }> = [];
+  private readonly setup: Array<{ table: string; id: number }> = [];
   private readonly extra: JournalOp[] = [];
 
   constructor(private readonly db: Database) {}
@@ -57,6 +63,16 @@ export class Journal {
   /** A row the change created; the undo deletes it. Record parents before their children. */
   created(table: string, id: number): void {
     this.made.push({ table, id });
+  }
+
+  /** Setup the change created that a later change may come to use; the undo keeps it then (`drop`). */
+  createdSetup(table: string, id: number): void {
+    this.setup.push({ table, id });
+  }
+
+  /** Bereiche the change appended to a page that existed before it. */
+  unappend(page: number, keys: string[]): void {
+    if (keys.length) this.extra.push({ op: 'unappend', page, keys });
   }
 
   place(id: number, expectParent: number, parentId: number, index: number, refs: PageRef[]): void {
@@ -96,6 +112,10 @@ export class Journal {
     for (const { table, id } of this.made) {
       const row = this.db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(id) as Values | undefined;
       if (row) ops.push({ op: 'remove', table, id, expect: row });
+    }
+    for (const { table, id } of this.setup) {
+      const row = this.db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(id) as Values | undefined;
+      if (row) ops.push({ op: 'drop', table, id, expect: row });
     }
     ops.push(...this.extra);
     this.db
@@ -186,6 +206,15 @@ function applyInverse(db: Database, token: string, ops: readonly JournalOp[]): v
     }
   }
   settleTasks(db, ops.flatMap((op) => (op.op === 'set' && op.table === 'tasks' ? [op.id] : [])));
+  // Last, once the rows the change made are gone: only then is it known what still needs them.
+  for (const op of ops) if (op.op === 'unappend') unappend(db, op.page, op.keys);
+  for (const op of ops) {
+    if (op.op !== 'drop') continue;
+    const now = db.prepare(`SELECT * FROM ${op.table} WHERE id = ?`).get(op.id) as Values | undefined;
+    if (now && same(now, op.expect) && !db.prepare(IN_USE[op.table]!).get(op.id)) {
+      db.prepare(`DELETE FROM ${op.table} WHERE id = ?`).run(op.id);
+    }
+  }
   // A row added since that references a created one (a task on a copied page) blocks its removal.
   if (tables.size && (db.prepare('PRAGMA foreign_key_check').all() as unknown[]).length) throw new HttpError(409, STALE);
   for (const id of pages) {
@@ -193,6 +222,23 @@ function applyInverse(db: Database, token: string, ops: readonly JournalOp[]): v
     if (page && !page.deleted_at && hiddenBy(db, id, layoutOf(db, page))) throw new HttpError(409, STALE);
   }
   db.prepare('DELETE FROM undo_journal WHERE token = ?').run(token);
+}
+
+/** What still uses a row a `drop` would delete. */
+const IN_USE: Record<string, string> = {
+  page_types: 'SELECT 1 FROM pages WHERE type_id = ?',
+};
+
+function unappend(db: Database, pageId: number, keys: readonly string[]): void {
+  const page = getPage(db, pageId);
+  if (!page || page.deleted_at) return;
+  let layout = layoutOf(db, page);
+  for (const key of keys) {
+    if (!flatBereiche(layout).some((b) => b.key === key)) continue;
+    const next = withoutBereich(layout, key);
+    if (!hiddenBy(db, pageId, next)) layout = next;
+  }
+  writeLayout(db, pageId, layout, false);
 }
 
 interface TaskPlace {

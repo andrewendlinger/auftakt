@@ -2101,6 +2101,50 @@ try {
     tdb.close();
   }
 
+  // ------------------------------------------- cross-season undo: what a later change still uses
+  // A transfer's undo takes away what the transfer made in the target — a page type, a Bereich on
+  // the page it landed under — only while nothing made since uses it, and is never refused for it.
+  console.log('\n== a cross-season undo keeps the type and Bereich something since still uses (M3-C1 review)');
+  {
+    const U = await ok('POST', '/seasons', { label: 'Undo-Ziel' });
+    const UH = { 'x-auftakt-season': String(U.id) };
+    /** Whether the target root has an Unterseiten Bereich listing `key`. */
+    const rootLists = async (key) => {
+      const root = (await ok('GET', '/pages', undefined, UH)).find((p) => p.parent_id === null);
+      const layout = root.layout ? JSON.parse(root.layout) : JSON.parse((await ok('GET', `/types/${root.type_id}`, undefined, UH)).template);
+      return layout.some((b) => b.kind === 'unterseiten' && (!b.config?.typeFilter || b.config.typeFilter.includes(key)));
+    };
+
+    const kino = await ok('POST', '/types', { name: 'Kino', plural: 'Kinos', color: '#7c3aed' });
+    const a = await ok('POST', '/pages', { type_id: kino.id, parent_id: ROOT, name: 'Kino A' });
+    const b = await ok('POST', '/pages', { type_id: kino.id, parent_id: ROOT, name: 'Kino B' });
+    const first = await ok('POST', '/transfer', { what: { kind: 'page', id: a.id }, to: { season: U.id }, mode: 'move' });
+    const second = await ok('POST', '/transfer', { what: { kind: 'page', id: b.id }, to: { season: U.id }, mode: 'move' });
+    check('the first move creates the type, the second finds it', first.created_types.length === 1 && second.created_types.length === 0, JSON.stringify([first.created_types, second.created_types]));
+    const undoFirst = await req('POST', `/transfer/${first.token}/undo`);
+    check('the first move undoes though a later move uses its type', undoFirst.status === 200, `${undoFirst.status} ${JSON.stringify(undoFirst.body)}`);
+    const there = await ok('GET', '/pages', undefined, UH);
+    check('…taking its own page back, leaving the later one', !there.some((p) => p.name === 'Kino A') && there.some((p) => p.name === 'Kino B') && (await ok('GET', `/pages/${a.id}`)).deleted_at === null);
+    check('…keeping the type the later page uses', (await ok('GET', '/types', undefined, UH)).some((t) => t.key === kino.key));
+    check('…and the root list that shows it', await rootLists(kino.key));
+
+    const bar = await ok('POST', '/types', { name: 'Bar', plural: 'Bars', color: '#0891b2' });
+    const d = await ok('POST', '/pages', { type_id: bar.id, parent_id: ROOT, name: 'Bar D' });
+    const third = await ok('POST', '/transfer', { what: { kind: 'page', id: d.id }, to: { season: U.id }, mode: 'move' });
+    const uRoot = (await ok('GET', '/pages', undefined, UH)).find((p) => p.parent_id === null);
+    await ok('POST', '/pages', { type_id: third.created_types[0], parent_id: uRoot.id, name: 'Bar von Hand' }, UH);
+    const undoThird = await req('POST', `/transfer/${third.token}/undo`, undefined, UH);
+    check('a move undoes though a page made by hand since uses the type it created', undoThird.status === 200, `${undoThird.status} ${JSON.stringify(undoThird.body)}`);
+    check('…keeping the type and its list for that page', (await ok('GET', '/types', undefined, UH)).some((t) => t.key === bar.key) && (await rootLists(bar.key)));
+    check('…and the moved page is back in the source', (await ok('GET', `/pages/${d.id}`)).deleted_at === null);
+
+    const kiosk = await ok('POST', '/types', { name: 'Kiosk', plural: 'Kioske', color: '#ca8a04' });
+    const e = await ok('POST', '/pages', { type_id: kiosk.id, parent_id: ROOT, name: 'Kiosk E' });
+    const fourth = await ok('POST', '/transfer', { what: { kind: 'page', id: e.id }, to: { season: U.id }, mode: 'move' });
+    await ok('POST', `/transfer/${fourth.token}/undo`);
+    check('a type nothing uses any more goes with the undo, and its list with it', !(await ok('GET', '/types', undefined, UH)).some((t) => t.key === kiosk.key) && !(await rootLists(kiosk.key)));
+  }
+
   // ----------------------------------------------------------- per-window season routing
   // A window pins its season and sends it with every request (X-Auftakt-Season, or ?season=);
   // no header means the registry default. Each assertion is one leg of that contract.

@@ -311,7 +311,8 @@ export function transferAcross(src: Database, srcSeason: Season, what: What, to:
         : what.kind === 'page'
           ? matchingParent(m, what.id)
           : rootOf(dst);
-    journal.touch('pages', targetId, ['layout']);
+    // What the transfer appends here goes with its undo unless something made since needs it.
+    const keysBefore = new Set(flatBereiche(layoutOf(dst, livePage(dst, targetId))).map((b) => b.key));
     let out: Omit<Outcome, 'created_types' | 'created_columns'>;
     let carried: Carried = new Map();
     let source: { table: string; id: number; note: Record<string, unknown> };
@@ -365,8 +366,8 @@ export function transferAcross(src: Database, srcSeason: Season, what: What, to:
       out = { id, key, created_bereich: created };
       source = { table, id: what.id, note: {} };
     }
-    // Types the transfer created go with its undo; pages using one since keep it (the FK check).
-    for (const t of m.createdTypes) journal.created('page_types', t);
+    for (const t of m.createdTypes) journal.createdSetup('page_types', t);
+    journal.unappend(targetId, flatBereiche(layoutOf(dst, livePage(dst, targetId))).map((b) => b.key).filter((k) => !keysBefore.has(k)));
     journal.peer(srcSeason.id, 'target');
     journal.save(token);
     return { out, carried, source, targetId };
