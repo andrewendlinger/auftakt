@@ -5,18 +5,43 @@
  * In a module of its own because everything else here imports from it and it imports nothing —
  * which is what keeps `stack.mjs` and `browser.mjs` free of a cycle.
  */
-import { dirname, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /** Two levels up, not one: this file sits in `scripts/check-browser/`, not in `scripts/`. */
 export const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
-// 4317 is the dev server, 4319/4321/4323 belong to check:backup/check:dates/check:api. The
-// client cannot move: ALLOWED_ORIGINS is built from CLIENT_DEV_PORT = 5317, so a Vite on any
-// other port makes every write fail with a bare 403 that reads exactly like a broken feature.
-export const PORT = 4325;
-export const UI = 'http://localhost:5317';
+/**
+ * Where the client comes from. The default — and CI's path — is Vite on :5317 against an Express on
+ * :4325. `CHECK_BROWSER_SERVE=built` with `CHECK_BROWSER_PORT=<n>` is a dev-only mode: the gate builds
+ * the client and its own server serves it on that one port (same origin, as the packaged app does)
+ * against `.demo-<n>`, so runs on different ports go side by side and beside `npm run demo`. An
+ * explicit choice, never a fallback for a busy :5317.
+ */
+const serve = process.env.CHECK_BROWSER_SERVE;
+const builtPort = Number(process.env.CHECK_BROWSER_PORT);
+if (serve !== undefined && serve !== 'built') {
+  console.error(`FAIL  CHECK_BROWSER_SERVE kennt nur „built“, nicht „${serve}“`);
+  process.exit(1);
+}
+if (serve === 'built' && !(Number.isInteger(builtPort) && builtPort > 1024 && builtPort < 65536 && builtPort !== 5317)) {
+  console.error('FAIL  CHECK_BROWSER_SERVE=built braucht CHECK_BROWSER_PORT=<freier Port>, z. B. 4361');
+  process.exit(1);
+}
+/** The built client from the gate's own server, instead of Vite. */
+export const BUILT = serve === 'built';
+
+// 4317 is the dev server, 4319/4321/4323 belong to check:backup/check:dates/check:api. In the
+// default mode the client cannot move: ALLOWED_ORIGINS is built from CLIENT_DEV_PORT = 5317, so a
+// Vite on any other port makes every write fail with a bare 403 that reads exactly like a broken
+// feature. The built mode has no Vite, and its one origin is always allowed.
+export const PORT = BUILT ? builtPort : 4325;
+export const UI = BUILT ? `http://localhost:${PORT}` : 'http://localhost:5317';
 export const API = `http://localhost:${PORT}/api`;
+/** The demo data dir this run seeds and its server reads: one per port in the built mode. */
+export const DEMO_DIR = join(root, BUILT ? `.demo-${PORT}` : '.demo');
+/** Where the built mode builds the client — its own, so a parallel run's build cannot swap it. */
+export const CLIENT_DIST = join(root, `.demo-${PORT}-client`);
 
 export const RUN = Date.now().toString(36).slice(-5);
 /**
