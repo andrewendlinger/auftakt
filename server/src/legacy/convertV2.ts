@@ -547,10 +547,16 @@ function convert(db: Database, generationFound: number): { report: ConversionRep
   const templates = cut.templates;
   report.hiddenContent.inTemplate = hidden.filter((h) => templates[h.type].some((b) => b.kind === h.kind)).reduce((sum, h) => sum + h.rows, 0);
 
-  // ---- item keys: a link-list link keeps its list; everything else shows in its kind's primary
+  // ---- item keys: a link-list link keeps its list; everything else is stored under the Bereich it
+  // shows in once the cut-over has settled the layouts — never NULL, whose fallback to the first
+  // Bereich of a kind would move it the moment a list is added above or moved (subtasks share
+  // their parent's page, so they land in the same one). NULL only where the page has no Bereich of
+  // the kind: trashed rows, which a restore gives one and pins.
   const keyOf = (t: ItemTable, id: number): string | null => {
     const sid = t === 'links' ? listSectionOf.get(id) : undefined;
-    return sid === undefined ? null : `cs${sid}`;
+    if (sid !== undefined) return `cs${sid}`;
+    const page = pages.get(pageOf[t].get(id)!)!;
+    return primaryKey(cut.layouts.get(page.id) ?? templates[page.type], KIND_OF[t]);
   };
 
   // ---- soft deletes → batches; live rows under a trashed owner join the owner's batch
@@ -916,19 +922,25 @@ function verify(db: Database, expect: Expect): void {
   };
   let hiddenItems = 0;
   let firstHidden = '';
+  let unkeyed = 0;
   let strayKeyed = 0;
   for (const t of ITEM_TABLES) {
     const live = db.prepare(`SELECT page_id, bereich_key FROM ${t} WHERE deleted_at IS NULL`).all() as Array<{ page_id: number; bereich_key: string | null }>;
     for (const r of live) {
       const layout = layoutOf(r.page_id);
-      // A keyed item whose Bereich is missing would still show, in the primary — but out of its list.
-      if (r.bereich_key !== null && !flatBereiche(layout).some((b) => b.key === r.bereich_key && b.kind === KIND_OF[t])) strayKeyed++;
-      if (primaryKey(layout, KIND_OF[t]) !== null) continue;
-      hiddenItems++;
-      firstHidden ||= `${t} auf Seite ${r.page_id}`;
+      if (primaryKey(layout, KIND_OF[t]) === null) {
+        hiddenItems++;
+        firstHidden ||= `${t} auf Seite ${r.page_id}`;
+      } else if (r.bereich_key === null) {
+        unkeyed++;
+      } else if (!flatBereiche(layout).some((b) => b.key === r.bereich_key && b.kind === KIND_OF[t])) {
+        // It would still show, in the primary — but out of its list, and moved by the next gesture.
+        strayKeyed++;
+      }
     }
   }
   if (hiddenItems) fail.push(`${hiddenItems} Einträge ohne Bereich, zuerst ${firstHidden}`);
+  if (unkeyed) fail.push(`${unkeyed} Einträge ohne gespeicherten Bereich`);
   if (strayKeyed) fail.push(`${strayKeyed} Einträge ohne ihren eigenen Bereich`);
   let hiddenTexts = 0;
   for (const r of db.prepare('SELECT page_id, bereich_key FROM texts WHERE deleted_at IS NULL').all() as Array<{ page_id: number; bereich_key: string }>) {

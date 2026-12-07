@@ -23,6 +23,7 @@ import { crc32, deflateSync } from 'node:zlib';
 // side effects and reads no environment.
 import { localDay, localStamp } from '../../shared/time';
 import type { Bereich } from './lib/bereiche';
+import { pinKeys } from './lib/pages';
 import { openDb, transaction, type Database, type SqlValue } from './lib/sqlite';
 import { defaultTemplate } from './schema';
 
@@ -1195,6 +1196,11 @@ function trash(db: Database, at: string, root: { table: string; id: number; note
   }
 }
 
+/** Every row stored under the Bereich it shows in, as the app writes it — the fixtures key only the rows outside the primary. */
+function pinAll(db: Database): void {
+  for (const { id } of db.prepare('SELECT id FROM pages').all() as Array<{ id: number }>) pinKeys(db, id);
+}
+
 /** Where a v1-shaped fixture row lives in the tree. */
 function pageOf(row: { artist_id?: number | null; project_id?: number | null }): number {
   if (row.project_id != null) return row.project_id;
@@ -1387,6 +1393,8 @@ function seedFestival(db: Database): void {
   });
   V2_LINKS.forEach((l, i) => insert(db, 'links', { id: l.id, page_id: l.page, label: l.label, url: l.url, sort_order: i }));
 
+  pinAll(db);
+
   // The Papierkorb: one batch per user action, each carrying everything it took along.
   trash(db, stamp(-5), { table: 'contacts', id: 6 }, [['contacts', 6]]);
   trash(db, stamp(-8), { table: 'events', id: 9 }, [['events', 9]]);
@@ -1439,6 +1447,7 @@ function seedNextSeason(file: string): void {
         const page = e.project_id != null ? pages.get(e.project_id) : root;
         insert(db, 'events', { page_id: page ?? root, type: e.type, title: e.title, start_at: e.start_at, end_at: e.end_at, all_day: e.all_day, location: e.location, sort_order: i });
       });
+      pinAll(db);
       writeSettings(db, [['link_categories', JSON.stringify(LINK_CATEGORIES)]]);
     })();
   } finally {

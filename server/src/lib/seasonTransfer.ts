@@ -1,6 +1,6 @@
 import { localStamp } from '../../../shared/time';
 import { ARCHIVE_AFTER_DAYS, doneStatusValue, seasonById, seasonDb, type Season } from '../db';
-import { KIND_META, findBereich, flatBereiche, withoutBereich, type Bereich } from './bereiche';
+import { KIND_META, findBereich, flatBereiche, primaryKey, withoutBereich, type Bereich } from './bereiche';
 import { firstOpenStatus, leadingSortOrder } from './items';
 import { Journal, newToken } from './journal';
 import {
@@ -14,6 +14,7 @@ import {
   holdings,
   layoutOf,
   livePage,
+  pinKeys,
   refRefusal,
   treeIndex,
   writeLayout,
@@ -245,7 +246,12 @@ function carryPages(
     const tasks = carryTasks(m, journal, tops, (row) => ({ page_id: neu, bereich_key: row.bereich_key ?? null }), { copy, lead: false });
     add(carried, 'tasks', tasks.keys());
   }
-  for (const [old, neu] of map) ensureVisible(m.dst, neu, notizTitles(m.src, old));
+  // A carried key is valid where the layout came along; one the target's template lacks, or none,
+  // is pinned to the Bereich the row shows in there.
+  for (const [old, neu] of map) {
+    ensureVisible(m.dst, neu, notizTitles(m.src, old));
+    pinKeys(m.dst, neu, { stale: true });
+  }
   ensureVisible(m.dst, topId);
   return { map, carried };
 }
@@ -378,7 +384,7 @@ export function transferAcross(src: Database, srcSeason: Season, what: What, to:
       const kind = KIND_OF_TABLE[table];
       const created = ensureBereich(dst, targetId, kind)?.key ?? null;
       const layout = layoutOf(dst, livePage(dst, targetId));
-      const key = to.key && flatBereiche(layout).some((b) => b.key === to.key && b.kind === kind) ? to.key : null;
+      const key = to.key && flatBereiche(layout).some((b) => b.key === to.key && b.kind === kind) ? to.key : primaryKey(layout, kind);
       let id: number;
       if (table === 'tasks') {
         const r = carryTasks(m, journal, [what.id], () => ({ page_id: targetId, bereich_key: key }), { copy, lead: true, anyTop: true });

@@ -3888,12 +3888,15 @@ generalised to any type. „Als Vorlage für alle" (adopt) is how a page's arran
 standard. Types match across seasons by a stable key, not by name, because users rename the
 built-ins (C8).
 
-**Any Bereich on any page, several of one kind, NULL = primary** (C1). v1 had a fixed section
+**Any Bereich on any page, several of one kind, keys stored explicitly** (C1). v1 had a fixed section
 catalog per page kind, and its custom sections were already the escape hatch for anything else — a
 second link list, a page's main text. Any kind on any page, several of one kind, is the general
-form. An item's `bereich_key` is nullable, and NULL or an unknown key means the first Bereich of its
-kind: a page following its template needs no keys at all, a removed or renamed Bereich can never
-hide an item, and converted items could simply stay NULL. Text is content, not layout (C3): it lives
+form. On read, NULL or an unknown `bereich_key` means the first Bereich of its kind, so a removed or
+renamed Bereich can never hide an item. But NULL is only that read-time safety net: every write —
+conversion, create, transfer, carry — stores the key the item shows in, because „the first of its
+kind" changes with the next gesture. Left NULL, an item follows whichever list reads first: a second
+link list dragged above „Dokumente" took its links, and an Aufgaben Bereich added at the top of a
+template took every follower's tasks. Moving a list must never move its content. Text is content, not layout (C3): it lives
 in `texts`, searchable and trashable, and the layout holds only its heading.
 
 **The 12-column grid.** v1's two columns (full, half) map onto it exactly, and 12 divides by 2, 3, 4

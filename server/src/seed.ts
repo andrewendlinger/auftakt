@@ -490,7 +490,8 @@ function insertSeedData(db: Database, data: SeedData): void {
     insLink.run({ ...r, page_id });
   }
   // A row of a kind its page's template has no Bereich for (an event on a Künstler page) gets one
-  // appended, as a restore or a move does — nothing seeded lands invisible.
+  // appended, as a restore or a move does — nothing seeded lands invisible — and every row's key
+  // is stored, as the app writes it.
   for (const id of [root, ...artistPage.values(), ...projectPage.values()]) ensureVisible(db, id);
 
   // Absorb any event types found in the data (e.g. "Probe") into the editable list as

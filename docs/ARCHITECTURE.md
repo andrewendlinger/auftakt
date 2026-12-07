@@ -108,8 +108,9 @@ chain (`runV1Chain`, `legacy/v1.ts`) and the conversion as **one** transaction, 
 ending in `PRAGMA foreign_key_check`. Whatever throws leaves the file exactly as found, and the next
 open tries again; the report it logs carries counts only. Artists and projects become pages under a
 root named after the season, project ids kept as page ids (C5, `pages.origin` records provenance);
-items get `page_id` and a NULL `bereich_key`, except link-list links, which keep their section's
-`cs<id>`; text sections become `texts`; every soft-deleted row becomes a batch, a live row under a
+items get `page_id` and the `bereich_key` of the Bereich they show in once the cut-over has settled
+the layouts — a link-list link its section's `cs<id>` — so only a trashed row on a page without its
+kind stays NULL, and its restore keys it; text sections become `texts`; every soft-deleted row becomes a batch, a live row under a
 trashed owner joining the owner's, and a batch generation 1 would never have purged gets
 `expires = 0`. Layouts are translated faithfully (`legacy/translateLayout.ts`), then **the cut-over**
 (`legacy/cutover.ts`) moves every page onto its type's new template, keeping below it only what the
@@ -238,9 +239,11 @@ a Gruppe's children right after it (`flatBereiche`).
 zur Vorlage" and an edit that happens to restore it read the same.
 
 **Placement** (`placementKey`, C1): an item shows in the Bereich whose key is its `bereich_key`; NULL
-or a key the layout lacks puts it in the **primary** Bereich of its kind, the first in reading order.
-A following page owns no keys, and a removed or renamed key falls back instead of hiding. Text is the
-exception (C3): a `notiz` Bereich shows the one live `texts` row with its key, created only into a
+or a key the layout lacks puts it in the **primary** Bereich of its kind, the first in reading order,
+so a removed or renamed key falls back instead of hiding. That fallback is a read-time safety net
+only: **every write stores the key** (`pinKeys`) — a create or PATCH without one, an item landing by
+transfer, a row carried onto another season's template — because the primary is whatever reads
+first, and moving a list must never move its content. Text is the exception (C3): a `notiz` Bereich shows the one live `texts` row with its key, created only into a
 Notiz the layout has; the heading lives in the layout, the body in `texts`.
 
 **No write may hide content.** Every guard serves that rule:
@@ -410,8 +413,9 @@ with `copyError`/`copyStep`, since deleting a just-made season would be worse th
 
 **Transfers** (`POST /api/transfer {what, to: {season?, page_id, key?, index?}, mode, include?}`)
 move or copy a page with its subtree, a Bereich with its rows, or an item — within the season or,
-with `to.season`, into another (`transferAcross`). An item lands in the primary Bereich; a Bereich
-arrives as its own. **A copy gets fresh tasks** (first open status, no due date, no `erledigt_am`);
+with `to.season`, into another (`transferAcross`). An item lands in `to.key`, else the primary, stored
+by key; a Bereich arrives as its own; a carried page's rows are re-keyed where the target's template
+names its Bereiche otherwise. **A copy gets fresh tasks** (first open status, no due date, no `erledigt_am`);
 **a move keeps everything.** Across files **the target commits first**, then a move trashes the
 source as one `moved-out` batch („Verschoben nach …", 30 days in the Papierkorb) — the worst case is
 the content in both seasons, never in neither; a source failing late answers `token: null` with
