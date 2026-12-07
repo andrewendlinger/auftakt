@@ -1533,6 +1533,26 @@ try {
     check('its token undoes it', (await ok('GET', `/types/${type.id}`)).template === adopted.before.template && (await ok('GET', `/pages/${full.id}`)).layout === frozen.layout);
     const wrongType = await req('POST', `/types/${type.id}/adopt`, { page_id: ROOT });
     check('a page of another type cannot be adopted', wrongType.status === 400, String(wrongType.status));
+
+    // Undoing an adoption writes the old template back: a follower with content only the adopted
+    // template shows — one following it all along, or made since — keeps that one as its own.
+    const plain = [bereich('notiz1', 'notiz', 0, 12, 0)];
+    const withLinks = [...plain, bereich('links', 'links', 0, 6, 1)];
+    const lean = await ok('POST', '/types', { name: 'Schlicht', plural: 'Schlichte', color: '#556677', template: plain });
+    const leanPage = (name) => ok('POST', '/pages', { type_id: lean.id, parent_id: ROOT, name });
+    const model = await leanPage('Schlicht-Vorbild');
+    const follower = await leanPage('Schlicht-Folger');
+    await ok('PATCH', `/pages/${model.id}`, { layout: withLinks });
+    const adoptLinks = await ok('POST', `/types/${lean.id}/adopt`, { page_id: model.id });
+    const later = await leanPage('Schlicht-danach');
+    await ok('POST', '/links', { page_id: follower.id, label: 'am Folger', url: 'https://e.org/f' });
+    await ok('POST', '/links', { page_id: later.id, label: 'am Späteren', url: 'https://e.org/s' });
+    const undoAdopt = await req('POST', `/transfer/${adoptLinks.token}/undo`);
+    check('an adoption undoes though followers have content only it shows', undoAdopt.status === 200, `${undoAdopt.status} ${JSON.stringify(undoAdopt.body)}`);
+    const showsLinks = async (id) => JSON.parse((await ok('GET', `/pages/${id}`)).layout ?? '[]').some((b) => b.kind === 'links');
+    check('…the old template is back', !JSON.parse((await ok('GET', `/types/${lean.id}`)).template).some((b) => b.kind === 'links'));
+    check('…and a follower holding links keeps the adopted template as its own layout', await showsLinks(follower.id));
+    check('…a page made since the adoption too', await showsLinks(later.id));
   }
 
   // ------------------------------------------------------------- bereich_key placement (SPEC §1)

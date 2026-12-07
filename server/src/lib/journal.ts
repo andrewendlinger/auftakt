@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { seasonById, seasonDb } from '../db';
 import { flatBereiche, withoutBereich } from './bereiche';
-import { getPage, hiddenBy, layoutOf, movePage, writeLayout, type PageRef } from './pages';
+import { freezeFollowers, getPage, hiddenBy, layoutOf, movePage, parseLayout, writeLayout, type PageRef } from './pages';
 import { HttpError } from './query';
 import { transaction, type Database, type SqlValue } from './sqlite';
 import { BATCHED_TABLES, blockingPage, untrash } from './trash';
@@ -188,6 +188,12 @@ function applyInverse(db: Database, token: string, ops: readonly JournalOp[]): v
   }
   for (const op of [...ops].reverse()) {
     if (op.op === 'set') {
+      if (op.table === 'page_types' && typeof op.set.template === 'string') {
+        // The template rule, as for any template edit: a follower the old template would hide
+        // content on — whether it followed all along or was made since — keeps the current one.
+        const now = db.prepare('SELECT template FROM page_types WHERE id = ?').get(op.id) as { template: string };
+        freezeFollowers(db, op.id, parseLayout(now.template), parseLayout(op.set.template));
+      }
       const cols = Object.keys(op.set);
       db.prepare(
         `UPDATE ${op.table} SET ${cols.map((c) => `${c} = ?`).join(', ')}, updated_at = datetime('now', 'localtime') WHERE id = ?`,
