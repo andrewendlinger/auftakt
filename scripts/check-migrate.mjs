@@ -954,9 +954,9 @@ console.log('\n── 14. A Projekt without its Künstler');
 
 /* ---------- 15. the Projekt text slot ---------- */
 
-// Three recurring names on the live Projekte: „Technik" on all three (once spelled „technik"),
-// „Ablauf" and „Catering" on two each — Catering before Ablauf where both are, although Ablauf
-// is met first. Gamma carries Catering twice.
+// Three names on the live Projekte, each on at least half of them: „Technik" on all three (once
+// spelled „technik"), „Ablauf" and „Catering" on two each — Ablauf met first. Only the most
+// common joins the template; the others stay on their pages.
 console.log('\n── 15. The Projekt text slot');
 {
   const file = freshFile('slots.db');
@@ -983,20 +983,18 @@ console.log('\n── 15. The Projekt text slot');
   const { db, report } = openV2(file);
   const tpl = JSON.parse(one(db, "SELECT template FROM page_types WHERE key = 'projekt'").template);
   const notes = tpl.filter((b) => b.kind === 'notiz').map((b) => `${b.key}:${b.title}`).join();
-  check('the name on the most pages takes the slot, in its most common spelling; the others follow in their most common order',
-    notes === 'notiz1:Technik,notiz2:Catering,notiz3:Ablauf', notes);
-  check('…stacked in the slot\'s column, the rail and the task table after them',
-    shape(tpl) === 'notiz1:notiz@0/7 notiz2:notiz@0/7 notiz3:notiz@0/7 termine:termine@7/5 kontakte:kontakte@7/5 aufgaben:aufgaben@0/8 links:links@8/4'
-      && tpl.every((b, i) => b.y === i), shape(tpl));
+  check('only the name on the most pages joins the template, in its most common spelling, though another comes first',
+    notes === 'notiz1:Technik', notes);
+  check('…as the one text slot, the rail beside it', shape(tpl) === 'notiz1:notiz@0/7 termine:termine@7/5 kontakte:kontakte@7/5 aufgaben:aufgaben@0/8 links:links@8/4' && tpl.every((b, i) => b.y === i), shape(tpl));
   const key = (id) => one(db, 'SELECT bereich_key FROM texts WHERE id = ?', id)?.bereich_key;
-  const keys = [6, 20, 7, 21, 22, 23, 24].map(key);
-  check('every text under a recurring name is keyed into its Notiz', json(keys) === json(['notiz1', 'notiz3', 'notiz1', 'notiz2', 'notiz3', 'notiz2', 'notiz1']), json(keys));
-  check('pages whose texts all sit in the template follow it', ['project:1', 'project:3'].every((o) => one(db, 'SELECT layout FROM pages WHERE origin = ?', o)?.layout === null));
-  const gamma = layoutOf(db, 5);
-  check('a second text under a slot\'s name fills the slot the page has no text for, under its own title',
-    key(25) === 'notiz3' && shape(gamma) === shape(tpl) && gamma[2].title === 'Catering', json(gamma.map((b) => b.title ?? null)));
-  check('report: three names made Notizen, seven live texts in them by name, one by filling',
-    report?.cutover.slots.projekt === 3 && report?.cutover.slotTexts === 7 && report?.cutover.slotsFilled === 1, json(report?.cutover.slots));
+  const keys = [6, 7, 24].map(key);
+  check('every text under that name is keyed into the slot', json(keys) === json(['notiz1', 'notiz1', 'notiz1']), json(keys));
+  check('the other names stay on their pages, appended in today\'s order',
+    shape(layoutOf(db, 1)) === `${shape(tpl)} cs20:notiz@0/12` && shape(layoutOf(db, 3)) === `${shape(tpl)} cs21:notiz@0/12 cs22:notiz@0/12`
+      && shape(layoutOf(db, 5)) === `${shape(tpl)} cs23:notiz@0/12 cs25:notiz@0/12`,
+    [1, 3, 5].map((id) => shape(layoutOf(db, id)).split(' ').slice(5).join(' ')).join(' | '));
+  check('report: one name made the slot, three texts in it, none filled', report?.cutover.slots.projekt === 1 && report?.cutover.slotTexts === 3
+    && report?.cutover.slotsFilled === 0, json(report?.cutover.slots));
   db.close();
 }
 

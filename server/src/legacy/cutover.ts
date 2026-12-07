@@ -120,11 +120,11 @@ export function cutoverTemplate(type: PageType, labels: ReadonlyMap<string, stri
 }
 
 /**
- * Names on ≥ 2 pages and on at least half of them — a name on fewer would leave the slot empty on
- * most pages — the most common first (it takes the slot), the others in their most common
- * relative order: a name goes before another when it does so on more of the pages carrying both;
- * ranked by how many others it goes before, ties by first appearance. Each shown in its most
- * common spelling.
+ * The name for the text slot: the most common of the names on ≥ 2 pages and on at least half of
+ * them — a name on fewer would leave the slot empty on most pages. Only one: a second named slot
+ * would stay empty on every page carrying just one of the two. Ties go to the name that comes
+ * first on more of the pages carrying both (ranked by how many others it goes before), then to
+ * the one met first. Shown in its most common spelling.
  */
 function recurringNames(pages: ReadonlyArray<readonly string[]>): Array<{ key: string; title: string }> {
   const pagesWith = new Map<string, number>();
@@ -164,7 +164,7 @@ function recurringNames(pages: ReadonlyArray<readonly string[]>): Array<{ key: s
     for (const [form, c] of spellings.get(n)!) if (c > most) [best, most] = [form, c];
     return best;
   };
-  return [slot, ...ordered.filter((n) => n !== slot)].map((n) => ({ key: n, title: spelling(n) }));
+  return [{ key: slot, title: spelling(slot) }];
 }
 
 export function cutover(input: CutoverInput): CutoverResult {
