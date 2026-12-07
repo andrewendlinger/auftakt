@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { ARCHIVE_AFTER_DAYS, doneStatusValue, getDb } from '../db';
+import { ARCHIVE_AFTER_DAYS, doneStatusValue, getDb, seasonById } from '../db';
 import { KIND_META, findBereich, flatBereiche, withoutBereich, type BereichKind } from '../lib/bereiche';
 import { copyRow, firstOpenStatus, leadingSortOrder, subtaskIds } from '../lib/items';
 import { Journal, undoJournal } from '../lib/journal';
@@ -19,56 +19,49 @@ import {
 } from '../lib/pages';
 import { HttpError } from '../lib/query';
 import { transaction, type Database } from '../lib/sqlite';
-import { currentSeasonId } from '../seasonContext';
+import { currentSeasonId, currentSeasonRef } from '../seasonContext';
+import { DEFAULT_INCLUDE, ITEM_TABLE, transferAcross, type Include, type Outcome, type What } from '../lib/seasonTransfer';
 
 /**
- * Moving and copying within the season (SPEC §2 „transfer"): a page with its subtree, a Bereich
- * with its rows, or one item. Every transfer answers an undo token (`undo_journal`); the undo is
- * refused once a row it would rewrite has changed since.
+ * Moving and copying (SPEC §2 „transfer"): a page with its subtree, a Bereich with its rows, or
+ * one item — within the season here, into another one (`to.season`) through `transferAcross`.
+ * Every transfer answers an undo token (`undo_journal`); the undo is refused once a row it would
+ * rewrite has changed since.
  */
 export const transferRouter = Router();
 
-type What =
-  | { kind: 'page'; id: number }
-  | { kind: 'bereich'; page_id: number; key: string }
-  | { kind: 'task' | 'event' | 'contact' | 'link'; id: number };
-
-const ITEM_TABLE: Record<string, ItemTable> = { task: 'tasks', event: 'events', contact: 'contacts', link: 'links' };
-
-interface Include {
-  subpages: boolean;
-  texts: boolean;
-  contacts: boolean;
-  links: boolean;
-  openTasks: boolean;
-}
-/** What a page copy takes unless told otherwise — the mockup's `DEFAULT_INCLUDE`. Termine never: they are dated. */
-const DEFAULT_INCLUDE: Include = { subpages: true, texts: true, contacts: true, links: true, openTasks: false };
-
-interface Outcome {
-  /** The moved or new row's id (the new root page of a page copy). */
-  id: number | null;
-  /** The Bereich key the item or Bereich landed under on the target page. */
-  key: string | null;
-  /** A Bereich the target page did not have and got for this. */
-  created_bereich: string | null;
-  /** Page types created in the target season — only a cross-season transfer can (M3-C). */
-  created_types: number[];
-}
+/** Within one season nothing is created but a Bereich. */
+type Within = Omit<Outcome, 'created_columns'>;
 
 transferRouter.post('/', (req, res) => {
   const body = (req.body ?? {}) as { what?: unknown; to?: unknown; mode?: unknown; include?: unknown };
   const to = (body.to ?? {}) as { season?: unknown; page_id?: unknown; key?: unknown; index?: unknown };
-  if (to.season != null && Number(to.season) !== currentSeasonId()) {
-    throw new HttpError(501, 'Übertragen in eine andere Saison gibt es noch nicht.');
-  }
   if (body.mode !== 'move' && body.mode !== 'copy') throw new HttpError(400, 'mode muss „move“ oder „copy“ sein.');
   const what = parseWhat(body.what);
   const db = getDb();
+  if (to.season != null && Number(to.season) !== currentSeasonId()) {
+    const season = Number.isSafeInteger(Number(to.season)) ? seasonById(Number(to.season)) : undefined;
+    if (!season) throw new HttpError(400, 'Diese Saison gibt es nicht (mehr).');
+    const index = to.index == null ? null : Number(to.index);
+    const out = transferAcross(
+      db,
+      currentSeasonRef()!,
+      what,
+      {
+        season,
+        page_id: to.page_id == null ? null : Number(to.page_id),
+        key: typeof to.key === 'string' ? to.key : null,
+        index: index !== null && Number.isFinite(index) ? index : null,
+      },
+      body.mode === 'copy',
+      { ...DEFAULT_INCLUDE, ...includeOf(body.include) },
+    );
+    return res.status(201).json(out);
+  }
   const target = livePage(db, to.page_id, 400, 'Das Ziel gibt es nicht (mehr).');
   const out = transaction(db, () => {
     const journal = new Journal(db);
-    let result: Outcome;
+    let result: Within;
     if (what.kind === 'page') {
       result =
         body.mode === 'move'
@@ -80,7 +73,7 @@ transferRouter.post('/', (req, res) => {
       const toKey = typeof to.key === 'string' ? to.key : null;
       result = transferItem(db, journal, ITEM_TABLE[what.kind]!, what.id, target.id, toKey, body.mode === 'copy');
     }
-    return { ...result, token: journal.save() };
+    return { ...result, created_columns: [], token: journal.save() };
   })();
   res.status(201).json(out);
 });
@@ -142,7 +135,7 @@ function freshTask(db: Database, pageId: number): Record<string, string | number
  * (any state) and leads its new list; a subtask moved alone becomes a task of its own. A copy
  * keeps the status and gets fresh ids.
  */
-function transferItem(db: Database, journal: Journal, table: ItemTable, id: number, pageId: number, toKey: string | null, copy: boolean): Outcome {
+function transferItem(db: Database, journal: Journal, table: ItemTable, id: number, pageId: number, toKey: string | null, copy: boolean): Within {
   const row = db.prepare(`SELECT * FROM ${table} WHERE id = ? AND deleted_at IS NULL`).get(id) as
     | { page_id: number; parent_id?: number | null }
     | undefined;
@@ -189,7 +182,7 @@ function transferItem(db: Database, journal: Journal, table: ItemTable, id: numb
  * It carries what it shows on its page (NULL-keyed items too, when it is the primary) and its
  * Notiz text. A copy takes open tasks only, fresh; a move leaves the source without it.
  */
-function transferBereich(db: Database, journal: Journal, fromId: number, key: string, toId: number, copy: boolean): Outcome {
+function transferBereich(db: Database, journal: Journal, fromId: number, key: string, toId: number, copy: boolean): Within {
   const from = livePage(db, fromId, 404);
   if (from.id === toId) throw new HttpError(400, 'Der Bereich ist schon auf dieser Seite.');
   const layout = layoutOf(db, from);
@@ -243,7 +236,7 @@ function transferBereich(db: Database, journal: Journal, fromId: number, key: st
 
 /* ---------- pages ---------- */
 
-function movePageTo(db: Database, journal: Journal, id: number, toId: number, index: unknown): Outcome {
+function movePageTo(db: Database, journal: Journal, id: number, toId: number, index: unknown): Within {
   const at = index == null ? Number.POSITIVE_INFINITY : Number(index);
   journal.touch('pages', toId, ['layout']);
   const before = movePage(db, id, toId, Number.isNaN(at) ? Number.POSITIVE_INFINITY : at);
@@ -256,7 +249,7 @@ function movePageTo(db: Database, journal: Journal, id: number, toId: number, in
  * siblings. Fresh ids, no `origin`; references only where both ends were copied; texts and notes
  * with `texts`; contacts and links keep their keys; open tasks start over; Termine never come.
  */
-function copyPage(db: Database, journal: Journal, id: number, toId: number, include: Include): Outcome {
+function copyPage(db: Database, journal: Journal, id: number, toId: number, include: Include): Within {
   const src = livePage(db, id, 404);
   if (src.parent_id === null) throw new HttpError(409, 'Die Festivalseite lässt sich nicht kopieren.');
   if (isWithin(db, toId, id)) throw new HttpError(409, 'Eine Seite lässt sich nicht in sich selbst kopieren.');

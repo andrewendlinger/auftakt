@@ -1363,7 +1363,7 @@ try {
     check('a copy gets a fresh id on the target and leaves the original', copied.id !== parent.id && copy.page_id === src.id && (await ok('GET', `/tasks/${parent.id}`)).page_id === dst.id);
     check('…with its subtasks', (await ok('GET', `/tasks?page_id=${src.id}`)).some((t) => t.parent_id === copied.id));
     const otherSeason = await req('POST', '/transfer', { what: { kind: 'task', id: parent.id }, to: { page_id: src.id, season: 999 }, mode: 'copy' });
-    check('a transfer into another season is not there yet (M3-C)', otherSeason.status === 501, String(otherSeason.status));
+    check('a transfer into a season that does not exist is refused', otherSeason.status === 400, String(otherSeason.status));
 
     // A Bereich travels as itself: its key kept, renamed where the target already uses it.
     const p1 = await projectPage(src.id, 'Notiz-Quelle');

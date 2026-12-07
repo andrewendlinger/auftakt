@@ -1,16 +1,17 @@
 import { Router } from 'express';
 import {
   activateSeason,
-  copySeasonData,
   createSeason,
   deleteSeason,
   listSeasons,
   reorderSeasons,
+  seasonById,
   seasonStats,
   setSeasonTerms,
   updateSeason,
   type SeasonPatch,
 } from '../db';
+import { DEFAULT_INCLUDE, copySeasonData, type Include, type SeasonCopyOptions } from '../lib/seasonTransfer';
 
 export const seasonsRouter = Router();
 
@@ -24,41 +25,51 @@ seasonsRouter.get('/stats', (_req, res) => {
   res.json(seasonStats());
 });
 
+/**
+ * „Neue Saison" (SPEC §4): `{label, period?, setup_from?, pages_from?: {season, page_ids, include?}}`.
+ * `setup_from` names the season whose setup the new one takes (absent: the built-in setup);
+ * `pages_from` the pages picked there, with what comes along (`include`, the mockup's
+ * DEFAULT_INCLUDE where not said). Both are checked before the season exists, so a refusal leaves
+ * no orphan season; a copy that fails after that answers 201 with `copyError` — the season is
+ * there, and deleting it would be worse than saying so.
+ */
 seasonsRouter.post('/', (req, res) => {
   const body = (req.body ?? {}) as Record<string, unknown>;
   const label = String(body.label ?? '').trim();
   if (!label) return res.status(400).json({ error: 'label required' });
 
-  // Validated before createSeason, so a rejection leaves no orphan season. Strictly: a bare
-  // `Number()` turned `true` and `[5]` into a copy nobody asked for (DBW-08). Absent or empty
-  // means "start empty".
-  const raw = body.copyFrom;
-  const wantsCopy = raw != null && raw !== '';
-  const copyFrom =
-    typeof raw === 'number' ? raw : typeof raw === 'string' ? Number(raw.trim()) : NaN;
-  if (wantsCopy && !(Number.isInteger(copyFrom) && copyFrom > 0)) {
-    return res.status(400).json({ error: 'copyFrom muss eine Saison-ID sein' });
+  const known = (v: unknown): number | null =>
+    typeof v === 'number' && Number.isInteger(v) && seasonById(v) ? v : null;
+  // Strictly: a bare `Number()` turned `true` and `[5]` into a copy nobody asked for (DBW-08).
+  const setupFrom = body.setup_from == null ? null : known(body.setup_from);
+  if (body.setup_from != null && setupFrom === null) return res.status(400).json({ error: 'setup_from muss eine Saison-ID sein' });
+  let pagesFrom: SeasonCopyOptions['pagesFrom'] = null;
+  if (body.pages_from != null) {
+    const raw = body.pages_from as { season?: unknown; page_ids?: unknown; include?: unknown };
+    const season = known(raw.season);
+    const ids = Array.isArray(raw.page_ids) && raw.page_ids.every((n) => Number.isSafeInteger(n)) ? (raw.page_ids as number[]) : null;
+    if (season === null || ids === null) {
+      return res.status(400).json({ error: 'pages_from braucht eine Saison-ID und eine Liste von Seiten-IDs' });
+    }
+    const include = { ...DEFAULT_INCLUDE };
+    for (const k of Object.keys(include) as Array<keyof Include>) {
+      const v = (raw.include as Record<string, unknown> | undefined)?.[k];
+      if (typeof v === 'boolean') include[k] = v;
+    }
+    pagesFrom = { season, pageIds: ids, include };
   }
 
   const season = createSeason(label);
-  if (wantsCopy) {
-    try {
-      copySeasonData(season.id, copyFrom, {
-        artists: !!body.includeArtists,
-        contacts: !!body.includeContacts,
-        events: !!body.includeEvents,
-        projects: !!body.includeProjects,
-        tasks: !!body.includeTasks,
-        columns: !!body.includeColumns,
-        settings: !!body.includeSettings,
-      });
-    } catch (err) {
-      // The season exists, maybe half-populated; deleting it would be worse, so report it.
-      console.error('Saison-Kopie fehlgeschlagen:', err);
-      return res.status(201).json({ ...season, copyError: (err as Error).message });
-    }
+  const period = typeof body.period === 'string' ? body.period.trim() : '';
+  if (period) updateSeason(season.id, { period });
+  if (setupFrom === null && pagesFrom === null) return res.status(201).json(seasonById(season.id));
+  try {
+    const copied = copySeasonData(season.id, { setupFrom, pagesFrom });
+    res.status(201).json({ ...seasonById(season.id), pages: copied.pages, created_types: copied.created_types });
+  } catch (err) {
+    console.error('Saison-Kopie fehlgeschlagen:', err);
+    res.status(201).json({ ...seasonById(season.id), copyError: (err as Error).message });
   }
-  res.status(201).json(season);
 });
 
 seasonsRouter.post('/:id/activate', (req, res) => {
