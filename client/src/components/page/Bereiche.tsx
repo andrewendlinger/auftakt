@@ -1,7 +1,8 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import { api } from '../../api/client';
 import type { Bereich, BereichConfig, ContentKind, ID, Page, TreePage } from '../../api/types';
-import { bereichTitle, KIND_META, placementKey, withConfig } from '../../lib/bereiche';
+import { GROUP_MAX } from '../../lib/arrange';
+import { bereichTitle, KIND_META, placementKey, readingOrder, withConfig } from '../../lib/bereiche';
 import { daysUntil } from '../../lib/dates';
 import { useFitCount } from '../../lib/fitCount';
 import { descendants, pageColor, pathTo, type PageTree } from '../../lib/pageTree';
@@ -9,15 +10,15 @@ import { duePhrase } from '../../lib/taskStats';
 import {
   useDashboard,
   useEventTypeOptions,
-  useGuardedAction,
   useInvalidateAll,
+  useLayoutWriter,
   usePageItems,
   usePageTexts,
   useTaskColumns,
   useUndoablePatch,
   type KindRows,
 } from '../../hooks';
-import { AliasIcon, PlusIcon } from '../icons';
+import { AliasIcon, MoreIcon, PencilIcon, PlusIcon } from '../icons';
 import { Btn } from '../ui';
 import { ContactList } from '../ContactList';
 import { EventList } from '../EventList';
@@ -25,7 +26,10 @@ import { InlineNotes } from '../InlineNotes';
 import { LinkList } from '../LinkList';
 import { TaskStatChips } from '../TaskStatChips';
 import { TaskTable } from '../TaskTable';
+import { useEditCtx, useGridCtx } from './arrangeCtx';
 import { CodeBadge, EmptyLine, PageChip, StatusPill, Toggle, useGoToPage, usePageChip } from './atoms';
+import { useBereichDrop, usePageDrop, useDropHover, type DropHover } from './dropTargets';
+import { GROUP_ROW_MIN } from './Grid';
 
 /** What every Bereich is handed: where it sits, and the layout it sits in (for placement). */
 export interface BereichProps {
@@ -36,6 +40,8 @@ export interface BereichProps {
   /** Rendered pixel width — a Gruppe lays its children side by side only when there is room. */
   width: number;
   inGroup?: boolean;
+  /** False while the tile has a fixed height (the grid knows it before the layout does). */
+  auto?: boolean;
   /** Opens „+ Unterseite" anchored at a button — the Unterseiten empty state offers it. */
   onNewPage: (anchor: DOMRect, typeKey?: string) => void;
 }
@@ -45,73 +51,163 @@ const PREVIEW_ROWS = 8;
 
 /**
  * A Bereich config change (the „inkl. Unterseiten" toggle, the Unterseiten type filter) is a
- * layout write, and undoable like any edit: the inverse is the page's stored layout as it was —
- * NULL included, which puts a page that followed its template back to following it.
+ * layout write like any arranging gesture — same queue, same undo (the layout as it was, NULL
+ * included, which puts a page that followed its template back to following it).
  */
 function useSetConfig(page: Page, layout: Bereich[]): (key: string, config: BereichConfig) => Promise<void> {
-  const undoablePatch = useUndoablePatch();
-  const guard = useGuardedAction();
-  return (key, config) =>
-    guard('Der Bereich konnte nicht geändert werden.', () =>
-      undoablePatch({
-        res: api.pages,
-        row: page,
-        patch: { layout: withConfig(layout, key, config) },
-        label: 'Bereich-Einstellung',
-      }),
-    ).then(() => undefined);
+  const write = useLayoutWriter();
+  return (key, config) => write(page.id, withConfig(layout, key, config), 'Bereich-Einstellung').then(() => undefined);
 }
 
-/** The card around every Bereich — or, inside a Gruppe, just a heading over the content. */
-function Frame({
+/** The drop hover a content Bereich paints (`useBereichDrop`). */
+export interface FrameDrop {
+  props: Record<string, unknown>;
+  hover: DropHover | null;
+}
+
+/**
+ * The card around every Bereich — or, inside a Gruppe, just a heading over the content. While
+ * arranging (`EditCtx`), the heading offers rename and the settings „⋯", the toggles step aside
+ * and the content takes no pointer: a press anywhere on the card is the grid's drag.
+ */
+export function Frame({
   b,
   title,
   controls,
   inGroup,
+  auto,
+  drop,
   children,
 }: {
   b: Bereich;
   title: string;
   controls?: ReactNode;
   inGroup?: boolean;
+  /** False while the tile has a fixed height — during a resize gesture that differs from `b.h`. */
+  auto?: boolean;
+  drop?: FrameDrop;
   children: ReactNode;
 }) {
-  const fixed = b.h !== undefined;
+  const edit = useEditCtx();
+  const editing = !!edit?.editing;
+  const fixed = auto === undefined ? b.h !== undefined : !auto;
+  const hover = editing ? null : (drop?.hover ?? null);
+  const dropProps = editing ? {} : (drop?.props ?? {});
+  const ring = hover ? (hover.ok ? 'ring-2 ring-sky-500 bg-sky-50/40' : 'ring-2 ring-red-300') : '';
+  const hint = hover && (
+    <span
+      data-drop-hint
+      className={`pointer-events-none absolute right-3 top-2 z-10 rounded-full px-2 py-0.5 text-[11px] font-medium shadow-sm ${
+        hover.ok ? 'bg-sky-600 text-white' : 'bg-red-50 text-red-700 ring-1 ring-red-200'
+      }`}
+    >
+      {hover.text}
+    </span>
+  );
+  const heading = (cls: string) =>
+    edit && edit.renaming === b.key ? (
+      <TitleInput
+        initial={title}
+        onDone={(v) => {
+          if (v !== null && v !== title) edit.rename(b.key, v);
+          edit.setRenaming(null);
+        }}
+      />
+    ) : (
+      <h2 className={`flex min-w-0 items-center gap-2 ${cls}`}>
+        <span className="truncate">{title}</span>
+        {b.kind === 'gruppe' && (
+          <span className="rounded bg-neutral-200/70 px-1 py-px text-[10px] font-semibold tracking-wider text-neutral-500">GRUPPE</span>
+        )}
+        {editing && edit && (
+          <>
+            <button
+              type="button"
+              data-rename={b.key}
+              title="Bereich umbenennen"
+              className="pointer-events-auto inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-neutral-400 hover:bg-neutral-100 hover:text-neutral-700"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={() => edit.setRenaming(b.key)}
+            >
+              <PencilIcon className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              data-bereich-settings={b.key}
+              title="Einstellungen, verschieben, entfernen"
+              aria-label="Einstellungen des Bereichs"
+              className="pointer-events-auto inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-neutral-400 hover:bg-neutral-100 hover:text-neutral-700"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => edit.settings(b.key, e.currentTarget.getBoundingClientRect())}
+            >
+              <MoreIcon className="h-4 w-4" />
+            </button>
+          </>
+        )}
+      </h2>
+    );
+  const body = (padding: string) => (
+    <div
+      className={`${padding} ${fixed ? 'min-h-0 flex-1' : ''} ${editing ? `pointer-events-none ${fixed ? 'overflow-hidden' : ''}` : fixed ? 'overflow-y-auto' : ''}`}
+      data-fit-scroll={fixed || undefined}
+    >
+      {children}
+    </div>
+  );
   if (inGroup) {
     return (
-      <div className={`flex min-w-0 flex-1 flex-col ${fixed ? 'min-h-0' : ''}`} data-bereich={b.key}>
+      <div
+        {...dropProps}
+        className={`relative -m-1.5 flex min-w-0 flex-1 flex-col rounded-xl p-1.5 ${fixed ? 'min-h-0' : ''} ${ring}`}
+        data-bereich={b.key}
+      >
+        {hint}
         <div className="mb-2 flex items-center justify-between gap-2">
-          <h3 className="truncate text-xs font-semibold uppercase tracking-wide text-neutral-400">{title}</h3>
-          <div className="flex items-center gap-1">{controls}</div>
+          {heading('text-xs font-semibold uppercase tracking-wide text-neutral-400')}
+          {!editing && <div className="flex items-center gap-1">{controls}</div>}
         </div>
-        <div className={fixed ? 'min-h-0 flex-1 overflow-y-auto' : ''} data-fit-scroll={fixed || undefined}>
-          {children}
-        </div>
+        {body('')}
       </div>
     );
   }
   return (
     <section
+      {...dropProps}
       data-bereich={b.key}
-      className={`flex flex-col rounded-2xl shadow-sm ring-1 ring-black/5 ${b.kind === 'gruppe' ? 'bg-neutral-50' : 'bg-white'} ${
+      className={`relative flex flex-col rounded-2xl shadow-sm ring-1 ring-black/5 ${b.kind === 'gruppe' ? 'bg-neutral-50' : 'bg-white'} ${
         fixed ? 'h-full' : ''
-      }`}
+      } ${ring}`}
     >
+      {hint}
       <div className="flex items-center justify-between gap-2 px-4 pb-2 pt-3">
-        <h2 className="flex min-w-0 items-center gap-2 text-sm font-semibold uppercase tracking-wide text-neutral-500">
-          <span className="truncate">{title}</span>
-          {b.kind === 'gruppe' && (
-            <span className="rounded bg-neutral-200/70 px-1 py-px text-[10px] font-semibold tracking-wider text-neutral-500">
-              GRUPPE
-            </span>
-          )}
-        </h2>
-        <div className="flex shrink-0 items-center gap-1">{controls}</div>
+        {heading('text-sm font-semibold uppercase tracking-wide text-neutral-500')}
+        {!editing && <div className="flex shrink-0 items-center gap-1">{controls}</div>}
       </div>
-      <div className={`px-4 pb-3 ${fixed ? 'min-h-0 flex-1 overflow-y-auto' : ''}`} data-fit-scroll={fixed || undefined}>
-        {children}
-      </div>
+      {body('px-4 pb-3')}
     </section>
+  );
+}
+
+function TitleInput({ initial, onDone }: { initial: string; onDone: (v: string | null) => void }) {
+  const [v, setV] = useState(initial);
+  return (
+    <input
+      autoFocus
+      value={v}
+      data-title-input
+      onFocus={(e) => e.currentTarget.select()}
+      onPointerDown={(e) => e.stopPropagation()}
+      onChange={(e) => setV(e.target.value)}
+      onBlur={() => onDone(v.trim() || null)}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') e.currentTarget.blur();
+        if (e.key === 'Escape') {
+          e.stopPropagation();
+          onDone(null);
+        }
+      }}
+      className="pointer-events-auto min-w-0 flex-1 rounded-md bg-white px-1.5 py-0.5 text-sm font-semibold uppercase tracking-wide text-neutral-700 outline-none ring-2 ring-sky-400"
+    />
   );
 }
 
@@ -180,13 +276,14 @@ function useBereichRows<K extends ContentKind>(kind: K, { b, page, layout }: Ber
 }
 
 function Aufgaben(props: BereichProps) {
-  const { b, page, tree, inGroup } = props;
+  const { b, page, tree, inGroup, auto } = props;
   const columns = useTaskColumns();
   const chip = usePageChip(tree);
+  const drop = useBereichDrop(tree, page, b);
   const { own, rolledUp } = useBereichRows('aufgaben', props);
   const tasks = useMemo(() => [...own, ...rolledUp], [own, rolledUp]);
   return (
-    <Frame b={b} inGroup={inGroup} title={bereichTitle(b, [...tree.types.values()])} controls={<RollupToggle {...props} />}>
+    <Frame b={b} inGroup={inGroup} auto={auto} drop={drop} title={bereichTitle(b, [...tree.types.values()])} controls={<RollupToggle {...props} />}>
       {/* The table brings its own horizontal padding; the card's would double it. */}
       <div className={inGroup ? '' : '-mx-4'}>
         <TaskTable
@@ -201,7 +298,8 @@ function Aufgaben(props: BereichProps) {
 }
 
 function Termine(props: BereichProps) {
-  const { b, page, tree, inGroup } = props;
+  const { b, page, tree, inGroup, auto } = props;
+  const drop = useBereichDrop(tree, page, b);
   const eventTypes = useEventTypeOptions();
   const chip = usePageChip(tree);
   const [creating, setCreating] = useState(false);
@@ -215,6 +313,8 @@ function Termine(props: BereichProps) {
     <Frame
       b={b}
       inGroup={inGroup}
+      auto={auto}
+      drop={drop}
       title={bereichTitle(b, [...tree.types.values()])}
       controls={
         <>
@@ -237,7 +337,8 @@ function Termine(props: BereichProps) {
 }
 
 function Kontakte(props: BereichProps) {
-  const { b, page, tree, inGroup } = props;
+  const { b, page, tree, inGroup, auto } = props;
+  const drop = useBereichDrop(tree, page, b);
   const chip = usePageChip(tree);
   const [creating, setCreating] = useState(false);
   const { own, rolledUp } = useBereichRows('kontakte', props);
@@ -245,6 +346,8 @@ function Kontakte(props: BereichProps) {
     <Frame
       b={b}
       inGroup={inGroup}
+      auto={auto}
+      drop={drop}
       title={bereichTitle(b, [...tree.types.values()])}
       controls={
         <>
@@ -266,7 +369,8 @@ function Kontakte(props: BereichProps) {
 }
 
 function Links(props: BereichProps) {
-  const { b, page, tree, inGroup } = props;
+  const { b, page, tree, inGroup, auto } = props;
+  const drop = useBereichDrop(tree, page, b);
   const chip = usePageChip(tree);
   const [creating, setCreating] = useState(false);
   const { own, rolledUp } = useBereichRows('links', props);
@@ -274,6 +378,8 @@ function Links(props: BereichProps) {
     <Frame
       b={b}
       inGroup={inGroup}
+      auto={auto}
+      drop={drop}
       title={bereichTitle(b, [...tree.types.values()])}
       controls={
         <>
@@ -298,13 +404,13 @@ function Links(props: BereichProps) {
  * A Notiz: the `texts` row keyed by this Bereich. The first save creates it (the server refuses a
  * text for a Notiz the layout lacks), every later one patches it with undo.
  */
-function Notiz({ b, page, tree, inGroup }: BereichProps) {
+function Notiz({ b, page, tree, inGroup, auto }: BereichProps) {
   const { data: texts = [] } = usePageTexts(page.id);
   const undoablePatch = useUndoablePatch();
   const invalidate = useInvalidateAll();
   const row = texts.find((t) => t.bereich_key === b.key);
   return (
-    <Frame b={b} inGroup={inGroup} title={bereichTitle(b, [...tree.types.values()])}>
+    <Frame b={b} inGroup={inGroup} auto={auto} title={bereichTitle(b, [...tree.types.values()])}>
       {/* The rendered text sits in a padded box; pull it back so it lines up with the heading. */}
       <div className={row?.body ? '-mx-3' : ''}>
         <InlineNotes
@@ -344,9 +450,11 @@ function FilterChip({ active, onClick, children }: { active: boolean; onClick: (
  * type *keys*. Every number on a card is the server's (`cards` of `/api/dashboard`).
  */
 function Unterseiten(props: BereichProps) {
-  const { b, page, layout, tree, inGroup, onNewPage } = props;
+  const { b, page, layout, tree, inGroup, auto, onNewPage } = props;
   const go = useGoToPage(tree);
   const setConfig = useSetConfig(page, layout);
+  const pageDrop = usePageDrop(tree);
+  const hover = useDropHover();
   const { data } = useDashboard(page.id, false);
   const rollup = !!b.config?.rollup;
   const real = rollup ? descendants(tree, page.id) : (tree.children.get(page.id) ?? []);
@@ -366,7 +474,7 @@ function Unterseiten(props: BereichProps) {
   const setFilter = (keys: string[]) => void setConfig(b.key, { ...b.config, typeFilter: keys });
 
   return (
-    <Frame b={b} inGroup={inGroup} title={bereichTitle(b, [...tree.types.values()])} controls={<RollupToggle {...props} />}>
+    <Frame b={b} inGroup={inGroup} auto={auto} title={bereichTitle(b, [...tree.types.values()])} controls={<RollupToggle {...props} />}>
       {present.length > 1 && (
         <div className="mb-2.5 flex flex-wrap gap-1">
           <FilterChip active={filter.length === 0} onClick={() => setFilter([])}>
@@ -405,6 +513,8 @@ function Unterseiten(props: BereichProps) {
               alias={!realIds.has(p.id)}
               stats={data?.cards[String(p.id)]}
               onGo={go}
+              dropProps={pageDrop(p)}
+              hover={hover?.pageId === p.id && !hover.bereichKey ? hover : null}
             />
           ))}
         </div>
@@ -421,10 +531,14 @@ function SubpageCard({
   alias,
   stats,
   onGo,
+  dropProps,
+  hover,
 }: {
   tree: PageTree;
   page: TreePage;
   from: ID;
+  dropProps: Record<string, unknown>;
+  hover: DropHover | null;
   showPath: boolean;
   /** Shown here by reference — it lives somewhere else. */
   alias: boolean;
@@ -433,6 +547,7 @@ function SubpageCard({
 }) {
   const type = tree.types.get(page.type_id);
   const color = pageColor(tree, page);
+  const ring = hover ? (hover.ok ? 'ring-2 ring-sky-500' : 'ring-2 ring-red-300') : alias ? 'ring-1 ring-black/10' : 'ring-1 ring-black/5';
   const path = pathTo(tree, page.id);
   const between = path.slice(path.findIndex((p) => p.id === from) + 1, -1);
   const home = page.parent_id === null ? undefined : tree.byId.get(page.parent_id);
@@ -443,9 +558,9 @@ function SubpageCard({
       onClick={() => onGo(page.id)}
       data-subpage-card={page.id}
       data-alias={alias || undefined}
-      className={`group flex flex-col overflow-hidden rounded-xl bg-white text-left shadow-sm ring-1 transition hover:-translate-y-px hover:shadow-md ${
-        alias ? 'ring-black/10' : 'ring-black/5'
-      }`}
+      {...dropProps}
+      title={hover?.text}
+      className={`group flex flex-col overflow-hidden rounded-xl bg-white text-left shadow-sm transition hover:-translate-y-px hover:shadow-md ${ring}`}
     >
       <div
         className="h-1.5 w-full shrink-0"
@@ -494,7 +609,7 @@ function SubpageCard({
 
 /** Overdue and due-soon open tasks — the server's list, in its order; read-only, linking to the page. */
 function Aufmerksamkeit(props: BereichProps) {
-  const { b, page, tree, inGroup } = props;
+  const { b, page, tree, inGroup, auto } = props;
   const { data } = useDashboard(page.id, !!b.config?.rollup);
   const [expanded, setExpanded] = useState(false);
   const items = data?.attention ?? [];
@@ -502,7 +617,7 @@ function Aufmerksamkeit(props: BereichProps) {
   const fit = useFitCount<HTMLUListElement>(PREVIEW_ROWS, cappable && !expanded);
   const shown = items.slice(0, fit.limit);
   return (
-    <Frame b={b} inGroup={inGroup} title={bereichTitle(b, [...tree.types.values()])} controls={<RollupToggle {...props} />}>
+    <Frame b={b} inGroup={inGroup} auto={auto} title={bereichTitle(b, [...tree.types.values()])} controls={<RollupToggle {...props} />}>
       {!data ? null : items.length === 0 ? (
         <EmptyLine>Nichts Dringendes.</EmptyLine>
       ) : (
@@ -540,10 +655,10 @@ function Aufmerksamkeit(props: BereichProps) {
 }
 
 function Statistik(props: BereichProps) {
-  const { b, page, tree, inGroup } = props;
+  const { b, page, tree, inGroup, auto } = props;
   const { data } = useDashboard(page.id, !!b.config?.rollup);
   return (
-    <Frame b={b} inGroup={inGroup} title={bereichTitle(b, [...tree.types.values()])} controls={<RollupToggle {...props} />}>
+    <Frame b={b} inGroup={inGroup} auto={auto} title={bereichTitle(b, [...tree.types.values()])} controls={<RollupToggle {...props} />}>
       {data && <TaskStatChips stats={data.stats} variant="tiles" />}
     </Frame>
   );
@@ -551,28 +666,101 @@ function Statistik(props: BereichProps) {
 
 /** A Gruppe: its children side by side when there is room, else stacked. */
 function Gruppe(props: BereichProps) {
-  const { b, width, tree } = props;
-  const children = [...(b.children ?? [])].sort((x, y) => x.y - y.y || x.x - y.x);
-  const row = width >= 560;
+  const { b, width, tree, auto } = props;
   return (
-    <Frame b={b} title={bereichTitle(b, [...tree.types.values()])}>
-      {children.length === 0 ? (
-        <EmptyLine>Leere Gruppe.</EmptyLine>
-      ) : (
-        <div className={`flex gap-4 ${row ? 'flex-row' : 'flex-col'} ${b.h !== undefined ? 'h-full' : ''}`}>
-          {children.map((c, i) => (
-            <div
-              key={c.key}
-              data-group-child={c.key}
-              className={`flex min-w-0 flex-1 flex-col ${
-                i > 0 ? (row ? 'border-l border-neutral-200 pl-4' : 'border-t border-neutral-200 pt-3') : ''
-              }`}
-            >
-              <BereichView {...props} b={c} width={row ? width / children.length : width} inGroup />
-            </div>
-          ))}
-        </div>
-      )}
+    <Frame b={b} auto={auto} title={bereichTitle(b, [...tree.types.values()])}>
+      <GroupBody b={b} width={width} auto={auto ?? b.h === undefined} renderChild={(c, w) => <BereichView {...props} b={c} width={w} auto inGroup />} />
     </Frame>
+  );
+}
+
+/**
+ * A Gruppe's children, side by side from `GROUP_ROW_MIN` on, else stacked — shared by pages and the
+ * type editor's template. While arranging each child can be lifted out (the grid takes over the
+ * gesture) or removed, „+ in Gruppe" adds one, and a Bereich hovering the Gruppe shows its slot.
+ */
+export function GroupBody({
+  b,
+  width,
+  auto,
+  renderChild,
+}: {
+  b: Bereich;
+  width: number;
+  auto: boolean;
+  renderChild: (c: Bereich, width: number) => ReactNode;
+}) {
+  const grid = useGridCtx();
+  const edit = useEditCtx();
+  const editing = !!edit?.editing;
+  const children = readingOrder(b.children ?? []).filter((c) => c.key !== grid?.hiddenChild);
+  const row = width >= GROUP_ROW_MIN;
+  const drop = grid?.groupDrop?.groupKey === b.key ? grid.groupDrop : null;
+  const bar = (where: 'before' | 'after') => (
+    <span
+      data-group-insert
+      className={`pointer-events-none absolute z-20 rounded-full ${drop?.full ? 'bg-red-400' : 'bg-sky-500'} ${
+        row
+          ? `bottom-0 top-0 w-1 ${where === 'before' ? '-left-[10px]' : '-right-[10px]'}`
+          : `left-0 right-0 h-1 ${where === 'before' ? '-top-2.5' : '-bottom-2'}`
+      }`}
+    />
+  );
+  const addButton = editing && edit && (b.children ?? []).length < GROUP_MAX && !drop && (
+    <button
+      type="button"
+      data-add-to-group={b.key}
+      className="pointer-events-auto inline-flex shrink-0 items-center justify-center gap-1 self-stretch rounded-xl border-2 border-dashed border-neutral-300 px-3 py-2 text-xs font-medium text-neutral-500 hover:border-neutral-400 hover:text-neutral-700"
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={() => edit.addToGroup(b.key)}
+    >
+      <PlusIcon className="h-3.5 w-3.5" /> in Gruppe
+    </button>
+  );
+  if (children.length === 0) {
+    return (
+      <div
+        className={`flex h-full min-h-20 flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed text-sm ${
+          drop ? 'border-sky-400 bg-sky-50 text-sky-700' : 'border-neutral-200 text-neutral-400'
+        }`}
+      >
+        {drop ? 'Hier ablegen' : 'Leere Gruppe'}
+        {!drop && (
+          <span className="text-xs">{editing ? 'Einen Bereich hierher ziehen oder „+ in Gruppe"' : 'Im Bearbeiten-Modus Bereiche hineinziehen'}</span>
+        )}
+        {addButton}
+      </div>
+    );
+  }
+  return (
+    <div className={`flex gap-4 ${row ? 'flex-row' : 'flex-col'} ${auto ? '' : 'h-full'}`}>
+      {children.map((c, i) => (
+        <div
+          key={c.key}
+          data-group-child={c.key}
+          className={`relative flex min-w-0 flex-1 flex-col ${auto ? '' : 'min-h-0'} ${
+            i > 0 ? (row ? 'border-l border-neutral-200 pl-4' : 'border-t border-neutral-200 pt-3') : ''
+          } ${editing ? 'pointer-events-auto cursor-grab rounded-lg outline-1 outline-offset-4 outline-neutral-300 hover:outline-dashed' : ''}`}
+          onPointerDown={editing && grid ? (e) => grid.beginChild(e, b.key, c.key) : undefined}
+        >
+          {drop && drop.index === i && bar('before')}
+          {drop && drop.index === children.length && i === children.length - 1 && bar('after')}
+          {editing && edit && (
+            <button
+              type="button"
+              data-remove-child={c.key}
+              title="Aus der Gruppe entfernen"
+              className="pointer-events-auto absolute -left-1 -top-1 z-10 inline-flex h-4 w-4 items-center justify-center rounded-full bg-neutral-400 text-white hover:bg-red-600"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={() => edit.removeChild(b.key, c.key)}
+            >
+              <span className="block h-0.5 w-2 rounded bg-white" />
+            </button>
+          )}
+          {renderChild(c, row ? width / children.length : width)}
+        </div>
+      ))}
+      {addButton}
+    </div>
   );
 }

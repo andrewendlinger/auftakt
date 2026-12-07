@@ -1,0 +1,226 @@
+import type { ContentKind, ID, TreePage } from '../../api/types';
+import { effectiveLayout, useMoveBereich, useMoveItem, useMovePage, usePageRefs } from '../../hooks';
+import { withoutKey } from '../../lib/arrange';
+import { bereichTitle, flatBereiche } from '../../lib/bereiche';
+import type { PageTree } from '../../lib/pageTree';
+import { moveRefusal, refRefusal } from '../../lib/treeMoves';
+import type { ItemMoveRequest } from './arrangeCtx';
+import { MenuItem, MenuSeparator, PagePicker, Panel, type SubTarget } from './ArrangeDialogs';
+import { useGoToPage } from './atoms';
+
+/** Every move the drags make, as a picker — the keyboard and menu path (SPEC: no gesture-only action). */
+export type MovePick =
+  | { kind: 'move-page'; pageId: ID }
+  | { kind: 'also-under'; pageId: ID }
+  | { kind: 'show-here'; underId: ID }
+  | { kind: 'move-bereich'; pageId: ID; key: string }
+  | { kind: 'move-item'; req: ItemMoveRequest };
+
+const KIND_OF_ITEM: Record<ItemMoveRequest['what']['kind'], ContentKind> = {
+  task: 'aufgaben',
+  event: 'termine',
+  contact: 'kontakte',
+  link: 'links',
+};
+
+export function MovePicker({ tree, pick, onClose }: { tree: PageTree; pick: MovePick; onClose: () => void }) {
+  const movePage = useMovePage();
+  const refs = usePageRefs();
+  const moveBereich = useMoveBereich();
+  const moveItem = useMoveItem();
+  const name = (id: ID) => tree.byId.get(id)?.name ?? '';
+  const types = [...tree.types.values()];
+  const layoutOf = (p: TreePage) => effectiveLayout(p, tree.types.get(p.type_id));
+  const done = (run: Promise<unknown>) => {
+    onClose();
+    void run;
+  };
+
+  switch (pick.kind) {
+    case 'move-page': {
+      const page = tree.byId.get(pick.pageId);
+      if (!page) return null;
+      return (
+        <PagePicker
+          tree={tree}
+          title={`„${page.name}“ verschieben nach …`}
+          intro="Die Seite kommt mit allem darunter als letzte Unterseite dorthin."
+          disabledReason={(p) => moveRefusal(tree, page.id, p.id) ?? (p.id === page.parent_id ? 'liegt schon hier' : null)}
+          onPick={(to) =>
+            done(
+              movePage(
+                page.id,
+                { parent_id: to, index: (tree.children.get(to) ?? []).filter((c) => c.id !== page.id).length },
+                `„${page.name}“ liegt jetzt unter „${name(to)}“`,
+              ),
+            )
+          }
+          onClose={onClose}
+        />
+      );
+    }
+    case 'also-under': {
+      const page = tree.byId.get(pick.pageId);
+      if (!page) return null;
+      return (
+        <PagePicker
+          tree={tree}
+          title={`„${page.name}“ auch zeigen unter …`}
+          intro="Ein Verweis — die Seite bleibt, wo sie ist, und erscheint zusätzlich dort."
+          disabledReason={(p) => refRefusal(tree, page.id, p.id)}
+          onPick={(under) => done(refs.add(page.id, under, `„${page.name}“ erscheint jetzt auch unter „${name(under)}“`))}
+          onClose={onClose}
+        />
+      );
+    }
+    case 'show-here': {
+      const under = tree.byId.get(pick.underId);
+      if (!under) return null;
+      return (
+        <PagePicker
+          tree={tree}
+          title={`Unter „${under.name}“ auch zeigen …`}
+          intro="Eine Seite, die woanders liegt, erscheint zusätzlich hier — sie bleibt, wo sie ist."
+          disabledReason={(p) => refRefusal(tree, p.id, under.id)}
+          onPick={(id) => done(refs.add(id, under.id, `„${name(id)}“ erscheint jetzt auch unter „${under.name}“`))}
+          onClose={onClose}
+        />
+      );
+    }
+    case 'move-bereich': {
+      const page = tree.byId.get(pick.pageId);
+      const layout = page ? layoutOf(page) : [];
+      const b = flatBereiche(layout).find((x) => x.key === pick.key);
+      if (!page || !b) return null;
+      const title = bereichTitle(b, types);
+      return (
+        <PagePicker
+          tree={tree}
+          title={`„${title}“ verschieben nach …`}
+          intro="Der Bereich kommt mit allen Einträgen ans Ende der anderen Seite."
+          disabledReason={(p) => (p.id === page.id ? 'ist schon hier' : null)}
+          onPick={(to) => done(moveBereich(page.id, b.key, to, `„${title}“ verschoben nach „${name(to)}“`, withoutKey(layout, b.key)))}
+          onClose={onClose}
+        />
+      );
+    }
+    case 'move-item': {
+      const { req } = pick;
+      const kind = KIND_OF_ITEM[req.what.kind];
+      const listsOf = (p: TreePage) => flatBereiche(layoutOf(p)).filter((b) => b.kind === kind);
+      const subTargets = (p: TreePage): SubTarget[] => {
+        const lists = listsOf(p);
+        if (lists.length < 2) return [];
+        return lists.map((b) => ({
+          key: b.key,
+          label: bereichTitle(b, types),
+          reason:
+            p.id === req.page_id
+              ? b.key === req.bereich_key
+                ? 'liegt schon hier'
+                : req.sub
+                  ? 'bleibt bei ihrer Aufgabe'
+                  : null
+              : null,
+        }));
+      };
+      return (
+        <PagePicker
+          tree={tree}
+          title={`„${req.label}“ verschieben nach …`}
+          intro={req.sub ? 'Eine Unteraufgabe wird auf einer anderen Seite zur eigenen Aufgabe.' : undefined}
+          disabledReason={(p) => (p.id === req.page_id && listsOf(p).length < 2 ? 'liegt schon hier' : null)}
+          subTargets={subTargets}
+          onPick={(to, key) => done(moveItem(req.what, req.page_id, { page_id: to, key }, `„${req.label}“ verschoben nach „${name(to)}“`))}
+          onClose={onClose}
+        />
+      );
+    }
+  }
+}
+
+/** A page's „⋯" and right-click menu — in the page bar and on every sidebar row. */
+export function PageMenu({
+  tree,
+  pageId,
+  anchor,
+  onPick,
+  onClose,
+}: {
+  tree: PageTree;
+  pageId: ID;
+  anchor: DOMRect;
+  onPick: (pick: MovePick) => void;
+  onClose: () => void;
+}) {
+  const page = tree.byId.get(pageId);
+  if (!page) return null;
+  const isRoot = page.parent_id === null;
+  const pick = (p: MovePick) => {
+    onClose();
+    onPick(p);
+  };
+  return (
+    <Panel anchor={anchor} onClose={onClose} label="page-menu" width={260}>
+      <div className="truncate px-2.5 pb-1 pt-1.5 text-xs font-medium text-neutral-500">{page.name}</div>
+      <MenuItem tag="move-to" disabled={isRoot} hint="Ein anderes Zuhause im Seitenbaum" onClick={() => pick({ kind: 'move-page', pageId })}>
+        Verschieben nach …
+      </MenuItem>
+      <MenuSeparator />
+      <MenuItem tag="show-here" hint={`Eine andere Seite zusätzlich unter „${page.name}“ zeigen`} onClick={() => pick({ kind: 'show-here', underId: pageId })}>
+        Hier auch zeigen …
+      </MenuItem>
+      <MenuItem tag="also-under" disabled={isRoot} hint="Ein Verweis — die Seite bleibt, wo sie ist" onClick={() => pick({ kind: 'also-under', pageId })}>
+        Auch zeigen unter …
+      </MenuItem>
+    </Panel>
+  );
+}
+
+/** A reference row's menu: open the real page, or remove just the reference. */
+export function RefMenu({
+  tree,
+  pageId,
+  underId,
+  anchor,
+  onClose,
+}: {
+  tree: PageTree;
+  pageId: ID;
+  underId: ID;
+  anchor: DOMRect;
+  onClose: () => void;
+}) {
+  const go = useGoToPage(tree);
+  const refs = usePageRefs();
+  const page = tree.byId.get(pageId);
+  const home = page?.parent_id == null ? undefined : tree.byId.get(page.parent_id);
+  const under = tree.byId.get(underId);
+  if (!page) return null;
+  return (
+    <Panel anchor={anchor} onClose={onClose} label="ref-menu" width={260}>
+      <div className="truncate px-2.5 pb-1 pt-1.5 text-xs font-medium text-neutral-500">Verweis auf „{page.name}“</div>
+      <MenuItem
+        tag="open"
+        hint={home ? `Liegt unter „${home.name}“` : undefined}
+        onClick={() => {
+          onClose();
+          go(pageId);
+        }}
+      >
+        Original öffnen
+      </MenuItem>
+      <MenuSeparator />
+      <MenuItem
+        tag="remove-ref"
+        hint="Die Seite selbst bleibt unverändert"
+        onClick={() => {
+          onClose();
+          void refs.remove(pageId, underId, `„${page.name}“ erscheint nicht mehr unter „${under?.name ?? ''}“`);
+        }}
+      >
+        Verweis entfernen
+      </MenuItem>
+    </Panel>
+  );
+}
