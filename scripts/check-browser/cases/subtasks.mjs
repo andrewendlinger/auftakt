@@ -1,7 +1,14 @@
-/** W–Z · the task tree */
+/**
+ * W–Z · the task tree — on the page tree's task tables (`#/p/:id`), the Papierkorb on its own page.
+ *
+ * Changed, not retired: a subtask now carries „Verschieben" (a move to another page makes it a
+ * task of its own there, M4-B), so X's „no Verschieben on a subtask" became „Verschieben, and the
+ * picker says what it does"; Z's „only a real parent moves" became „every row moves, only a real
+ * parent takes children". Z runs wholly in the clone, which carries the orphan (F1).
+ */
 
 import { sleep } from '../../lib/wait.mjs';
-import { gone, open, pin, ready, shown, topDialog, until } from '../browser.mjs';
+import { gone, gotoPage, menuItem, open, openRowMove, pageView, pin, ready, shown, topDialog, until } from '../browser.mjs';
 import { API, RUN, UI } from '../config.mjs';
 import { check } from '../report.mjs';
 import { api, scoped, send } from '../stack.mjs';
@@ -20,8 +27,8 @@ export async function runSubtasks(fixtures) {
   //
   // Three handles carry all of it. `tbody[data-group-id]` is one top-level task with everything
   // folded under it, `tr[data-task-id]` a row, and `data-depth` its **render position** — not
-  // `parent_id`, which is the distinction the orphan case exists for. A project page's first
-  // `<tbody>` is the Besetzung grid and has none of them, so nothing here counts `tbody` alone.
+  // `parent_id`, which is the distinction the orphan case exists for. A page may hold other tables
+  // (Besetzung, Termine), so nothing here counts `tbody` alone.
 
   /** One group's rows, as `id@depth` — the composer has neither attribute and reads `+@`. */
   const treeRows = (page, id) =>
@@ -48,6 +55,8 @@ export async function runSubtasks(fixtures) {
   const counter = (page, id) =>
     page.locator(`tr[data-task-id="${id}"] button[title*="Unteraufgaben erledigt"]`);
   const rowButton = (page, id, title) => page.locator(`tr[data-task-id="${id}"] button[title="${title}"]`);
+  /** The row's „Verschieben …" — by attribute, because its title depends on whether other seasons exist. */
+  const moveButton = (page, id) => page.locator(`tr[data-task-id="${id}"] [data-move-row]`);
   /** The 12 px elbow, i.e. „this row is drawn as somebody's child". A leaf and an orphan have none. */
   const elbows = (page, id) => page.locator(`tr[data-task-id="${id}"] td:first-child span.h-px`).count();
   /**
@@ -56,6 +65,7 @@ export async function runSubtasks(fixtures) {
    * remaining cases away with it.
    */
   const textOf = (locator) => locator.first().innerText().catch(() => '');
+  Object.assign(fixtures, { textOf });
   /**
    * The chevron's rotation, polled — and read off `rotate`, not off `transform`.
    *
@@ -79,11 +89,11 @@ export async function runSubtasks(fixtures) {
   // ======================================================================== W · fold and unfold
   //
   // Read-only, and deliberately against the demo's own season: the tree here is `server/src/
-  // demo.ts`'s showcase (task 1 with children 2, 3 coloured and 4 done) and folding writes
-  // nothing at all, so there is nothing for a copy to protect.
+  // demo.ts`'s showcase (task 1 with children 2, 3 coloured and 4 done, on page 1) and folding
+  // writes nothing at all, so there is nothing for a clone to protect.
   console.log('\nW · Unteraufgaben auf- und zuklappen');
-  const w = await open(context, '/dashboard');
-  await pin(w, HOME, '/project/1');
+  const w = await open(context, '/');
+  await pin(w, HOME, '/p/1');
 
   // Every first read of a table is polled, never sampled: `ready()` also resolves from
   // `BootReady`'s unconditional 700 ms budget, so a one-shot `count()` taken there reads an empty
@@ -156,12 +166,11 @@ export async function runSubtasks(fixtures) {
 
   // ======================================================================== X · a new subtask
   //
-  // In a copy from here on: everything below writes. The copy keeps every row id, so the demo's
-  // tree facts hold inside it — except the orphan, which no copy can carry (see case Z).
+  // In the clone from here on: everything below writes, and the clone keeps every row id.
   console.log('\nX · Eine Unteraufgabe anlegen');
   const SUB = scoped(subtree.id);
-  const x = await open(context, '/dashboard');
-  await pin(x, subtree.id, '/project/8');
+  const x = await open(context, '/');
+  await pin(x, subtree.id, '/p/8');
   const composer = x.locator('input[placeholder^="Neue Unteraufgabe"]');
 
   // The row first, then what it does *not* carry: `ready()` also resolves from `BootReady`'s
@@ -178,12 +187,12 @@ export async function runSubtasks(fixtures) {
 
   // Typed *first*: an Escape on an empty composer is discarded by every conceivable build, so the
   // assertion that it writes nothing would hold against one that commits on close as well.
-  const beforeAdd = (await api(SUB('/tasks?project_id=8'))).length;
+  const beforeAdd = (await api(SUB('/tasks?page_id=8'))).length;
   const abandoned = `Verworfen ${RUN}`;
   await composer.fill(abandoned);
   await x.keyboard.press('Escape');
   check('Escape schließt ihn wieder', await gone(composer));
-  const afterEscape = await api(SUB('/tasks?project_id=8'));
+  const afterEscape = await api(SUB('/tasks?page_id=8'));
   check(
     '…und wirft weg, was darin stand, statt es anzulegen',
     afterEscape.length === beforeAdd && !afterEscape.some((t) => t.title === abandoned),
@@ -197,14 +206,11 @@ export async function runSubtasks(fixtures) {
     await composer.press('Enter');
   }
   const kid = await until(
-    () => api(SUB('/tasks?project_id=8')).then((rows) => rows.find((t) => t.title === kidTitle)),
+    () => api(SUB('/tasks?page_id=8')).then((rows) => rows.find((t) => t.title === kidTitle)),
     (t) => !!t,
   );
   check('Enter legt die Unteraufgabe an', !!kid, kid ? `#${kid.id}` : 'nicht gefunden');
-  // The server cannot know where a subtask belongs: the composer sends the parent's own scope,
-  // so a child created on a project page lands in that project's list rather than in the
-  // season-wide „Festival" one.
-  check('…unter ihrem Elterntask und in dessen Liste', kid?.parent_id === 31 && kid?.project_id === 8, `parent ${kid?.parent_id}, Projekt ${kid?.project_id}`);
+  check('…unter ihrem Elterntask und auf dessen Seite', kid?.parent_id === 31 && kid?.page_id === 8, `parent ${kid?.parent_id}, Seite ${kid?.page_id}`);
   // The POST resolves a query before the row does — `onAdded` invalidates and the table re-renders
   // on the refetch — so the row is a wait, not a read taken the moment the API knows about it.
   const grown = await until(() => treeRows(x, 31), (r) => r.length === 3, 8000);
@@ -217,10 +223,34 @@ export async function runSubtasks(fixtures) {
   // two tests apart.
   const kidId = kid?.id ?? -1;
   check('eine Unteraufgabe bekommt selbst keine Unteraufgaben angeboten', !!kid && (await rowButton(x, kidId, 'Unteraufgabe hinzufügen').count()) === 0);
-  check('…und auch kein „Verschieben“: sie reist mit ihrem Elterntask', !!kid && (await rowButton(x, kidId, 'Verschieben').count()) === 0);
 
   await x.keyboard.press('Escape');
   await gone(composer);
+  // Moves go top-level (M4-B): the picker has to say so before the user picks, and its own page
+  // is refused, because there the subtask already is where it belongs.
+  const kidPanel = kid ? await openRowMove(x, x.locator(`tr[data-task-id="${kidId}"]`)) : null;
+  const kidPicking = kidPanel ? await menuItem(kidPanel, 'move-to').click().then(() => true, () => false) : false;
+  const kidPicker = x.locator('[data-page-picker]');
+  const kidPickerUp = kidPicking && (await shown(kidPicker));
+  const kidIntro = kidPickerUp ? await textOf(topDialog(x)) : '';
+  const kidHere = x.locator('[data-pick-page="8"]');
+  const kidHereWhy = kidPickerUp ? await textOf(kidHere) : '';
+  const kidHereShut = kidPickerUp && (await kidHere.isDisabled().catch(() => false));
+  const kidElsewhereOpen = kidPickerUp && (await x.locator('[data-pick-page="7"]').isEnabled().catch(() => false));
+  check(
+    '…aber „Verschieben“ schon: auf einer anderen Seite wird sie zur eigenen Aufgabe, und so sagt es der Wähler (M4-B)',
+    kidPickerUp && kidIntro.includes('Eine Unteraufgabe wird auf einer anderen Seite zur eigenen Aufgabe.'),
+    kidPanel ? (kidPickerUp ? kidIntro.split('\n').slice(0, 2).join(' | ') : 'kein Wähler') : 'kein „Verschieben“',
+  );
+  check(
+    '…ihre eigene Seite ist gesperrt, eine andere wählbar',
+    kidHereShut && kidHereWhy.includes('liegt schon hier') && kidElsewhereOpen,
+    `Seite 8 ${kidHereShut ? 'gesperrt' : 'frei'} „${kidHereWhy.replace(/\s+/g, ' ').trim()}“, Seite 7 ${kidElsewhereOpen ? 'frei' : 'gesperrt'}`,
+  );
+  if (kidPickerUp) {
+    await x.keyboard.press('Escape');
+    await gone(kidPicker);
+  }
   // A composer opened into a folded group would be invisible, so `startSubtask` unfolds first.
   await chevron(x, 32).click();
   await gone(x.locator('tr[data-task-id="33"]'));
@@ -252,9 +282,7 @@ export async function runSubtasks(fixtures) {
     else await page.keyboard.press('Escape');
   };
 
-  await x.goto(`${UI}/#/project/1`);
-  await x.reload(); // a `goto` to another hash keeps data-app-ready — it says nothing about the route
-  await ready(x);
+  await gotoPage(x, 1);
   const copiedTree = await until(() => treeRows(x, 1), (r) => r.length === 4, 8000);
   check('die Kopie trägt denselben Baum', copiedTree.join(' ') === '1@0 2@1 3@1 4@1', copiedTree.join(' '));
 
@@ -288,7 +316,7 @@ export async function runSubtasks(fixtures) {
     travelled[0] === '1@0' && [...travelled.slice(1)].sort().join(' ') === '2@1 3@1 4@1',
     travelled.join(' '),
   );
-  const kidsAfterParent = (await api(SUB('/tasks?project_id=1'))).filter((t) => t.parent_id === 1);
+  const kidsAfterParent = (await api(SUB('/tasks?page_id=1'))).filter((t) => t.parent_id === 1);
   check(
     '…erledigt sie aber nicht mit',
     kidsAfterParent.some((t) => t.id === 3 && t.status !== subDone),
@@ -300,59 +328,58 @@ export async function runSubtasks(fixtures) {
   //
   // A subtask whose parent is in the Papierkorb. The rule is „never hide a task just because its
   // parent is gone", so `effectiveParent` promotes it to top level — a *render* decision, which
-  // is why the stored `parent_id` is asserted beside it.
-  //
-  // The first half runs on the demo's own season, because no copy can carry the fixture:
-  // `createSeason` drops soft-deleted rows and nulls a `parent_id` whose parent stayed behind, so
-  // in a copy task 12 is an ordinary root task that looks exactly the same on screen.
+  // is why the stored `parent_id` is asserted beside it. The clone carries the fixture (F1).
   console.log('\nZ · Die verwaiste Unteraufgabe');
-  await w.goto(`${UI}/#/project/5`);
-  await w.reload();
-  await ready(w);
+  await w.close().catch(() => {});
+  await gotoPage(x, 5);
 
-  const waise = await until(() => treeRows(w, 12), (r) => r.length === 1, 8000);
+  const waise = await until(() => treeRows(x, 12), (r) => r.length === 1, 8000);
   check('die Waise steht als eigene Gruppe auf oberster Ebene', waise.join(' ') === '12@0', waise.join(' '));
   // „It renders flat" is the absence of the elbow — and alone that passes on a build that draws
   // no connectors at all, so a real child of the same table is measured in the same breath.
   check(
     '…ohne Verbindungslinie, anders als ein echtes Kind daneben',
-    (await elbows(w, 12)) === 0 && (await elbows(w, 46)) === 1,
-    `Waise ${await elbows(w, 12)}, Kind ${await elbows(w, 46)}`,
+    (await elbows(x, 12)) === 0 && (await elbows(x, 46)) === 1,
+    `Waise ${await elbows(x, 12)}, Kind ${await elbows(x, 46)}`,
   );
-  check('…während ihr parent_id unangetastet auf den gelöschten Elterntask zeigt', (await api('/tasks/12')).parent_id === 11, String((await api('/tasks/12')).parent_id));
-  // The one row where the two tests disagree: „Verschieben" asks the render depth (TTU-30 —
-  // moving it is how the user repairs it), „Unteraufgabe hinzufügen" asks `parent_id` (TTU-15 —
-  // offering it here is how a three-level tree gets built). Both, or the swap goes unnoticed.
-  check('…sie lässt sich verschieben — so repariert man sie', (await rowButton(w, 12, 'Verschieben').count()) === 1);
-  check('…bekommt aber keine eigenen Unteraufgaben angeboten', (await rowButton(w, 12, 'Unteraufgabe hinzufügen').count()) === 0);
+  const waiseRow = await api(SUB('/tasks/12'));
+  check('…während ihr parent_id unangetastet auf den gelöschten Elterntask zeigt', waiseRow.parent_id === 11, String(waiseRow.parent_id));
+  // „Unteraufgabe hinzufügen" asks `parent_id`, not the render depth — offering it on the orphan
+  // is how a three-level tree gets built (TTU-15). Moving it is how the user repairs it (TTU-30).
+  check('…sie lässt sich verschieben — so repariert man sie', (await moveButton(x, 12).count()) === 1);
+  check('…bekommt aber keine eigenen Unteraufgaben angeboten', (await rowButton(x, 12, 'Unteraufgabe hinzufügen').count()) === 0);
+  const pairCounts = async (id) => `${await moveButton(x, id).count()}/${await rowButton(x, id, 'Unteraufgabe hinzufügen').count()}`;
+  const kidPair = await pairCounts(46);
+  const parentPair = await pairCounts(41);
   check(
-    '…und ein echtes Kind hat beides nicht, ein echter Elterntask beides',
-    (await rowButton(w, 46, 'Verschieben').count()) === 0 &&
-      (await rowButton(w, 46, 'Unteraufgabe hinzufügen').count()) === 0 &&
-      (await rowButton(w, 41, 'Verschieben').count()) === 1 &&
-      (await rowButton(w, 41, 'Unteraufgabe hinzufügen').count()) === 1,
-    `Kind ${await rowButton(w, 46, 'Verschieben').count()}/${await rowButton(w, 46, 'Unteraufgabe hinzufügen').count()}, Elterntask ${await rowButton(w, 41, 'Verschieben').count()}/${await rowButton(w, 41, 'Unteraufgabe hinzufügen').count()}`,
+    '…ein echtes Kind bekommt ebenso keine, ein echter Elterntask schon — verschieben lassen sich alle drei',
+    kidPair === '1/0' && parentPair === '1/1',
+    `Kind ${kidPair}, Elterntask ${parentPair} (Verschieben/Unteraufgabe)`,
   );
 
   // Why the pair survives at all: the parent cannot be purged while a live child references it
-  // (SDL-01), and the Papierkorb says so rather than promising a date it will not keep.
-  await w.goto(`${UI}/#/archiv`);
-  await w.reload();
-  await ready(w);
-  const parentRow = w.locator('div.divide-y > div').filter({ hasText: 'Gelöschter Elterntask' });
+  // (SDL-01), so its batch promises no date — while a younger one does. Why it may not is not on
+  // screen any more; AI2 reads the age.
+  await x.goto(`${UI}/#/papierkorb`);
+  await shown(x.locator('[data-trash-page]'));
+  const parentBatch = x.locator('li[data-batch]').filter({ hasText: 'Gelöschter Elterntask' });
+  const youngBatch = x.locator('li[data-batch]').filter({ has: x.locator('[data-purge-line]', { hasText: 'endgültig entfernt' }) });
+  const parentPurge = (await shown(parentBatch)) ? await textOf(parentBatch.locator('[data-purge-line]')) : 'keine Zeile';
+  const youngPurge = await textOf(youngBatch.locator('[data-purge-line]'));
   check(
-    'der Papierkorb erklärt, warum das Paar bleibt',
-    (await shown(parentRow)) && /bleibt, bis abhängige Einträge entfernt sind/.test(await parentRow.first().innerText()),
-    (await parentRow.first().innerText().catch(() => 'keine Zeile')).replace(/\n/g, ' | '),
+    'der Papierkorb verspricht dem Elterntask kein Datum, einem jüngeren Eintrag daneben schon',
+    parentPurge === 'wird nicht automatisch entfernt' && /^wird in .+ endgültig entfernt$/.test(youngPurge),
+    `Elterntask „${parentPurge}“, jüngerer Eintrag „${youngPurge}“`,
   );
 
   // The other half, in the copy: how the app *makes* one. The count in the dialog is the TTU-05
   // assertion — it comes from the `scope: 'all'` list, so it sees the archived child 53 that the
   // table does not, and a count taken from the rendered rows would say three.
+  await gotoPage(x, 1);
   const allTasks = x.waitForResponse((r) => r.url().includes('tasks?scope=all'), { timeout: 20_000 }).catch(() => null);
-  await x.goto(`${UI}/#/project/1`);
   await x.reload();
   await ready(x);
+  await shown(pageView(x, 1));
   await allTasks;
   const shownKids = await until(() => treeRows(x, 1), (r) => r.length === 4, 8000);
   check('die Tabelle zeigt drei Unteraufgaben', shownKids.filter((r) => r.endsWith('@1')).length === 3, shownKids.join(' '));
@@ -389,25 +416,20 @@ export async function runSubtasks(fixtures) {
   check('…ohne das Angebot, selbst welche zu bekommen', (await rowButton(x, 2, 'Unteraufgabe hinzufügen').count()) === 0 && (await rowButton(x, 3, 'Unteraufgabe hinzufügen').count()) === 0);
   check('…und mit unverändertem parent_id: die Beförderung ist Darstellung, kein Schreibvorgang', (await api(SUB('/tasks/2'))).parent_id === 1, String((await api(SUB('/tasks/2'))).parent_id));
 
-  await x.goto(`${UI}/#/archiv`);
-  await x.reload();
-  await ready(x);
-  const binnedParent = x.locator('div.divide-y > div').filter({ hasText: 'Instrumente – Anmietung und Transport' });
+  await x.goto(`${UI}/#/papierkorb`);
+  await shown(x.locator('[data-trash-page]'));
+  const binnedParent = x.locator('li[data-batch]').filter({ hasText: 'Instrumente – Anmietung und Transport' });
   // Asserted rather than merely guarded: without this the missing row is silent here and surfaces
   // ten seconds later as „the children were not re-nested", which is a different bug.
   const parentInBin = check('der gelöschte Elterntask liegt im Papierkorb', await shown(binnedParent));
-  if (parentInBin) await binnedParent.getByRole('button', { name: 'Wiederherstellen' }).first().click();
+  if (parentInBin) await binnedParent.locator('[data-restore]').first().click();
   await until(() => send('GET', SUB('/tasks/1')).then((r) => r.status), (s) => s === 200);
-  await x.goto(`${UI}/#/project/1`);
-  await x.reload();
-  await ready(x);
+  await gotoPage(x, 1);
   const renested = await until(() => treeRows(x, 1), (r) => r.length === 4, 8000);
   check(
     'wird der Elterntask wiederhergestellt, hängen die Kinder wieder unter ihm',
     renested.filter((r) => r.endsWith('@1')).length === 3,
     renested.join(' '),
   );
-
-  // Handed forward to `toolbox`, `images`, which reuse it unchanged.
-  Object.assign(fixtures, { textOf });
+  await x.close().catch(() => {});
 }
