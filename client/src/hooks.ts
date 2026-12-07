@@ -1387,18 +1387,14 @@ export function useRemoveBereich(): (
 
 /** „Als Vorlage für alle <Typ>": the page's layout becomes its type's template, one token. */
 export function useAdoptTemplate(): (typeId: ID, pageId: ID, message: string) => Promise<boolean> {
+  const qc = useQueryClient();
   const guard = useGuardedAction();
   const invalidate = useInvalidateAll();
   const tokenUndo = useTokenUndo();
   return useCallback(
     async (typeId: ID, pageId: ID, message: string) => {
-      const adopt = async () => {
-        try {
-          return await api.types.adopt(typeId, pageId);
-        } finally {
-          await invalidate();
-        }
-      };
+      // Behind the page's queued gestures: the server reads its layout as the new template.
+      const adopt = () => inLayoutQueue(qc, pageId, undefined, () => api.types.adopt(typeId, pageId), invalidate);
       let result: TemplateAdoption | null = null;
       const ok = await guard('Die Vorlage konnte nicht übernommen werden.', async () => {
         result = await adopt();
@@ -1413,7 +1409,7 @@ export function useAdoptTemplate(): (typeId: ID, pageId: ID, message: string) =>
         });
       return ok;
     },
-    [guard, invalidate, tokenUndo],
+    [qc, guard, invalidate, tokenUndo],
   );
 }
 
