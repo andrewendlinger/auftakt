@@ -12,6 +12,7 @@ import {
   nextSeasonLabel,
   planTransfers,
   rehomedPicks,
+  setupSummary,
 } from './transfer';
 
 const type = (id: number, key: string, name: string): PageType => ({ id, key, name, plural: `${name}s` }) as PageType;
@@ -81,6 +82,14 @@ describe('countContent', () => {
   it('counts the archived tasks a move takes along', () => {
     const c = countContent(new Set([2]), { tasks: [{ page_id: 2, status: 'offen' }], archived: [{ page_id: 2 }, { page_id: 2 }, { page_id: 5 }] }, columns);
     expect(c.archivedTasks).toBe(2);
+  });
+});
+
+describe('setupSummary', () => {
+  it('names each list the setup copy carries by its settings name', () => {
+    expect(
+      setupSummary('2026', { types: 4, taskStatuses: 3, pageStatuses: 2, eventTypes: 5, linkCategories: 1, columns: 0 }),
+    ).toBe('Einrichtung aus 2026: 4 Typen mit Vorlagen, 3 Aufgaben- und 2 Seiten-Status, 5 Termin-Typen, 1 Dokument-Kategorie, 0 eigene Aufgaben-Spalten');
   });
 });
 

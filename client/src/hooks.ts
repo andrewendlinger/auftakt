@@ -1023,9 +1023,11 @@ export function useSeasonTree(seasonId: ID | undefined): { tree: PageTree | unde
 /** What a season's setup is — types, columns, settings — as „Einrichtung übernehmen" shows it. */
 export function useSeasonSetup(seasonId: ID | undefined) {
   const enabled = seasonId !== undefined;
+  // The types' key is `useSeasonTree`'s: one request, and the preview need not wait for the pages.
+  const types = useQuery({ queryKey: ['season', seasonId, 'types'], queryFn: () => inSeason(seasonId!).types(), enabled });
   const columns = useQuery({ queryKey: ['season', seasonId, 'columns'], queryFn: () => inSeason(seasonId!).columns(), enabled });
   const settings = useQuery({ queryKey: ['season', seasonId, 'settings'], queryFn: () => inSeason(seasonId!).settings(), enabled });
-  return { columns: columns.data, settings: settings.data };
+  return { types: types.data, columns: columns.data, settings: settings.data };
 }
 
 /**

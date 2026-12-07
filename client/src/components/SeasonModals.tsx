@@ -1,10 +1,10 @@
 import { useMemo, useRef, useState, type ReactNode } from 'react';
 import { api } from '../api/client';
-import { DEFAULT_INCLUDE, parseColumnOptions, type ID, type SeasonCreate, type TransferInclude } from '../api/types';
-import { normalizeSelectOptions } from '../lib/selectOptions';
+import { DEFAULT_INCLUDE, parseColumnOptions, type CustomColumnOption, type ID, type SeasonCreate, type TransferInclude } from '../api/types';
+import { normalizeEventTypeOptions, normalizeSelectOptions } from '../lib/selectOptions';
 import { contrastText } from '../lib/colors';
 import { switchSeason } from '../lib/season';
-import { copyErrorText, countContent, includeText, nextSeasonLabel, plural, rehomedPicks } from '../lib/transfer';
+import { copyErrorText, countContent, includeText, nextSeasonLabel, plural, rehomedPicks, setupSummary } from '../lib/transfer';
 import type { PageTree } from '../lib/pageTree';
 import {
   useCurrentSeasonId,
@@ -72,21 +72,29 @@ export function NewSeasonDialog({ onClose }: { onClose: () => void }) {
   const pagesReady = !pagesOn || (!!tree && !treeError);
   const ok = name.trim().length > 0 && !taken && srcId !== undefined && pagesReady && !busy;
 
-  const types = tree ? [...tree.types.values()].sort((a, b) => a.sort_order - b.sort_order || a.id - b.id) : [];
+  // What `setup_from` carries (the server's `copySetup` and `SETUP_SETTINGS`), each under the
+  // name Einstellungen gives it. `event_window_days` goes too, but nothing in the app shows it.
+  const types = [...(setup.types ?? [])].sort((a, b) => a.sort_order - b.sort_order || a.id - b.id);
   const statusCol = setup.columns?.find((c) => c.kind === 'builtin' && c.key === 'status');
   const statuses = parseColumnOptions(statusCol?.options);
-  const categories = normalizeSelectOptions(setup.settings?.page_statuses);
+  const pageStatuses = normalizeSelectOptions(setup.settings?.page_statuses);
+  const eventTypes = normalizeEventTypeOptions(setup.settings?.event_types);
+  const linkCategories = normalizeSelectOptions(setup.settings?.link_categories);
   const customCols = (setup.columns ?? []).filter((c) => c.kind === 'custom');
+  const renamed = (setup.settings?.labels ?? []).length > 0;
   const kuenstler = types.find((t) => t.key === 'kuenstler');
 
   const byType = new Map<ID, number>();
   for (const p of chosen) byType.set(p.type_id, (byType.get(p.type_id) ?? 0) + 1);
   const setupLine = setupOn
-    ? `Einrichtung aus ${src?.label ?? '…'}: ${plural(types.length, 'Typ', 'Typen')} mit Vorlagen, ${plural(statuses.length, 'Status', 'Status')}, ${plural(
-        categories.length,
-        'Kategorie',
-        'Kategorien',
-      )}, ${plural(customCols.length, 'Zusatzspalte', 'Zusatzspalten')}`
+    ? setupSummary(src?.label ?? '…', {
+        types: types.length,
+        taskStatuses: statuses.length,
+        pageStatuses: pageStatuses.length,
+        eventTypes: eventTypes.length,
+        linkCategories: linkCategories.length,
+        columns: customCols.length,
+      })
     : 'Grundeinrichtung: Festival, Künstler, Projekt mit den Standard-Vorlagen';
   const what = includeText(inc, counts);
   const pagesLine = !pagesReady
@@ -228,27 +236,19 @@ export function NewSeasonDialog({ onClose }: { onClose: () => void }) {
                 </span>
               ))}
             </PreviewRow>
-            <PreviewRow label="Status">
-              {statuses.map((o) => (
-                <span
-                  key={o.value}
-                  className="rounded-full px-2 py-0.5"
-                  style={setupOn ? { background: o.color, color: contrastText(o.color) } : undefined}
-                >
-                  {o.label}
-                </span>
-              ))}
+            <PreviewRow label="Aufgaben-Status">
+              <Options options={statuses} on={setupOn} />
             </PreviewRow>
-            <PreviewRow label="Kategorien">
-              {categories.length
-                ? categories.map((o) => (
-                    <span key={o.value} className="rounded-full bg-white px-2 py-0.5 ring-1 ring-black/5">
-                      {o.label}
-                    </span>
-                  ))
-                : '—'}
+            <PreviewRow label="Seiten-Status">
+              <Options options={pageStatuses} on={setupOn} />
             </PreviewRow>
-            <PreviewRow label="Zusatzspalten">
+            <PreviewRow label="Termin-Typen">
+              <Options options={eventTypes} on={setupOn} />
+            </PreviewRow>
+            <PreviewRow label="Dokument-Kategorien">
+              <Options options={linkCategories} on={setupOn} />
+            </PreviewRow>
+            <PreviewRow label="Aufgaben-Spalten">
               {customCols.length
                 ? customCols.map((c) => (
                     <span key={c.id} className="rounded-full bg-white px-2 py-0.5 ring-1 ring-black/5">
@@ -256,6 +256,12 @@ export function NewSeasonDialog({ onClose }: { onClose: () => void }) {
                     </span>
                   ))
                 : '—'}
+            </PreviewRow>
+            <PreviewRow label="Außerdem">
+              <span>
+                Aufgaben-Sortierung, Aufgaben-Übersicht, Namen und Auswahlwerte der Standardspalten
+                {renamed ? ', umbenannte Überschriften' : ''}
+              </span>
             </PreviewRow>
           </div>
         </div>
@@ -362,10 +368,28 @@ export function NewSeasonDialog({ onClose }: { onClose: () => void }) {
 
 function PreviewRow({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div className="flex flex-wrap items-center gap-1">
-      <span className="w-28 shrink-0 text-neutral-400">{label}</span>
+    <div className="flex flex-wrap items-center gap-1" data-setup-row={label}>
+      <span className="w-36 shrink-0 text-neutral-400">{label}</span>
       {children}
     </div>
+  );
+}
+
+/** An option list as its coloured chips — greyed with the setup unticked; „—" when empty. */
+function Options({ options, on }: { options: CustomColumnOption[]; on: boolean }) {
+  if (!options.length) return <>—</>;
+  return (
+    <>
+      {options.map((o) => (
+        <span
+          key={o.value}
+          className="rounded-full px-2 py-0.5 ring-1 ring-black/5"
+          style={on && o.color ? { background: o.color, color: contrastText(o.color) } : { background: '#fff' }}
+        >
+          {o.label}
+        </span>
+      ))}
+    </>
   );
 }
 

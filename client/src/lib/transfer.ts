@@ -166,6 +166,24 @@ export function includeText(inc: Omit<TransferInclude, 'subpages'>, c: ContentCo
   return `${parts.slice(0, -1).join(', ')} und ${parts[parts.length - 1]}`;
 }
 
+export interface SetupCounts {
+  types: number;
+  taskStatuses: number;
+  pageStatuses: number;
+  eventTypes: number;
+  linkCategories: number;
+  columns: number;
+}
+
+/** „Einrichtung aus …" in „Neue Saison"'s summary — what the server's `copySetup` carries, by its settings names. */
+export function setupSummary(from: string, c: SetupCounts): string {
+  return `Einrichtung aus ${from}: ${plural(c.types, 'Typ', 'Typen')} mit Vorlagen, ${c.taskStatuses} Aufgaben- und ${c.pageStatuses} Seiten-Status, ${plural(
+    c.eventTypes,
+    'Termin-Typ',
+    'Termin-Typen',
+  )}, ${plural(c.linkCategories, 'Dokument-Kategorie', 'Dokument-Kategorien')}, ${plural(c.columns, 'eigene Aufgaben-Spalte', 'eigene Aufgaben-Spalten')}`;
+}
+
 /** What a page move says it takes: everything, the archived tasks among them. */
 export function moveSummary(pages: number, c: ContentCounts, where: string, from: string): string {
   const tasks = plural(c.openTasks + c.doneTasks + c.archivedTasks, 'Aufgabe', 'Aufgaben');
