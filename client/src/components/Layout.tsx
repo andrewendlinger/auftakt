@@ -160,14 +160,3 @@ export function LegacyRedirect({ kind }: { kind: 'artist' | 'project' }) {
   const page = [...tree.byId.values()].find((p) => p.origin === origin);
   return page ? <Navigate to={`/p/${page.id}`} replace /> : <MissingPage />;
 }
-
-/** Archiv, Papierkorb and the print sheets until the new client brings them back (M4-C). */
-export function ComingSoon({ what }: { what: string }) {
-  return (
-    <div className="py-20 text-center" data-coming-soon>
-      <p className="text-lg font-semibold text-neutral-800">{what}</p>
-      <p className="mx-auto mt-2 max-w-md text-sm text-neutral-500">Kommt mit dem neuen Client.</p>
-      <HomeLink />
-    </div>
-  );
-}
