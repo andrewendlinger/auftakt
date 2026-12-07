@@ -123,7 +123,7 @@ export function useDragReorder<K extends Key>({
           setDragKey(key);
           const carried = payload?.(key);
           if (carried) writeDragPayload(e.dataTransfer, carried, DRAG_ICON[carried.what.kind]);
-          e.dataTransfer.effectAllowed = 'move';
+          else e.dataTransfer.effectAllowed = 'move';
           e.dataTransfer.setData(DRAG_MIME, String(key));
         },
         onDragOver: (e: DragEvent) => {

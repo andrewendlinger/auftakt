@@ -1,13 +1,13 @@
 import { useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { inSeason } from '../../api/client';
 import { DEFAULT_INCLUDE, type BereichKind, type ID, type TransferInclude, type TransferWhat } from '../../api/types';
 import { flatBereiche } from '../../lib/bereiche';
 import { errorMessage } from '../../lib/errors';
 import { descendants, type PageTree } from '../../lib/pageTree';
-import { countContent, createdNote, includeText, matchingParent, missingTypes, moveSummary, plural } from '../../lib/transfer';
+import { countContent, includeText, matchingParent, missingTypes, moveSummary, plural } from '../../lib/transfer';
 import {
   effectiveLayout,
+  createdNames,
   useCurrentSeasonId,
   useSeasonContent,
   useSeasons,
@@ -409,22 +409,4 @@ function TransferDialog({ target, initialMode, onClose }: { target: TransferTarg
       </div>
     </Modal>
   );
-}
-
-/** The names behind the ids a transfer created in the target, read back from there. */
-async function createdNames(season: ID, typeIds: readonly ID[], columnIds: readonly ID[]): Promise<string> {
-  if (!typeIds.length && !columnIds.length) return '';
-  try {
-    const [types, columns] = await Promise.all([
-      typeIds.length ? inSeason(season).types() : Promise.resolve([]),
-      columnIds.length ? inSeason(season).columns() : Promise.resolve([]),
-    ]);
-    return createdNote(
-      types.filter((t) => typeIds.includes(t.id)).map((t) => t.name),
-      columns.filter((c) => columnIds.includes(c.id)).map((c) => c.name),
-    );
-  } catch {
-    // The transfer stands either way; the toast just says less.
-    return '';
-  }
 }

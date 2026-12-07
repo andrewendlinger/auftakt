@@ -1,10 +1,11 @@
 import type { ContentKind, ID, TransferWhat } from '../api/types';
+import type { TransferPayload } from './transfer';
 
 /**
  * What a native (HTML5) drag carries — a page by its header icon, or an item row by its ⠿. Native
  * because it is the one kind of drag that can leave the window: the payload is generic (what to
  * transfer, in `api.transfer`'s own shape, plus where it came from), so a drop in another window
- * pinned to another season can hand it to a cross-season transfer unchanged. Pure but for
+ * pinned to another season can hand it to a cross-season transfer (`toTransferPayload`). Pure but for
  * `writeDragPayload`, the one function that touches a DataTransfer.
  *
  * During `dragover` only the *types* of a DataTransfer are readable, never the data, so the facts
@@ -108,18 +109,47 @@ export interface Verdict {
   ok: boolean;
   /** The hint beside the target: what a drop does, or why it does nothing. */
   text: string;
+  /** The drop copies (a drag from another season with Alt held). */
+  copy?: boolean;
 }
 
-/** A drag from another season's window — refused until the cross-season transfer is wired (M4-C). */
-export const OTHER_SEASON: Verdict = { ok: false, text: 'aus einer anderen Saison — noch nicht möglich' };
+/** What a drop from another season's window needs: the source's name, and whether Alt is held. */
+export interface Across {
+  from: (season: ID) => string;
+  copy: boolean;
+}
+
+const NO_ACROSS: Across = { from: () => 'einer anderen Saison', copy: false };
+
+/** A drag from another season's window is a transfer — a move, with Alt a copy. */
+function acrossVerdict(peek: Peek, target: { season: ID | null }, across: Across): Verdict {
+  if (peek.season === null || target.season === null) return { ok: false, text: 'aus einem anderen Fenster — nicht möglich' };
+  const from = across.from(peek.season);
+  return across.copy ? { ok: true, copy: true, text: `aus ${from} kopieren` } : { ok: true, text: `aus ${from} verschieben · mit Alt kopieren` };
+}
+
+/** The transfer a drop from another season's window asks for; null when its season is unknown. */
+export function toTransferPayload(p: DragPayload): TransferPayload | null {
+  if (p.season === null) return null;
+  if (p.what.kind === 'bereich') {
+    return { kind: 'bereich', ids: [], source: { season: p.season, page_id: p.what.page_id, bereich_key: p.what.key }, label: p.label };
+  }
+  return { kind: p.what.kind, ids: [p.what.id], source: { season: p.season, page_id: p.page_id, bereich_key: p.bereich_key }, label: p.label };
+}
 
 /**
  * A drop onto a page (a sidebar row, a breadcrumb, a subpage card): a page goes under it, an item
- * onto it. Null for a Bereich, which is the grid's own gesture.
+ * onto it, anything from another season is transferred here. Null for a Bereich of this season,
+ * which is the grid's own gesture.
  */
-export function judgePageDrop(peek: Peek, target: { pageId: ID; season: ID | null }, tree: TreeFacts): Verdict | null {
+export function judgePageDrop(
+  peek: Peek,
+  target: { pageId: ID; season: ID | null },
+  tree: TreeFacts,
+  across: Across = NO_ACROSS,
+): Verdict | null {
+  if (peek.season !== target.season) return acrossVerdict(peek, target, across);
   if (peek.kind === 'bereich') return null;
-  if (peek.season !== target.season) return OTHER_SEASON;
   if (peek.kind === 'page') {
     if (tree.isWithin(target.pageId, peek.page_id)) return { ok: false, text: 'nicht in sich selbst' };
     if (tree.parentOf(peek.page_id) === target.pageId)
@@ -141,9 +171,10 @@ export function judgeBereichDrop(
   peek: Peek,
   target: { pageId: ID; key: string; kind: ContentKind; rollup: boolean; season: ID | null },
   isWithin: (id: ID, ancestor: ID) => boolean,
+  across: Across = NO_ACROSS,
 ): Verdict | null {
   if (peek.kind !== ITEM_OF_KIND[target.kind]) return null;
-  if (peek.season !== target.season) return OTHER_SEASON;
+  if (peek.season !== target.season) return acrossVerdict(peek, target, across);
   if (peek.page_id === target.pageId) {
     if (peek.bereich_key === target.key) return null;
     if (peek.sub) return { ok: false, text: 'Unteraufgabe — bleibt bei ihrer Aufgabe' };
@@ -154,9 +185,12 @@ export function judgeBereichDrop(
   return { ok: true, text: 'hierher verschieben' };
 }
 
-/** Fill the DataTransfer of a drag that starts here: the payload, its facts, a small chip as image. */
+/**
+ * Fill the DataTransfer of a drag that starts here: the payload, its facts, a small chip as image.
+ * Copy is allowed for a drop in another season's window (Alt); every target here asks for move.
+ */
 export function writeDragPayload(dt: DataTransfer, p: DragPayload, icon: string): void {
-  dt.effectAllowed = 'move';
+  dt.effectAllowed = 'copyMove';
   dt.setData(DRAG_MIME, JSON.stringify(p));
   for (const t of payloadTypes(p)) dt.setData(t, '1');
   // The row itself as the drag image is a table row torn out of its table; a chip reads better.

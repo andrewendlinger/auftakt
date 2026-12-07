@@ -1,5 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { DRAG_MIME, judgeBereichDrop, judgePageDrop, OTHER_SEASON, payloadTypes, peekTypes, readPayload, type DragPayload, type Peek, type TreeFacts } from './dragPayload';
+import {
+  DRAG_MIME,
+  judgeBereichDrop,
+  judgePageDrop,
+  payloadTypes,
+  peekTypes,
+  readPayload,
+  toTransferPayload,
+  type Across,
+  type DragPayload,
+  type Peek,
+  type TreeFacts,
+} from './dragPayload';
 
 const payload: DragPayload = {
   v: 1,
@@ -56,13 +68,39 @@ describe('drop verdicts', () => {
     expect(judgePageDrop(peek({ kind: 'page', page_id: 21 }), { pageId: 30, season: 3 }, facts)?.ok).toBe(true);
   });
 
-  it('refuses a drag from another season with a reason, and leaves Bereich drags to the grid', () => {
-    expect(judgePageDrop(peek({ season: 4 }), { pageId: 30, season: 3 }, facts)).toEqual(OTHER_SEASON);
-    expect(judgePageDrop(peek({ kind: 'page', season: 4 }), { pageId: 30, season: 3 }, facts)).toEqual(OTHER_SEASON);
+  it('leaves a Bereich drag of this season to the grid', () => {
     expect(judgePageDrop(peek({ kind: 'bereich' }), { pageId: 30, season: 3 }, facts)).toBeNull();
+  });
+
+  it('takes anything from another season as a transfer — a move, with Alt a copy', () => {
+    const across = (copy: boolean): Across => ({ from: (id) => `Festival ${2020 + id}`, copy });
+    const move = { ok: true, text: 'aus Festival 2024 verschieben · mit Alt kopieren' };
+    const copy = { ok: true, copy: true, text: 'aus Festival 2024 kopieren' };
+    expect(judgePageDrop(peek({ season: 4 }), { pageId: 30, season: 3 }, facts, across(false))).toEqual(move);
+    expect(judgePageDrop(peek({ season: 4 }), { pageId: 30, season: 3 }, facts, across(true))).toEqual(copy);
+    // No tree facts across: the source page is not in this tree, and onto its own id is someone else.
+    expect(judgePageDrop(peek({ kind: 'page', season: 4, page_id: 30 }), { pageId: 30, season: 3 }, facts, across(false))).toEqual(move);
+    expect(judgePageDrop(peek({ kind: 'bereich', season: 4 }), { pageId: 30, season: 3 }, facts, across(true))).toEqual(copy);
     const target = { pageId: 12, key: 'a2', kind: 'aufgaben' as const, rollup: false, season: 3 };
-    expect(judgeBereichDrop(peek({ season: 4 }), target, within)).toEqual(OTHER_SEASON);
-    expect(judgeBereichDrop(peek({ season: 4, kind: 'event' }), target, within)).toBeNull();
+    expect(judgeBereichDrop(peek({ season: 4, bereich_key: 'a2' }), target, within, across(false))).toEqual(move);
+    expect(judgeBereichDrop(peek({ season: 4, sub: true }), target, within, across(false))?.ok).toBe(true);
+    expect(judgeBereichDrop(peek({ season: 4, kind: 'event' }), target, within, across(false))).toBeNull();
+    // A window with no season known on either side cannot name the source.
+    expect(judgePageDrop(peek({ season: null }), { pageId: 30, season: 3 }, facts, across(false))?.ok).toBe(false);
+  });
+
+  it('turns a payload into the transfer the drop runs', () => {
+    expect(toTransferPayload(payload)).toEqual({
+      kind: 'task',
+      ids: [7],
+      source: { season: 3, page_id: 12, bereich_key: 'Aufgaben-X9_z' },
+      label: 'Rider schicken',
+    });
+    const page: DragPayload = { v: 1, what: { kind: 'page', id: 12 }, season: 3, page_id: 12, bereich_key: null, label: 'Band' };
+    expect(toTransferPayload(page)).toMatchObject({ kind: 'page', ids: [12], source: { season: 3, page_id: 12 } });
+    const bereich: DragPayload = { v: 1, what: { kind: 'bereich', page_id: 12, key: 'k2' }, season: 3, page_id: 12, bereich_key: 'k2', label: 'Vor Ort' };
+    expect(toTransferPayload(bereich)).toEqual({ kind: 'bereich', ids: [], source: { season: 3, page_id: 12, bereich_key: 'k2' }, label: 'Vor Ort' });
+    expect(toTransferPayload({ ...payload, season: null })).toBeNull();
   });
 
   it('takes rows of its own kind from another Bereich or page, not from its own list', () => {

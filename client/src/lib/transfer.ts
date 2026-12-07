@@ -13,6 +13,8 @@ export interface TransferPayload {
   /** Page or item ids; ignored for a Bereich, which is `source.bereich_key` on `source.page_id`. */
   ids: ID[];
   source: { season: ID; page_id: ID; bereich_key?: string | null };
+  /** What the toast calls a single thing carried — a page's name, an item's title. */
+  label?: string;
 }
 
 /**

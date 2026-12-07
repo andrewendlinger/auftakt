@@ -28,7 +28,7 @@ import type {
   WritableSettings,
 } from './api/types';
 import { buildTree, type PageTree } from './lib/pageTree';
-import { planTransfers, type TransferPayload } from './lib/transfer';
+import { createdNote, planTransfers, type TransferPayload } from './lib/transfer';
 import { partialNote, registerTransfer, tokensOf, type TransferRun } from './lib/transferUndo';
 import { postBroadcast } from './lib/broadcast';
 import { retryOnConflict } from './lib/conflict';
@@ -1643,9 +1643,27 @@ const PAYLOAD_NOUN: Record<TransferPayload['kind'], [string, string]> = {
   link: ['Dokument', 'Dokumente'],
 };
 
+/** The names behind the ids a transfer created in the target, read back from there. */
+export async function createdNames(season: ID, typeIds: readonly ID[], columnIds: readonly ID[]): Promise<string> {
+  if (!typeIds.length && !columnIds.length) return '';
+  try {
+    const [types, columns] = await Promise.all([
+      typeIds.length ? inSeason(season).types() : Promise.resolve([]),
+      columnIds.length ? inSeason(season).columns() : Promise.resolve([]),
+    ]);
+    return createdNote(
+      types.filter((t) => typeIds.includes(t.id)).map((t) => t.name),
+      columns.filter((c) => columnIds.includes(c.id)).map((c) => c.name),
+    );
+  } catch {
+    // The transfer stands either way; the toast just says less.
+    return '';
+  }
+}
+
 /**
  * The two-window drop's whole transfer, without a dialog: a drag payload from another window, the
- * place it was dropped, copy or move. Unbuilt UI's hook — nothing calls it yet.
+ * place it was dropped, copy or move — with the dialog's toast and undo.
  */
 export function useTransferPayload(): (
   payload: TransferPayload,
@@ -1673,7 +1691,16 @@ export function useTransferPayload(): (
         mode,
         include,
         label: `${mode === 'copy' ? 'Kopieren' : 'Verschieben'} nach ${label}`,
-        describe: (results) => `${results.length === 1 ? one : `${results.length} ${many}`} nach ${label} ${mode === 'copy' ? 'kopiert' : 'verschoben'}`,
+        describe: async (results) => {
+          const thing =
+            results.length !== 1 ? `${results.length} ${many}` : payload.label ? (payload.kind === 'page' ? `„${payload.label}“` : `${one} „${payload.label}“`) : one;
+          const note = await createdNames(
+            to.season,
+            results.flatMap((r) => r.created_types),
+            results.flatMap((r) => r.created_columns),
+          );
+          return `${thing} nach ${label} ${mode === 'copy' ? 'kopiert' : 'verschoben'}${note ? ` — ${note}` : ''}`;
+        },
       });
     },
     [run, registry],
