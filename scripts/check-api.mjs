@@ -1554,6 +1554,187 @@ try {
     check('an unknown setup_from is refused before the season exists', refused.status === 400 && !(await ok('GET', '/seasons')).seasons.some((x) => x.label === 'Kopie von nirgends'), String(refused.status));
   }
 
+  // ------------------------------------------------- Neue Saison: setup and per-kind options
+  // SPEC §4: the setup comes from a chosen season, picked pages with what is ticked — open tasks
+  // only when asked and then fresh (first open status, no due date), done tasks never, Termine
+  // never. Values of a custom column follow it to the column's copy.
+  console.log('\n== Neue Saison takes the setup and the ticked kinds of the picked pages (SPEC §4)');
+  {
+    const location = await ok('POST', '/types', { name: 'Location', plural: 'Locations', color: '#0ea5e9' });
+    const budget = await ok('POST', '/custom-columns', { name: 'Budget', type: 'select', options: [{ value: 'hoch', label: 'Hoch', color: '#fee2e2' }] });
+    const halle = await ok('POST', '/pages', { type_id: location.id, parent_id: ROOT, name: 'Setup-Halle' });
+    const project = await projectPage((await artistPage('Setup-Künstler')).id, 'Setup-Projekt');
+    await ok('POST', '/texts', { page_id: project.id, bereich_key: 'notiz1', body: '<p>reist mit</p>' });
+    await ok('POST', '/contacts', { page_id: project.id, name: 'bleibt hier' });
+    await ok('POST', '/links', { page_id: project.id, label: 'Setup-Link', url: 'https://e.org/setup' });
+    await ok('POST', '/events', { page_id: project.id, type: 'Termin', title: 'Setup-Termin', start_at: '2026-09-03', all_day: 1 });
+    const open = await ok('POST', '/tasks', { page_id: project.id, title: 'offen', status: 'active', due_date: '2026-09-20', custom_values: { [budget.id]: 'hoch' } });
+    await ok('POST', '/tasks', { parent_id: open.id, title: 'offenes Kind' });
+    await ok('POST', '/tasks', { page_id: project.id, title: 'erledigt', status: 'done' });
+
+    const made = await ok('POST', '/seasons', {
+      label: 'Setup-Saison',
+      period: 'Juni 2027',
+      setup_from: 1,
+      pages_from: { season: 1, page_ids: [project.id, halle.id], include: { openTasks: true, contacts: false } },
+    });
+    const H = { 'x-auftakt-season': String(made.id) };
+    check('the season with setup and pages copied without error', made.copyError === undefined && made.pages === 2, JSON.stringify(made));
+    check('…and keeps the period it was given', made.period === 'Juni 2027', String(made.period));
+    const types = await ok('GET', '/types', undefined, H);
+    check('a user type comes with the setup, under the same key', types.some((t) => t.key === location.key && t.name === 'Location'), JSON.stringify(types.map((t) => t.key)));
+    const columns = await ok('GET', '/custom-columns', undefined, H);
+    const budgetThere = columns.find((c) => c.key === budget.key);
+    check('a custom column comes with the setup, under the same key', !!budgetThere, JSON.stringify(columns.map((c) => c.key)));
+    const pages = await ok('GET', '/pages', undefined, H);
+    const root = pages.find((p) => p.parent_id === null);
+    check('the new root is named after the season', root?.name === 'Setup-Saison', String(root?.name));
+    const projectThere = pages.find((p) => p.name === 'Setup-Projekt');
+    const halleThere = pages.find((p) => p.name === 'Setup-Halle');
+    check('picked pages without their parent land under the new root', projectThere?.parent_id === root.id && halleThere?.parent_id === root.id);
+    check('…a page of a user type keeps its type', types.find((t) => t.id === halleThere?.type_id)?.key === location.key);
+    const tasks = await ok('GET', `/tasks?page_id=${projectThere.id}`, undefined, H);
+    const openThere = tasks.find((t) => t.title === 'offen');
+    check('open tasks come when ticked, fresh: first open status, no due date', openThere?.status === 'new' && openThere?.due_date === null, JSON.stringify(openThere));
+    check('…with their open subtasks', tasks.some((t) => t.title === 'offenes Kind' && t.parent_id === openThere?.id));
+    check('done tasks never come', !tasks.some((t) => t.title === 'erledigt'));
+    const values = typeof openThere?.custom_values === 'string' ? JSON.parse(openThere.custom_values) : (openThere?.custom_values ?? {});
+    check('a custom value follows its column to the copy’s id', values[String(budgetThere?.id)] === 'hoch', JSON.stringify(values));
+    check('texts and links come (on by default)', (await ok('GET', `/texts?page_id=${projectThere.id}`, undefined, H)).length === 1 && (await ok('GET', `/links?page_id=${projectThere.id}`, undefined, H)).length === 1);
+    check('contacts stay when unticked', (await ok('GET', `/contacts?page_id=${projectThere.id}`, undefined, H)).length === 0);
+    check('Termine stay in their season', (await ok('GET', '/events', undefined, H)).length === 0);
+    const unknownPage = await req('POST', '/seasons', { label: 'Kopie von Luft', pages_from: { season: 1, page_ids: 'alle' } });
+    check('a malformed pages_from is refused before the season exists', unknownPage.status === 400, String(unknownPage.status));
+  }
+
+  // --------------------------------------------------------- transfer into another season
+  // SPEC §2 `to.season`: types by key, then name, created when missing; custom columns likewise,
+  // values remapped; a copy is fresh, a move keeps everything and leaves a `moved-out` batch
+  // behind. One token undoes both files, from either season's window, or neither.
+  console.log('\n== transfer into another season: copy or move, matched by key, undone in both files (SPEC §2)');
+  {
+    const T = await ok('POST', '/seasons', { label: 'Transfer-Zielsaison' });
+    const H = { 'x-auftakt-season': String(T.id) };
+    const targetFile = seasonFile(T.file);
+    // The target's Künstler type went by another name; the transfer still finds it by its key.
+    const tTypes = await ok('GET', '/types', undefined, H);
+    const tArtistType = tTypes.find((t) => t.key === 'kuenstler');
+    await ok('PATCH', `/types/${tArtistType.id}`, { name: 'Act', plural: 'Acts' }, H);
+    // A type of the same name but its own key: matched by name, so nothing is created for it.
+    const stage = await ok('POST', '/types', { name: 'Bühne', plural: 'Bühnen', color: '#a3e635' });
+    const tStage = await ok('POST', '/types', { name: 'Bühne', plural: 'Bühnen', color: '#a3e635' }, H);
+    const club = await ok('POST', '/types', { name: 'Club', plural: 'Clubs', color: '#f472b6' });
+    // A column of the same name and type but its own key and id, missing the source's option.
+    await ok('POST', '/custom-columns', { name: 'Platzhalter', type: 'text' }, H);
+    const tBudget = await ok('POST', '/custom-columns', { name: 'Budget', type: 'select', options: [{ value: 'tief', label: 'Tief', color: '#e2e8f0' }] }, H);
+    const budget = (await ok('GET', '/custom-columns')).find((c) => c.name === 'Budget');
+
+    const artist = await artistPage('Reise-Künstler');
+    const project = await projectPage(artist.id, 'Reise-Projekt');
+    await ok('POST', '/texts', { page_id: project.id, bereich_key: 'notiz1', body: '<p>Reisetext</p>' });
+    await ok('POST', '/contacts', { page_id: project.id, name: 'Reise-Kontakt' });
+    await ok('POST', '/events', { page_id: project.id, type: 'Termin', title: 'Reise-Termin', start_at: '2026-09-05', all_day: 1 });
+    const open = await ok('POST', '/tasks', { page_id: project.id, title: 'Reise-Aufgabe', status: 'active', due_date: '2026-09-21', custom_values: { [budget.id]: 'hoch' } });
+    await ok('POST', '/tasks', { parent_id: open.id, title: 'Reise-Kind' });
+    await ok('POST', '/tasks', { page_id: project.id, title: 'Reise-erledigt', status: 'done' });
+    const sourceBefore = (await ok('GET', '/pages')).length;
+
+    // 1. A page copy, undone from the target's window.
+    const copied = await req('POST', '/transfer', { what: { kind: 'page', id: artist.id }, to: { season: T.id }, mode: 'copy', include: { openTasks: true } });
+    check('a page copies into another season (201)', copied.status === 201 && /^[0-9a-f]{32}$/.test(copied.body?.token ?? ''), `${copied.status} ${JSON.stringify(copied.body)}`);
+    check('…creating no type for a Künstler renamed in the target: matched by key', copied.body?.created_types?.length === 0, JSON.stringify(copied.body?.created_types));
+    check('…and no column for a Budget the target has under another key: matched by name', copied.body?.created_columns?.length === 0, JSON.stringify(copied.body?.created_columns));
+    let there = await ok('GET', '/pages', undefined, H);
+    const artistThere = there.find((p) => p.id === copied.body.id);
+    const projectThere = there.find((p) => p.parent_id === artistThere?.id);
+    check('the copy is a Künstler of the target, under its root', artistThere?.type_id === tArtistType.id && there.find((p) => p.id === artistThere.parent_id)?.parent_id === null);
+    check('…with its subpage', projectThere?.name === 'Reise-Projekt');
+    const tasksThere = await ok('GET', `/tasks?page_id=${projectThere?.id}`, undefined, H);
+    const openThere = tasksThere.find((t) => t.title === 'Reise-Aufgabe');
+    check('a copied task is fresh: first open status, no due date', openThere?.status === 'new' && openThere?.due_date === null, JSON.stringify(openThere));
+    check('…with its subtask, and without the done one', tasksThere.some((t) => t.title === 'Reise-Kind') && !tasksThere.some((t) => t.title === 'Reise-erledigt'));
+    const values = typeof openThere?.custom_values === 'string' ? JSON.parse(openThere.custom_values) : (openThere?.custom_values ?? {});
+    check('its custom value sits under the target column’s id', values[String(tBudget.id)] === 'hoch' && tBudget.id !== budget.id, JSON.stringify(values));
+    const tBudgetNow = (await ok('GET', '/custom-columns', undefined, H)).find((c) => c.id === tBudget.id);
+    const tBudgetOptions = typeof tBudgetNow.options === 'string' ? JSON.parse(tBudgetNow.options) : tBudgetNow.options;
+    check('…whose options gained the value it lacked', tBudgetOptions.some((o) => o.value === 'hoch' && o.label === 'Hoch'), JSON.stringify(tBudgetOptions));
+    check('a copy leaves the source as it was', (await ok('GET', '/pages')).length === sourceBefore && (await ok('GET', `/tasks/${open.id}`)).status === 'active');
+    const undoCopy = await req('POST', `/transfer/${copied.body.token}/undo`, undefined, H);
+    check('the copy undoes from the target season’s window', undoCopy.status === 200, `${undoCopy.status} ${JSON.stringify(undoCopy.body)}`);
+    there = await ok('GET', '/pages', undefined, H);
+    check('…and the copied pages are gone there', !there.some((p) => p.name === 'Reise-Künstler' || p.name === 'Reise-Projekt'));
+
+    // 2. A page move with a type the target lacks, undone from the source's window.
+    const venue = await ok('POST', '/pages', { type_id: club.id, parent_id: ROOT, name: 'Reise-Club' });
+    const onStage = await ok('POST', '/pages', { type_id: stage.id, parent_id: venue.id, name: 'Reise-Bühne' });
+    const venueEvent = await ok('POST', '/events', { page_id: venue.id, type: 'Termin', title: 'Club-Termin', start_at: '2026-09-06', all_day: 1 });
+    const venueTask = await ok('POST', '/tasks', { page_id: onStage.id, title: 'Bühnen-Aufgabe', status: 'active', due_date: '2026-09-22' });
+    const moved = await req('POST', '/transfer', { what: { kind: 'page', id: venue.id }, to: { season: T.id }, mode: 'move' });
+    check('a page moves into another season (201)', moved.status === 201, `${moved.status} ${JSON.stringify(moved.body)}`);
+    let tTypesNow = await ok('GET', '/types', undefined, H);
+    check('…creating the type the target lacks, under the same key', moved.body?.created_types?.length === 1 && tTypesNow.some((t) => t.id === moved.body.created_types[0] && t.key === club.key), JSON.stringify(moved.body?.created_types));
+    there = await ok('GET', '/pages', undefined, H);
+    const stageThere = there.find((p) => p.name === 'Reise-Bühne');
+    check('…matching a type of the same name by its name', stageThere?.type_id === tStage.id, JSON.stringify(stageThere));
+    const movedTask = (await ok('GET', `/tasks?page_id=${stageThere?.id}`, undefined, H))[0];
+    check('a move keeps a task’s status and due date', movedTask?.status === 'active' && movedTask?.due_date === '2026-09-22', JSON.stringify(movedTask));
+    check('…and takes the Termine along', (await ok('GET', '/events', undefined, H)).some((e) => e.title === 'Club-Termin'));
+    const tRoot = there.find((p) => p.parent_id === null);
+    const tRootLists = JSON.parse(tRoot.layout ?? (tTypesNow.find((t) => t.id === tRoot.type_id).template))
+      .filter((b) => b.kind === 'unterseiten')
+      .some((b) => !b.config?.typeFilter || b.config.typeFilter.includes(club.key));
+    check('…and the target root lists the new type', tRootLists);
+    check('the moved page left the source', (await req('GET', `/pages/${venue.id}`)).status === 404 && (await req('GET', `/events/${venueEvent.id}`)).status === 404);
+    const batch = (await ok('GET', '/deleted')).find((b) => b.reason === 'moved-out' && b.note?.moved_to?.page_id === tRoot.id && b.counts?.page === 2);
+    check('…as one moved-out batch in the Papierkorb', !!batch, JSON.stringify((await ok('GET', '/deleted')).map((b) => [b.reason, b.note, b.counts])));
+    check('…whose note names the target season', batch?.note?.moved_to?.season === T.id && batch?.note?.moved_to?.label === 'Transfer-Zielsaison', JSON.stringify(batch?.note));
+    const days = batch ? (Date.parse(batch.purge_at.replace(' ', 'T')) - Date.now()) / 86_400_000 : 0;
+    check('…kept for 30 days', days > 29 && days <= 30, String(days));
+    const undoMove = await req('POST', `/transfer/${moved.body.token}/undo`);
+    check('the move undoes from the source season’s window', undoMove.status === 200, `${undoMove.status} ${JSON.stringify(undoMove.body)}`);
+    check('…the page is back in the source with its rows', (await ok('GET', `/pages/${venue.id}`)).deleted_at === null && (await ok('GET', `/tasks/${venueTask.id}`)).deleted_at === null);
+    check('…the moved-out batch is gone', !(await ok('GET', '/deleted')).some((b) => b.id === batch?.id));
+    there = await ok('GET', '/pages', undefined, H);
+    tTypesNow = await ok('GET', '/types', undefined, H);
+    check('…and the target holds neither the pages nor the created type', !there.some((p) => p.name === 'Reise-Club') && !tTypesNow.some((t) => t.key === club.key));
+
+    // 3. A Bereich move; its undo refused once the target side changed — nothing changes anywhere.
+    const tProject = await ok('POST', '/pages', { type_id: tTypes.find((t) => t.key === 'projekt').id, parent_id: tRoot.id, name: 'Ziel-Projekt' }, H);
+    const contactsKey = JSON.parse((await ok('GET', `/types/${TYPE.projekt}`)).template).find((b) => b.kind === 'kontakte').key;
+    const bereichMove = await req('POST', '/transfer', { what: { kind: 'bereich', page_id: project.id, key: contactsKey }, to: { season: T.id, page_id: tProject.id }, mode: 'move' });
+    check('a Bereich moves into another season', bereichMove.status === 201 && typeof bereichMove.body?.created_bereich === 'string', `${bereichMove.status} ${JSON.stringify(bereichMove.body)}`);
+    const contactThere = (await ok('GET', `/contacts?page_id=${tProject.id}`, undefined, H)).find((c) => c.name === 'Reise-Kontakt');
+    check('…its rows land in the new Bereich there', !!contactThere && contactThere.bereich_key === bereichMove.body?.created_bereich, JSON.stringify(contactThere));
+    const sourceLayout = JSON.parse((await ok('GET', `/pages/${project.id}`)).layout ?? '[]');
+    check('…and leave the source page’s layout', !sourceLayout.some((b) => b.key === contactsKey), JSON.stringify(sourceLayout.map((b) => b.key)));
+    const bereichBatch = (await ok('GET', '/deleted')).find((b) => b.reason === 'moved-out' && b.note?.bereich?.key === contactsKey);
+    check('…the batch note carries the Bereich and the target', bereichBatch?.note?.page_id === project.id && bereichBatch?.note?.moved_to?.page_id === tProject.id, JSON.stringify(bereichBatch?.note));
+    await ok('PATCH', `/contacts/${contactThere.id}`, { name: 'Reise-Kontakt, dort bearbeitet' }, H);
+    const stale = await req('POST', `/transfer/${bereichMove.body.token}/undo`);
+    check('an undo whose target side changed since is refused (409)', stale.status === 409, `${stale.status} ${JSON.stringify(stale.body)}`);
+    check('…leaving the target as it was', (await ok('GET', `/contacts/${contactThere.id}`, undefined, H)).name === 'Reise-Kontakt, dort bearbeitet');
+    check('…and the source too: rows still in the Papierkorb, Bereich still gone', (await ok('GET', '/deleted')).some((b) => b.id === bereichBatch?.id) && !JSON.parse((await ok('GET', `/pages/${project.id}`)).layout ?? '[]').some((b) => b.key === contactsKey));
+    const fromTarget = await req('POST', `/transfer/${bereichMove.body.token}/undo`, undefined, H);
+    check('…from the target’s window just the same', fromTarget.status === 409, String(fromTarget.status));
+
+    // 4. Items: a move to the target's root, a done task copied by hand.
+    const event = await ok('POST', '/events', { page_id: project.id, type: 'Termin', title: 'Einzel-Termin', start_at: '2026-09-07', all_day: 1 });
+    const itemMove = await req('POST', '/transfer', { what: { kind: 'event', id: event.id }, to: { season: T.id }, mode: 'move' });
+    const eventThere = (await ok('GET', '/events', undefined, H)).find((e) => e.title === 'Einzel-Termin');
+    check('an item without a target page lands on the target season’s root', itemMove.status === 201 && eventThere?.page_id === tRoot.id, `${itemMove.status} ${JSON.stringify(eventThere)}`);
+    check('…and its undo needs both files back', (await req('POST', `/transfer/${itemMove.body.token}/undo`, undefined, H)).status === 200 && (await ok('GET', `/events/${event.id}`)).deleted_at === null && !(await ok('GET', '/events', undefined, H)).some((e) => e.title === 'Einzel-Termin'));
+    const done = (await ok('GET', `/tasks?page_id=${project.id}&scope=all`)).find((t) => t.title === 'Reise-erledigt');
+    const doneCopy = await req('POST', '/transfer', { what: { kind: 'task', id: done.id }, to: { season: T.id, page_id: tProject.id }, mode: 'copy' });
+    const doneThere = (await ok('GET', `/tasks?page_id=${tProject.id}`, undefined, H)).find((t) => t.id === doneCopy.body?.id);
+    check('a done task picked by hand copies across, fresh', doneThere?.status === 'new' && doneThere?.erledigt_am === null, JSON.stringify(doneThere));
+    const missing = await req('POST', '/transfer', { what: { kind: 'task', id: done.id }, to: { season: T.id, page_id: 99_999 }, mode: 'copy' });
+    check('a target page the other season does not have is refused', missing.status === 400, String(missing.status));
+
+    const tdb = openDb(targetFile, { readonly: true });
+    check('no foreign key dangles in the target season', tdb.prepare('PRAGMA foreign_key_check').all().length === 0);
+    tdb.close();
+  }
+
   // ----------------------------------------------------------- per-window season routing
   // A window pins its season and sends it with every request (X-Auftakt-Season, or ?season=);
   // no header means the registry default. Each assertion is one leg of that contract.
