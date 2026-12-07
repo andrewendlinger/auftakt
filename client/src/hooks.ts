@@ -1111,8 +1111,8 @@ export function useLayoutWriter(): (pageId: ID, next: Bereich[] | null, label: s
 /**
  * The same for a type's template, edited in Einstellungen › Typen. A template edit reaches every
  * page that follows it, except those it would hide entries on: the server freezes them to an own
- * layout first and names them (`frozen`). The undo puts the template back and hands those pages
- * back to it — the old template is exactly what they were frozen to.
+ * layout first, names them (`frozen`) and answers one token that undoes template and freezes
+ * together — refused (409, its message the toast) once such a page was arranged since.
  */
 export function useTemplateWriter(): (typeId: ID, next: Bereich[], label: string) => Promise<boolean> {
   const qc = useQueryClient();
@@ -1123,37 +1123,41 @@ export function useTemplateWriter(): (typeId: ID, next: Bereich[], label: string
   return useCallback(
     async (typeId: ID, next: Bereich[], label: string) => {
       const before = qc.getQueryData<PageType[]>(['types'])?.find((t) => t.id === typeId)?.template ?? '[]';
-      const send = (template: Bereich[] | string) =>
+      if (rawLayout(next) === before) return true;
+      const publish = (template: Bereich[] | string) => () => {
+        void qc.cancelQueries({ queryKey: ['types'], exact: true });
+        qc.setQueryData<PageType[]>(['types'], (old) =>
+          old?.map((t) => (t.id === typeId ? { ...t, template: rawLayout(template) ?? '[]' } : t)),
+        );
+      };
+      const send = () =>
         sendQueued(
           templateTarget(typeId),
-          () => {
-            void qc.cancelQueries({ queryKey: ['types'], exact: true });
-            qc.setQueryData<PageType[]>(['types'], (old) =>
-              old?.map((t) => (t.id === typeId ? { ...t, template: rawLayout(template) ?? '[]' } : t)),
-            );
-          },
-          async () => ((await api.types.update(typeId, { template })) as PageType & { frozen?: ID[] }).frozen ?? [],
+          publish(next),
+          () => api.types.update(typeId, { template: next }) as Promise<PageType & { frozen?: ID[]; token?: string | null }>,
           invalidate,
         );
-      let frozen: ID[] = [];
+      let answer: (PageType & { frozen?: ID[]; token?: string | null }) | undefined;
       const ok = await guard('Die Vorlage konnte nicht gespeichert werden.', async () => {
-        frozen = await send(next);
+        answer = await send();
       });
-      if (!ok) return false;
+      if (!ok || !answer) return false;
+      const frozen = answer.frozen ?? [];
       if (frozen.length) {
         toast.show({
           message: `${frozen.length === 1 ? 'Eine Seite behält' : `${frozen.length} Seiten behalten`} ihr bisheriges Layout — sonst wären dort Einträge verschwunden.`,
         });
       }
+      let token = answer.token ?? null;
       push({
         label,
         apply: async () => {
-          frozen = await send(next);
+          token = (await send()).token ?? null;
         },
         revert: async () => {
-          await send(before);
-          for (const id of frozen) await api.pages.update(id, { layout: null });
-          if (frozen.length) await invalidate();
+          const t = token;
+          if (!t) throw new Error('Rückgängig ist nicht mehr möglich.');
+          await sendQueued(templateTarget(typeId), publish(before), () => api.undoToken(t), invalidate);
         },
       });
       return true;
