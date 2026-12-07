@@ -237,18 +237,20 @@ export function Sidebar({
   const dragPage = drag ? tree.byId.get(drag.id) : undefined;
   const listTop = listRef.current?.getBoundingClientRect().top ?? 0;
   const scrollTop = listRef.current?.scrollTop ?? 0;
+  // Off the page routes (Einstellungen, Archiv, …) „+ Seite" still works: under the root.
+  const newParent = currentId ?? tree.root?.id;
 
   return (
     <aside className="flex w-[288px] shrink-0 flex-col border-r border-black/[0.07] bg-[#efeeea]" data-sidebar>
       <div className="flex items-center justify-between gap-2 px-4 pb-1.5 pt-4">
         <span className="text-[11px] font-semibold uppercase tracking-wider text-neutral-400">Seiten</span>
-        {currentId != null && (
+        {newParent != null && (
           <button
             type="button"
             data-new-page
             className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-neutral-600 transition hover:bg-black/5 hover:text-neutral-900"
-            onClick={(e) => onNewPage(currentId, e.currentTarget.getBoundingClientRect())}
-            title="Neue Seite unter der aktuellen Seite"
+            onClick={(e) => onNewPage(newParent, e.currentTarget.getBoundingClientRect())}
+            title={currentId != null ? 'Neue Seite unter der aktuellen Seite' : `Neue Seite unter „${tree.root?.name ?? ''}“`}
           >
             <PlusIcon className="h-3.5 w-3.5" /> Seite
           </button>
@@ -378,6 +380,7 @@ export function Sidebar({
               ) : (
                 <button
                   type="button"
+                  data-new-subpage-of={p.id}
                   title={`Unterseite von „${p.name}“ anlegen`}
                   aria-label="Unterseite anlegen"
                   className="hidden h-6 w-6 shrink-0 items-center justify-center rounded-md text-neutral-400 transition hover:bg-black/5 hover:text-neutral-800 group-hover:inline-flex"

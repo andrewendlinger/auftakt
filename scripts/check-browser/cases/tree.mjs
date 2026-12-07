@@ -3,7 +3,7 @@
  * collapse); BA writes to it in `treeSeason` (new pages, the page menu, the toggle, the broadcast).
  */
 
-import { RUN } from '../config.mjs';
+import { RUN, UI } from '../config.mjs';
 import { clickIfThere, gone, gotoPage, open, openPageMenu, pageView, pin, refRow, shown, treeRow, until, windows } from '../browser.mjs';
 import { check } from '../report.mjs';
 import { api, scoped } from '../stack.mjs';
@@ -139,6 +139,34 @@ export async function runTree(fixtures) {
     `${sub} unter ${subPage?.parent_id}`,
   );
   await a.keyboard.press('Escape'); // the name field stays as it is
+
+  /** The page a „+" lands on after its type is picked, or null. */
+  const madeFrom = async (from) => {
+    await a
+      .waitForURL((u) => /^#\/p\/\d+$/.test(u.hash) && u.hash !== from, { timeout: 10_000 })
+      .catch(() => {});
+    const id = Number(new URL(a.url()).hash.match(/^#\/p\/(\d+)$/)?.[1] ?? NaN);
+    await a.keyboard.press('Escape');
+    return Number.isNaN(id) || `#/p/${id}` === from ? null : api(T(`/pages/${id}`));
+  };
+  await gotoPage(a, 22);
+  await treeRow(a, 27).hover();
+  await clickIfThere(a.locator('[data-new-subpage-of="27"]'));
+  await clickIfThere(a.locator('[data-new-page-type="projekt"]'));
+  const underRow = await madeFrom('#/p/22');
+  check(
+    'a tree row’s hover „+“ makes the page under that row, not under the open one',
+    underRow?.parent_id === 27 && (await treeRow(a, underRow.id).getAttribute('data-depth').catch(() => null)) === '2',
+    `${underRow?.id} unter ${underRow?.parent_id}`,
+  );
+  await refRow(a, 24, 12).hover();
+  check('…and a reference row has none', (await refRow(a, 24, 12).locator('[data-new-subpage-of]').count()) === 0);
+
+  await a.goto(`${UI}/#/einstellungen`);
+  await clickIfThere(a.locator('[data-new-page]'));
+  await clickIfThere(a.locator('[data-new-page-type="kuenstler"]'));
+  const offPage = await madeFrom('#/einstellungen');
+  check('off the page routes „+ Seite“ is still there and makes the page under the root', offPage?.parent_id === 20, `${offPage?.id} unter ${offPage?.parent_id}`);
 
   const menu = await openPageMenu(a, 22);
   check('right-click on a row opens its page menu', !!menu && (await menu.locator('[data-menu-item="move-to"]').count()) === 1);

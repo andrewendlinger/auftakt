@@ -1270,9 +1270,10 @@ in `scripts/check-browser/browser.mjs`; call the helper rather than re-deriving 
 - **BN · A roll-up lists descendants only.** `useBereichRows` puts a page's own rows in the Bereich
   their key names, so page 12's `alle-termine` shows 7, 8 (page 7) and 21 (page 13), but not 12's
   own 20 — that is in its `termine` — and not 6, which is past.
-- **BA, BI · „+ Seite" lives in a page route's sidebar** — `#/einstellungen/typen` has no
-  `[data-new-page]` — and „+ Unterseite" (`[data-new-subpage]`) only in the page bar, not on a tree
-  row.
+- **BA · Three „+" make a page.** The sidebar header's `[data-new-page]` makes it under the open
+  page, and off the page routes (`#/einstellungen`, …) under the root; a tree row's
+  `[data-new-subpage-of="<id>"]` under that row — shown only while the row is hovered, and absent
+  on a reference row; the page bar's `[data-new-subpage]` under the open page.
 - **BM · A gap the page already sits in is a no-op:** the label still names it („→ in „…“, nach
   „Großer Saal“") and the drop sends nothing. One `TREE_INDENT` (16 px) to the right nests it
   instead.

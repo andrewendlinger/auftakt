@@ -220,7 +220,7 @@ export async function runTemplates(fixtures) {
   await clickIfThere(t.locator('[data-create-type]'));
   const made = (await created)?.answer;
   const tab = t.locator(`[data-type-tab="${made?.key ?? 'kein-solcher-typ'}"]`);
-  // „+ Seite" lives in the sidebar of a page route, so the other window offers it.
+  // Asked in the other window: the new type reaches it without a reload.
   await clickIfThere(w4.locator('[data-new-page]'));
   const offered = await until(() => w4.locator('[data-new-page-menu]').innerText().catch(() => ''), (x) => x.includes(typeName), 5000);
   await w4.keyboard.press('Escape');
