@@ -131,7 +131,6 @@ process.on('exit', cleanup);
  * deleted — its port starts from the invariant it guards — and prints why it did not run.
  */
 const SEASON_COPY = 'M3-C: the season copy is rebuilt for the page tree; until then copySeasonData refuses';
-const ROLLUPS = 'M3-C: the dashboard and search still read the v1 tables until their page-tree rebuild';
 let skipped = 0;
 
 /**
@@ -677,19 +676,49 @@ try {
     check('a preview of a page that never existed is a 404', nobody.status === 404, String(nobody.status));
   }
 
-  // ------------------------------------------------------ search hides orphaned projects (WP-34)
-  // Projects go through `parentLive` like every hit type, or one under a trashed artist stays
-  // findable — the dead end SHL-07 closed elsewhere.
-  console.log('\n== search drops projects whose artist is in the trash (WP-34)');
-  if (!skip(ROLLUPS)) {
-    const artist = await ok('POST', '/artists', { name: 'Suchbar' });
-    await ok('POST', '/projects', { artist_id: artist.id, name: 'Suchprojekt', code: 'SUCH1' });
-    const before = await ok('GET', '/search?q=SUCH1');
-    check('the project is findable while its artist is live', before.projects.length === 1, JSON.stringify(before.projects));
+  // ------------------------------------------- search: pages, items, Notizen, never the trash
+  // Every hit type is filtered on its own `deleted_at` alone, which is enough only because a page
+  // delete stamps its subtree and rows as one batch (C4): a hit under a trashed page was the dead
+  // end SHL-07 closed, and a project under a trashed artist the one WP-34 found.
+  console.log('\n== search finds pages, items and Notizen, and nothing in the Papierkorb (SPEC §5, WP-34)');
+  {
+    const artist = await artistPage('Suchbar');
+    const project = await projectPage(artist.id, 'Suchprojekt', { code: 'SUCH1', notes: 'Wolkenkratzer' });
+    await ok('POST', '/tasks', { page_id: project.id, title: 'Zebra füttern' });
+    await ok('POST', '/events', { page_id: project.id, type: 'Termin', title: 'Probe', location: 'Zebrahaus', start_at: '2099-01-02', all_day: 1 });
+    await ok('POST', '/contacts', { page_id: artist.id, name: 'Frau Zebra' });
+    await ok('POST', '/links', { page_id: project.id, label: 'Plan', url: 'https://example.com/zebra' });
+    const notiz = JSON.parse((await ok('GET', '/types')).find((t) => t.key === 'projekt').template).find((b) => b.kind === 'notiz');
+    await ok('POST', '/texts', { page_id: project.id, bereich_key: notiz.key, body: '<p>Zebrastreifen malen</p>' });
 
-    await ok('DELETE', `/artists/${artist.id}`);
-    const after = await ok('GET', '/search?q=SUCH1');
-    check('and gone from search once the artist is trashed', after.projects.length === 0, JSON.stringify(after.projects));
+    const code = await ok('GET', '/search?q=SUCH1');
+    check('a page is found by its code', code.pages.some((p) => p.id === project.id && p.type_id === TYPE.projekt), JSON.stringify(code.pages));
+    const notes = await ok('GET', '/search?q=Wolkenkratz');
+    check('…and by its notes', notes.pages.some((p) => p.id === project.id), JSON.stringify(notes.pages));
+    const zebra = await ok('GET', '/search?q=zebra');
+    const got = (k) => zebra[k].map((r) => r.page_id);
+    check(
+      'every item kind is searched, each hit naming its page',
+      JSON.stringify([got('tasks'), got('events'), got('contacts'), got('links')]) ===
+        JSON.stringify([[project.id], [project.id], [artist.id], [project.id]]),
+      JSON.stringify([got('tasks'), got('events'), got('contacts'), got('links')]),
+    );
+    const text = zebra.texts.find((t) => t.page_id === project.id);
+    check('a Notiz is found by its text, under its heading', text?.bereich_key === notiz.key && text?.title === notiz.title, JSON.stringify(zebra.texts));
+    const miss = await ok('GET', '/search?q=Zebrx');
+    check('a miss finds nothing in any group', Object.values(miss).every((g) => g.length === 0), JSON.stringify(miss));
+    const short = await ok('GET', '/search?q=Z');
+    check('one character searches nothing', Object.values(short).every((g) => g.length === 0), JSON.stringify(short));
+    await ok('POST', '/tasks', { page_id: project.id, title: 'Rabatt 100% sicher' });
+    await ok('POST', '/tasks', { page_id: project.id, title: 'Rabatt 1000 sicher' });
+    const pct = (await ok('GET', `/search?q=${encodeURIComponent('0% s')}`)).tasks.map((t) => t.title);
+    check('a % in the query matches only itself (SRV-12)', JSON.stringify(pct) === JSON.stringify(['Rabatt 100% sicher']), pct.join(', '));
+
+    await ok('DELETE', `/pages/${artist.id}`);
+    const after = await ok('GET', '/search?q=zebra');
+    check('nothing under a trashed page is found', Object.values(after).every((g) => g.length === 0), JSON.stringify(after));
+    const page = await ok('GET', '/search?q=SUCH1');
+    check('…nor the subpage itself (WP-34)', page.pages.length === 0, JSON.stringify(page.pages));
   }
 
   // ------------------------------------------- a page delete takes its subtree (WP-34, C4)
