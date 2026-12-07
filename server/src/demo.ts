@@ -1436,7 +1436,7 @@ function seedNextSeason(file: string): void {
         // An artist-level event needs the own layout its page has this season; the copy carries
         // pages along their templates, which give a Künstler no Termine.
         if (e.deleted_at || e.artist_id != null) return;
-        const page = e.project_id != null ? pages.get(e.project_id) : e.artist_id != null ? pages.get(artistPage(e.artist_id)) : root;
+        const page = e.project_id != null ? pages.get(e.project_id) : root;
         insert(db, 'events', { page_id: page ?? root, type: e.type, title: e.title, start_at: e.start_at, end_at: e.end_at, all_day: e.all_day, location: e.location, sort_order: i });
       });
       writeSettings(db, [['link_categories', JSON.stringify(LINK_CATEGORIES)]]);
