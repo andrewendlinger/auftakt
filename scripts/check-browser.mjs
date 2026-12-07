@@ -96,7 +96,7 @@ const SCENARIOS = [
   { name: 'grid', run: runGrid, checks: null },
   { name: 'templates', run: runTemplates, checks: null },
   { name: 'moves', run: runMoves, checks: null },
-  { name: 'transfer', run: runTransfer, checks: null },
+  { name: 'transfer', run: runTransfer, checks: 53 },
   { name: 'trash', run: runTrash, checks: null },
 ];
 
