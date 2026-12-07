@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState, type ReactNode } from 'react';
-import { api } from '../../api/client';
+import { api, ApiError } from '../../api/client';
 import type { Bereich, ID, PageType } from '../../api/types';
 import { resourceUndo, useGuardedAction, useInvalidateAll, useTemplateWriter, useUndoableDelete, useUndoablePatch } from '../../hooks';
 import { findKey, withoutKey } from '../../lib/arrange';
@@ -135,7 +135,17 @@ function TypeDetail({
               title={pages > 0 ? 'Es gibt noch Seiten dieses Typs.' : 'Typ löschen'}
               data-delete-type
               onClick={() => {
-                void del({ label: `Typ „${type.name}“`, ...resourceUndo(api.types, type.id) }).then((ok) => ok && onDeleted());
+                void del({
+                  label: `Typ „${type.name}“`,
+                  ...resourceUndo(api.types, type.id),
+                  // The server counts trashed pages too; with none live, that is where they are.
+                  remove: () =>
+                    api.types.remove(type.id).catch((err: unknown) => {
+                      if (err instanceof ApiError && err.status === 409)
+                        throw new ApiError(409, 'Seiten dieses Typs liegen noch im Papierkorb', err.body);
+                      throw err;
+                    }),
+                }).then((ok) => ok && onDeleted());
               }}
             >
               <TrashIcon className="h-4 w-4" /> Löschen
