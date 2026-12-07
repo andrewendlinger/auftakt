@@ -5,6 +5,7 @@ import { resourceUndo, useGuardedAction, useInvalidateAll, useTemplateWriter, us
 import { findKey, withoutKey } from '../../lib/arrange';
 import { bereichTitle, isContentKind, KIND_META, parseLayout } from '../../lib/bereiche';
 import type { PageTree } from '../../lib/pageTree';
+import { typeDeleteRefusal } from '../../lib/typeDelete';
 import { Modal } from '../fields';
 import { PencilIcon, PlusIcon, TrashIcon } from '../icons';
 import { useUndo } from '../UndoProvider';
@@ -138,12 +139,13 @@ function TypeDetail({
                 void del({
                   label: `Typ „${type.name}“`,
                   ...resourceUndo(api.types, type.id),
-                  // The server counts trashed pages too; with none live, that is where they are.
                   remove: () =>
-                    api.types.remove(type.id).catch((err: unknown) => {
-                      if (err instanceof ApiError && err.status === 409)
-                        throw new ApiError(409, 'Seiten dieses Typs liegen noch im Papierkorb', err.body);
-                      throw err;
+                    api.types.remove(type.id).catch(async (err: unknown) => {
+                      if (!(err instanceof ApiError) || err.status !== 409) throw err;
+                      // Counted fresh: the tree on screen may be behind another window.
+                      const live = (await api.pages.tree().catch(() => null))?.filter((p) => p.type_id === type.id).length;
+                      if (live === undefined) throw err;
+                      throw new ApiError(409, typeDeleteRefusal(err.message, live), err.body);
                     }),
                 }).then((ok) => ok && onDeleted());
               }}
