@@ -49,7 +49,7 @@ landingRouter.patch('/', (req, res) => {
     const docs: NonNullable<(typeof patch)['documents']> = [];
     for (const raw of body.documents as Array<Record<string, unknown>>) {
       const label = String(raw?.label ?? '').trim();
-      if (!label) return res.status(400).json({ error: 'document label required' });
+      if (!label) return res.status(400).json({ error: 'Ein Dokument braucht eine Bezeichnung.' });
       const url = raw?.url == null ? null : String(raw.url).trim() || null;
       docs.push({ id: typeof raw?.id === 'number' ? raw.id : undefined, label, url });
     }
@@ -78,7 +78,7 @@ landingRouter.patch('/', (req, res) => {
     const sections: NonNullable<(typeof patch)['sections']> = [];
     for (const raw of body.sections as Array<Record<string, unknown>>) {
       const name = String(raw?.name ?? '').trim();
-      if (!name) return res.status(400).json({ error: 'section name required' });
+      if (!name) return res.status(400).json({ error: 'Ein Abschnitt braucht einen Namen.' });
       const value = raw?.value == null ? null : String(raw.value);
       let documents: Array<{ id?: number; label: string; url: string | null }> | undefined;
       if (raw?.documents !== undefined) {
@@ -88,7 +88,7 @@ landingRouter.patch('/', (req, res) => {
         documents = [];
         for (const doc of raw.documents as Array<Record<string, unknown>>) {
           const label = String(doc?.label ?? '').trim();
-          if (!label) return res.status(400).json({ error: 'document label required' });
+          if (!label) return res.status(400).json({ error: 'Ein Dokument braucht eine Bezeichnung.' });
           const url = doc?.url == null ? null : String(doc.url).trim() || null;
           documents.push({ id: typeof doc?.id === 'number' ? doc.id : undefined, label, url });
         }

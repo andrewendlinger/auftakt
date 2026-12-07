@@ -420,7 +420,7 @@ eventsRouter.post('/:id/duplicate', (req, res) => {
   const src = db.prepare('SELECT title FROM events WHERE id = ? AND deleted_at IS NULL').get(req.params.id) as
     | { title: string }
     | undefined;
-  if (!src) return res.status(404).json({ error: 'not found' });
+  if (!src) return res.status(404).json({ error: 'Der Termin existiert nicht mehr.' });
   const id = copyRow(db, 'events', Number(req.params.id), { title: `${src.title} (Kopie)` });
   res.status(201).json(db.prepare('SELECT * FROM events WHERE id = ?').get(id));
 });

@@ -432,6 +432,9 @@ export function createSeason(label: string): Season {
   return season;
 }
 
+/** The season routes answer these messages as they are, so they are the user's words. */
+const SEASON_GONE = 'Diese Saison gibt es nicht (mehr).';
+
 /**
  * Set the default season — what new windows and headerless callers resolve to. A window's
  * own season travels with each request (X-Auftakt-Season / ?season=), so activating no
@@ -440,7 +443,7 @@ export function createSeason(label: string): Season {
  */
 export function activateSeason(id: number): void {
   const reg = readRegistry();
-  if (!reg.seasons.some((s) => s.id === id)) throw new Error('unknown season');
+  if (!reg.seasons.some((s) => s.id === id)) throw new Error(SEASON_GONE);
   reg.activeId = id;
   saveRegistry(reg);
 }
@@ -454,7 +457,7 @@ export interface SeasonPatch {
 export function updateSeason(id: number, patch: SeasonPatch): void {
   const reg = readRegistry();
   const s = reg.seasons.find((x) => x.id === id);
-  if (!s) throw new Error('unknown season');
+  if (!s) throw new Error(SEASON_GONE);
   if (patch.label !== undefined) s.label = patch.label;
   // Cleared overrides are deleted, not stored as '' — no empty-string litter in seasons.json.
   if (patch.subtitle !== undefined) {
@@ -486,7 +489,7 @@ export function reorderSeasons(order: number[]): void {
     new Set(order).size !== order.length ||
     !order.every((id) => ids.has(id))
   ) {
-    throw new Error('order must contain every season id exactly once');
+    throw new Error('Ein anderes Fenster hat die Saisons inzwischen geändert.');
   }
   reg.seasons.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
   saveRegistry(reg); // activeId untouched
@@ -750,10 +753,10 @@ export function patchLanding(patch: {
 
 export function deleteSeason(id: number): void {
   const reg = readRegistry();
-  if (reg.seasons.length <= 1) throw new Error('cannot delete the last season');
-  if (id === reg.activeId) throw new Error('cannot delete the default season');
+  if (reg.seasons.length <= 1) throw new Error('Die letzte Saison lässt sich nicht löschen.');
+  if (id === reg.activeId) throw new Error('Die Standard-Saison lässt sich nicht löschen.');
   const s = reg.seasons.find((x) => x.id === id);
-  if (!s) throw new Error('unknown season');
+  if (!s) throw new Error(SEASON_GONE);
   reg.seasons = reg.seasons.filter((x) => x.id !== id);
   saveRegistry(reg);
   // A window pinned to this season may hold it in the pool: close first, or the unlink

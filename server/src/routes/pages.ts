@@ -95,7 +95,7 @@ pagesRouter.delete('/:id', (req, res) => {
 pagesRouter.get('/:id/dependents', (req, res) => {
   const db = getDb();
   const page = getPage(db, req.params.id);
-  if (!page || page.deleted_at) return res.status(404).json({ error: 'not found' });
+  if (!page || page.deleted_at) return res.status(404).json({ error: 'Die Seite existiert nicht mehr.' });
   const ids = liveSubtree(db, page.id);
   const onPages = JSON.stringify(ids);
   const byType: Record<string, number> = {};
@@ -304,7 +304,7 @@ typesRouter.post('/:id/adopt', (req, res) => {
   const type = db.prepare('SELECT * FROM page_types WHERE id = ? AND deleted_at IS NULL').get(Number(req.params.id)) as
     | { id: number; template: string }
     | undefined;
-  if (!type) throw new HttpError(404, 'not found');
+  if (!type) throw new HttpError(404, 'Der Seitentyp existiert nicht mehr.');
   const page = livePage(db, (req.body as { page_id?: unknown } | undefined)?.page_id, 400);
   if (page.type_id !== type.id) throw new HttpError(400, 'Die Seite hat einen anderen Typ.');
   const out = transaction(db, () => {

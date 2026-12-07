@@ -120,6 +120,22 @@ function checkColor(body: Body): void {
   }
 }
 
+/** A required column in the words a toast shows. */
+const FIELD_NAMES: Record<string, string> = {
+  title: 'Titel',
+  name: 'Name',
+  label: 'Bezeichnung',
+  plural: 'Mehrzahl',
+  color: 'Farbe',
+  type: 'Typ',
+  page_id: 'Seite',
+  parent_id: 'Übergeordnete Seite',
+  type_id: 'Seitentyp',
+  bereich_key: 'Bereich',
+};
+const missing = (key: string): string => `${FIELD_NAMES[key] ?? key} fehlt.`;
+const GONE = 'Der Eintrag existiert nicht mehr.';
+
 export function crudRouter(opts: CrudOptions): Router {
   const {
     table,
@@ -208,7 +224,7 @@ export function crudRouter(opts: CrudOptions): Router {
 
   r.get('/:id', (req, res) => {
     const row = one(table, req.params.id);
-    if (!row || row.deleted_at) return res.status(404).json({ error: 'not found' });
+    if (!row || row.deleted_at) return res.status(404).json({ error: GONE });
     res.json(row);
   });
 
@@ -220,7 +236,7 @@ export function crudRouter(opts: CrudOptions): Router {
       if (validatesColor) checkColor(body);
       applyJson(body, jsonColumns);
       for (const key of required) {
-        if (body[key] === undefined || body[key] === null || body[key] === '') throw new HttpError(400, `${key} is required`);
+        if (body[key] === undefined || body[key] === null || body[key] === '') throw new HttpError(400, missing(key));
       }
       const cols = Object.keys(body);
       if (cols.length === 0) throw new HttpError(400, 'no fields to insert');
@@ -242,7 +258,7 @@ export function crudRouter(opts: CrudOptions): Router {
     const db = getDb();
     const out = transaction(db, () => {
       const existing = one(table, req.params.id);
-      if (!existing || existing.deleted_at) throw new HttpError(404, 'not found');
+      if (!existing || existing.deleted_at) throw new HttpError(404, GONE);
       let body = pick((req.body ?? {}) as Body, writable);
       for (const key of createOnly) {
         if (!(key in body)) continue;
@@ -255,7 +271,7 @@ export function crudRouter(opts: CrudOptions): Router {
       // A partial update may omit a required field, but must not blank one it does send.
       for (const key of required) {
         if (key in body && (body[key] === undefined || body[key] === null || body[key] === '')) {
-          throw new HttpError(400, `${key} is required`);
+          throw new HttpError(400, missing(key));
         }
       }
       const cols = Object.keys(body);
@@ -304,7 +320,7 @@ export function crudRouter(opts: CrudOptions): Router {
   r.post('/:id/restore', (req, res) => {
     const db = getDb();
     const row = one(table, req.params.id);
-    if (!row) return res.status(404).json({ error: 'not found' });
+    if (!row) return res.status(404).json({ error: GONE });
     if (batched && row.del_batch != null) {
       // The Papierkorb's restore: the whole batch the row went with, refusals and Bereich included.
       restoreBatch(db, row.del_batch);

@@ -36,7 +36,7 @@ seasonsRouter.get('/stats', (_req, res) => {
 seasonsRouter.post('/', (req, res) => {
   const body = (req.body ?? {}) as Record<string, unknown>;
   const label = String(body.label ?? '').trim();
-  if (!label) return res.status(400).json({ error: 'label required' });
+  if (!label) return res.status(400).json({ error: 'Die Saison braucht einen Namen.' });
 
   const known = (v: unknown): number | null =>
     typeof v === 'number' && Number.isInteger(v) && seasonById(v) ? v : null;
@@ -82,7 +82,7 @@ seasonsRouter.post('/:id/activate', (req, res) => {
 });
 
 // Literal routes before the /:id matchers — PATCH /terms would otherwise be swallowed
-// by PATCH /:id (Number('terms') → NaN → a misleading "unknown season" 400).
+// by PATCH /:id (Number('terms') → NaN → a misleading 400 for a season that does not exist).
 seasonsRouter.post('/reorder', (req, res) => {
   const ids = (req.body as { ids?: unknown })?.ids;
   if (!Array.isArray(ids) || !ids.every((n) => typeof n === 'number')) {
@@ -114,7 +114,7 @@ seasonsRouter.patch('/:id', (req, res) => {
   const patch: SeasonPatch = {};
   if ('label' in body) {
     const label = String(body.label ?? '').trim();
-    if (!label) return res.status(400).json({ error: 'label required' });
+    if (!label) return res.status(400).json({ error: 'Die Saison braucht einen Namen.' });
     patch.label = label;
   }
   if ('subtitle' in body) patch.subtitle = body.subtitle == null ? null : String(body.subtitle).trim() || null;

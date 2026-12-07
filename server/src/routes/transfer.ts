@@ -133,7 +133,7 @@ function transferItem(db: Database, journal: Journal, table: ItemTable, id: numb
   const row = db.prepare(`SELECT * FROM ${table} WHERE id = ? AND deleted_at IS NULL`).get(id) as
     | { page_id: number; parent_id?: number | null }
     | undefined;
-  if (!row) throw new HttpError(404, 'not found');
+  if (!row) throw new HttpError(404, 'Der Eintrag existiert nicht mehr.');
   if (!copy && row.page_id === pageId) throw new HttpError(400, 'Der Eintrag liegt schon auf dieser Seite — Bereiche wechselt er per Bearbeiten.');
   const kind = KIND_OF_TABLE[table];
   const created = ensureOn(db, journal, pageId, kind);
