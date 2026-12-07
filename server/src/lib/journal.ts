@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { seasonById, seasonDb } from '../db';
 import { getPage, hiddenBy, layoutOf, movePage, type PageRef } from './pages';
 import { HttpError } from './query';
 import { transaction, type Database, type SqlValue } from './sqlite';
@@ -22,9 +23,16 @@ export type JournalOp =
   /** Move a page back to where it was (the move renumbered its siblings, which this redoes). */
   | { op: 'place'; id: number; expect_parent: number; parent_id: number; index: number; refs: PageRef[] }
   /** Bring a batch the change trashed back to live. */
-  | { op: 'untrash'; batch: number };
+  | { op: 'untrash'; batch: number }
+  /**
+   * A cross-season transfer journals in both files under one token; this names the other season
+   * and this file's side, so an undo arriving in either window finds both.
+   */
+  | { op: 'peer'; season: number; side: 'source' | 'target' };
 
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+
+export const newToken = (): string => randomBytes(16).toString('hex');
 
 export class Journal {
   private readonly touched = new Map<string, { table: string; id: number; before: Values }>();
@@ -59,8 +67,15 @@ export class Journal {
     this.extra.push({ op: 'untrash', batch });
   }
 
-  /** After the writes: seal what each row must still hold and store the journal. Returns its token. */
-  save(): string {
+  peer(season: number, side: 'source' | 'target'): void {
+    this.extra.push({ op: 'peer', season, side });
+  }
+
+  /**
+   * After the writes: seal what each row must still hold and store the journal. Returns its token —
+   * `token` when given, which is how both sides of a cross-season transfer share one.
+   */
+  save(token: string = newToken()): string {
     const ops: JournalOp[] = [];
     for (const { table, id, before } of this.touched.values()) {
       const cols = Object.keys(before);
@@ -83,7 +98,6 @@ export class Journal {
       if (row) ops.push({ op: 'remove', table, id, expect: row });
     }
     ops.push(...this.extra);
-    const token = randomBytes(16).toString('hex');
     this.db
       .prepare("INSERT INTO undo_journal (token, at, inverse) VALUES (?, datetime('now', 'localtime'), ?)")
       .run(token, JSON.stringify(ops));
@@ -94,66 +108,91 @@ export class Journal {
 const STALE = 'Seitdem wurde hier etwas geändert — Rückgängig ist nicht mehr möglich.';
 
 /**
- * Apply a journal's inverse in one transaction. Refused (409) when a touched row moved since or
+ * Apply a journal's inverse in one transaction — in both files for a cross-season transfer, both
+ * or neither (a `peer` op names the other season). Refused (409) when a touched row moved since or
  * went to or came back from the Papierkorb, when a page it would put something back onto is
  * trashed, when a created row was edited or is referenced by something newer, or when the result
  * would leave content without a Bereich (a row added since into a Bereich the undo takes away) or
  * break the task rules (`settleTasks`).
  */
 export function undoJournal(db: Database, token: string): void {
-  const row = db.prepare('SELECT inverse FROM undo_journal WHERE token = ?').get(token) as { inverse: string } | undefined;
-  if (!row) throw new HttpError(404, 'Rückgängig ist nicht mehr möglich.');
-  const ops = JSON.parse(row.inverse) as JournalOp[];
-  transaction(db, () => {
-    db.exec('PRAGMA defer_foreign_keys = ON');
-    const pages = new Set<number>();
-    const tables = new Set<string>();
-    // Every page the undo puts something back onto must still be live: a row brought back onto a
-    // trashed page would be live content nobody can see, outside that page's batch.
-    const live = (id: unknown): boolean => getPage(db, id)?.deleted_at === null;
-    for (const op of ops) {
-      if (op.op === 'set') {
-        const cols = Object.keys(op.expect);
-        const now = db.prepare(`SELECT ${cols.join(', ')} FROM ${op.table} WHERE id = ?`).get(op.id) as Values | undefined;
-        if (!now || cols.some((c) => !same(now[c], op.expect[c]))) throw new HttpError(409, STALE);
-        if (op.table !== 'pages' && typeof op.set.page_id === 'number' && !live(op.set.page_id)) throw new HttpError(409, STALE);
-      } else if (op.op === 'remove') {
-        const now = db.prepare(`SELECT * FROM ${op.table} WHERE id = ?`).get(op.id) as Values | undefined;
-        if (!now || !same(now, op.expect)) throw new HttpError(409, STALE);
-      } else if (op.op === 'place') {
-        if (!live(op.id) || getPage(db, op.id)?.parent_id !== op.expect_parent || !live(op.parent_id)) throw new HttpError(409, STALE);
-      } else if (!db.prepare('SELECT 1 FROM trash_batches WHERE id = ?').get(op.batch) || blockingPage(db, op.batch)) {
-        throw new HttpError(409, STALE);
-      }
-    }
-    for (const op of [...ops].reverse()) {
-      if (op.op === 'set') {
-        const cols = Object.keys(op.set);
-        db.prepare(
-          `UPDATE ${op.table} SET ${cols.map((c) => `${c} = ?`).join(', ')}, updated_at = datetime('now', 'localtime') WHERE id = ?`,
-        ).run(...cols.map((c) => op.set[c] ?? null), op.id);
-        tables.add(op.table);
-        if (op.table === 'pages') pages.add(op.id);
-        for (const v of [op.set.page_id, op.expect.page_id]) if (typeof v === 'number') pages.add(v);
-      } else if (op.op === 'remove') {
-        db.prepare(`DELETE FROM ${op.table} WHERE id = ?`).run(op.id);
-        tables.add(op.table);
-        if (typeof op.expect.page_id === 'number') pages.add(op.expect.page_id);
-      } else if (op.op === 'place') {
-        movePage(db, op.id, op.parent_id, op.index, op.refs);
-      } else {
-        untrash(db, op.batch);
-      }
-    }
-    settleTasks(db, ops.flatMap((op) => (op.op === 'set' && op.table === 'tasks' ? [op.id] : [])));
-    // A row added since that references a created one (a task on a copied page) blocks its removal.
-    if (tables.size && (db.prepare('PRAGMA foreign_key_check').all() as unknown[]).length) throw new HttpError(409, STALE);
-    for (const id of pages) {
-      const page = getPage(db, id);
-      if (page && !page.deleted_at && hiddenBy(db, id, layoutOf(db, page))) throw new HttpError(409, STALE);
-    }
-    db.prepare('DELETE FROM undo_journal WHERE token = ?').run(token);
+  const ops = journalOps(db, token);
+  if (!ops) throw new HttpError(404, 'Rückgängig ist nicht mehr möglich.');
+  const peer = ops.find((op) => op.op === 'peer');
+  if (!peer) {
+    transaction(db, () => applyInverse(db, token, ops))();
+    return;
+  }
+  const season = seasonById(peer.season);
+  if (!season) throw new HttpError(409, 'Die andere Saison gibt es nicht mehr — Rückgängig ist nicht mehr möglich.');
+  const other = seasonDb(season);
+  const otherOps = journalOps(other, token);
+  if (!otherOps) throw new HttpError(409, STALE);
+  // Two files cannot commit as one. The source side brings back what the move trashed, the target
+  // side removes what it created: the source commits first, so a failure between the two commits
+  // leaves the content in both seasons — never in neither.
+  const [source, sourceOps, target, targetOps] = peer.side === 'source' ? [db, ops, other, otherOps] : [other, otherOps, db, ops];
+  transaction(target, () => {
+    applyInverse(target, token, targetOps);
+    transaction(source, () => applyInverse(source, token, sourceOps))();
   })();
+}
+
+function journalOps(db: Database, token: string): JournalOp[] | null {
+  const row = db.prepare('SELECT inverse FROM undo_journal WHERE token = ?').get(token) as { inverse: string } | undefined;
+  return row ? (JSON.parse(row.inverse) as JournalOp[]) : null;
+}
+
+/** One file's side of an undo, inside the caller's transaction. */
+function applyInverse(db: Database, token: string, ops: readonly JournalOp[]): void {
+  db.exec('PRAGMA defer_foreign_keys = ON');
+  const pages = new Set<number>();
+  const tables = new Set<string>();
+  // Every page the undo puts something back onto must still be live: a row brought back onto a
+  // trashed page would be live content nobody can see, outside that page's batch.
+  const live = (id: unknown): boolean => getPage(db, id)?.deleted_at === null;
+  for (const op of ops) {
+    if (op.op === 'set') {
+      const cols = Object.keys(op.expect);
+      const now = db.prepare(`SELECT ${cols.join(', ')} FROM ${op.table} WHERE id = ?`).get(op.id) as Values | undefined;
+      if (!now || cols.some((c) => !same(now[c], op.expect[c]))) throw new HttpError(409, STALE);
+      if (op.table !== 'pages' && typeof op.set.page_id === 'number' && !live(op.set.page_id)) throw new HttpError(409, STALE);
+    } else if (op.op === 'remove') {
+      const now = db.prepare(`SELECT * FROM ${op.table} WHERE id = ?`).get(op.id) as Values | undefined;
+      if (!now || !same(now, op.expect)) throw new HttpError(409, STALE);
+    } else if (op.op === 'place') {
+      if (!live(op.id) || getPage(db, op.id)?.parent_id !== op.expect_parent || !live(op.parent_id)) throw new HttpError(409, STALE);
+    } else if (op.op === 'untrash' && (!db.prepare('SELECT 1 FROM trash_batches WHERE id = ?').get(op.batch) || blockingPage(db, op.batch))) {
+      throw new HttpError(409, STALE);
+    }
+  }
+  for (const op of [...ops].reverse()) {
+    if (op.op === 'set') {
+      const cols = Object.keys(op.set);
+      db.prepare(
+        `UPDATE ${op.table} SET ${cols.map((c) => `${c} = ?`).join(', ')}, updated_at = datetime('now', 'localtime') WHERE id = ?`,
+      ).run(...cols.map((c) => op.set[c] ?? null), op.id);
+      tables.add(op.table);
+      if (op.table === 'pages') pages.add(op.id);
+      for (const v of [op.set.page_id, op.expect.page_id]) if (typeof v === 'number') pages.add(v);
+    } else if (op.op === 'remove') {
+      db.prepare(`DELETE FROM ${op.table} WHERE id = ?`).run(op.id);
+      tables.add(op.table);
+      if (typeof op.expect.page_id === 'number') pages.add(op.expect.page_id);
+    } else if (op.op === 'place') {
+      movePage(db, op.id, op.parent_id, op.index, op.refs);
+    } else if (op.op === 'untrash') {
+      untrash(db, op.batch);
+    }
+  }
+  settleTasks(db, ops.flatMap((op) => (op.op === 'set' && op.table === 'tasks' ? [op.id] : [])));
+  // A row added since that references a created one (a task on a copied page) blocks its removal.
+  if (tables.size && (db.prepare('PRAGMA foreign_key_check').all() as unknown[]).length) throw new HttpError(409, STALE);
+  for (const id of pages) {
+    const page = getPage(db, id);
+    if (page && !page.deleted_at && hiddenBy(db, id, layoutOf(db, page))) throw new HttpError(409, STALE);
+  }
+  db.prepare('DELETE FROM undo_journal WHERE token = ?').run(token);
 }
 
 interface TaskPlace {

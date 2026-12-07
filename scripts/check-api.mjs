@@ -11,7 +11,7 @@
  * direct sqlite backdating step — on `tsx index.ts`, not `npm run dev`, whose `tsx watch`
  * supervisor would answer the second boot's health check from the first process.
  */
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -120,6 +120,30 @@ async function sheetOf(query) {
 }
 
 /**
+ * Replace a season file with a generation-1 one, written by the frozen v1 open path under the
+ * server's tsx — the shape the last v1 build left. Only for a file no running server holds open.
+ * @param {string} file
+ * @param {string} saison
+ * @param {string} artist
+ */
+function buildV1Season(file, saison, artist) {
+  for (const sfx of ['', '-wal', '-shm']) rmSync(file + sfx, { force: true });
+  const script = join(dataDir, 'v1-build.mts');
+  writeFileSync(
+    script,
+    `const lib = await import(${JSON.stringify(join(REPO, 'server/src/lib/sqlite.ts'))});
+     const v1 = await import(${JSON.stringify(join(REPO, 'server/src/legacy/v1.ts'))});
+     const db = lib.openDb(${JSON.stringify(file)});
+     v1.v1InitDb(db, true);
+     db.prepare("UPDATE settings SET value = ? WHERE key = 'saison'").run(${JSON.stringify(saison)});
+     db.prepare('INSERT INTO artists (name) VALUES (?)').run(${JSON.stringify(artist)});
+     db.close();`,
+  );
+  const out = spawnSync(join(REPO, 'server/node_modules/.bin/tsx'), [script], { encoding: 'utf8', cwd: join(REPO, 'server') });
+  if (out.status !== 0) throw new Error(`Die Saison der Generation 1 ließ sich nicht bauen:\n${out.stderr}`);
+}
+
+/**
  * Carried across the stop/start boundary, where the purge and the on-disk checks run.
  * @type {string | null}
  */
@@ -147,24 +171,6 @@ function cleanup() {
   rmSync(dataDir, { recursive: true, force: true });
 }
 process.on('exit', cleanup);
-
-/*
- * What still waits for the page-tree rebuild of its route (M3-C). Such a section is kept, not
- * deleted — its port starts from the invariant it guards — and prints why it did not run.
- */
-const SEASON_COPY = 'M3-C: the season copy is rebuilt for the page tree; until then copySeasonData refuses';
-let skipped = 0;
-
-/**
- * @param {string} reason
- * @param {string} [what] names the part, for a skip inside a section that otherwise runs
- * @returns {boolean} always true; typed wide so the block it guards still typechecks
- */
-function skip(reason, what) {
-  skipped++;
-  console.log(`  skip  ${what ? `${what}: ` : ''}${reason}`);
-  return true;
-}
 
 try {
   await startServer();
@@ -1696,7 +1702,7 @@ try {
     check('a copy gets a fresh id on the target and leaves the original', copied.id !== parent.id && copy.page_id === src.id && (await ok('GET', `/tasks/${parent.id}`)).page_id === dst.id);
     check('…with its subtasks', (await ok('GET', `/tasks?page_id=${src.id}`)).some((t) => t.parent_id === copied.id));
     const otherSeason = await req('POST', '/transfer', { what: { kind: 'task', id: parent.id }, to: { page_id: src.id, season: 999 }, mode: 'copy' });
-    check('a transfer into another season is not there yet (M3-C)', otherSeason.status === 501, String(otherSeason.status));
+    check('a transfer into a season that does not exist is refused', otherSeason.status === 400, String(otherSeason.status));
 
     // A Bereich travels as itself: its key kept, renamed where the target already uses it.
     const p1 = await projectPage(src.id, 'Notiz-Quelle');
@@ -1815,62 +1821,234 @@ try {
   }
 
   // ------------------------------------------------------------------ season copy (DBW-06)
-  // Every child row is gated on the parent that *actually arrived*, not on the group flag:
-  // `includeEvents` forces artists along but NOT projects, so a project's event stays behind.
-  // Copying it anyway (DBW-06) is invisible until a foreign_key_check or an export.
-  console.log('\n== season copy leaves no dangling rows (DBW-06)');
-  if (!skip(SEASON_COPY)) {
-    const artist = await ok('POST', '/artists', { name: 'Kopie' });
-    const project = await ok('POST', '/projects', { artist_id: artist.id, name: 'Projekt', code: 'K1' });
-    await ok('POST', '/events', { artist_id: artist.id, type: 'Auftritt', title: 'Termin am Künstler', start_at: '2026-09-01', all_day: 1 });
-    await ok('POST', '/events', { project_id: project.id, type: 'Auftritt', title: 'Termin am Projekt', start_at: '2026-09-02', all_day: 1 });
+  // „Neue Saison" copies picked pages (SPEC §4). A page picked without its parent goes directly
+  // under the new root — never under nothing (DBW-06's dangling row, in page form). Asserted on
+  // disk after the shutdown.
+  console.log('\n== Neue Saison copies the picked pages and leaves no dangling rows (SPEC §4, DBW-06)');
+  {
+    const artist = await artistPage('Kopie');
+    const project = await projectPage(artist.id, 'Projekt', { code: 'K1' });
+    await ok('POST', '/events', { page_id: artist.id, type: 'Auftritt', title: 'Termin am Künstler', start_at: '2026-09-01', all_day: 1 });
+    await ok('POST', '/events', { page_id: project.id, type: 'Auftritt', title: 'Termin am Projekt', start_at: '2026-09-02', all_day: 1 });
+    // Arranged before the copy: `layout` holds no user *content*, which makes it easy to forget (WP-25).
+    const template = JSON.parse((await ok('GET', `/types/${TYPE.projekt}`)).template);
+    await ok('PATCH', `/pages/${project.id}`, { layout: template.filter((b) => b.kind !== 'links') });
+    // A trashed page cannot be picked: its batch took the page below it too (C4).
+    const trashedArtist = await artistPage('Kopie-Papierkorb');
+    const waif = await projectPage(trashedArtist.id, 'Kopie-Waise', { code: 'W1' });
+    await ok('DELETE', `/pages/${trashedArtist.id}`);
 
-    // Arranged before the copy: `layout` holds no user *content*, which makes it easy to forget
-    // in COPY_COLS (WP-25).
-    await ok('PATCH', `/artists/${artist.id}`, { layout: [{ key: 'kontakte', width: 'half' }] });
-    await ok('PATCH', `/projects/${project.id}`, { layout: [{ key: 'termine', width: 'half' }] });
-
-    // …and the page's task columns (WP-59), for the same reason.
-    await ok('PATCH', `/artists/${artist.id}`, { task_columns: { priority: true } });
-    await ok('PATCH', `/projects/${project.id}`, { task_columns: { due: false } });
-
-    // A scoped column travels with its parent only if that parent arrived (WP-51, DBW-06). This
-    // copy takes artists but not projects, so the pair splits.
-    await ok('POST', '/custom-columns', { name: 'Kopie-Künstlerspalte', type: 'text', scope: 'artist', artist_id: artist.id });
-    await ok('POST', '/custom-columns', { name: 'Kopie-Projektspalte', type: 'text', scope: 'project', project_id: project.id });
-
-    // The projects arm: a project whose artist is in the Papierkorb is still live, and
-    // `projects.artist_id` is NOT NULL, so copying it alone plants a row pointing at nothing.
-    const trashedArtist = await ok('POST', '/artists', { name: 'Kopie-Papierkorb' });
-    await ok('POST', '/projects', { artist_id: trashedArtist.id, name: 'Kopie-Waise', code: 'W1' });
-    await ok('DELETE', `/artists/${trashedArtist.id}`);
-
-    const season = await ok('POST', '/seasons', { label: 'Kopie ohne Projekte', copyFrom: 1, includeEvents: true });
+    const season = await ok('POST', '/seasons', { label: 'Kopie ohne Künstler', setup_from: 1, pages_from: { season: 1, page_ids: [project.id, waif.id] } });
     check('the copy reported no error', season.copyError === undefined, String(season.copyError));
+    check('…and says how many pages came', season.pages === 1, JSON.stringify(season));
     copyTarget = seasonFile(season.file);
 
-    // A second copy, this one *with* projects, so the project half of the layout is reachable.
-    const withProjects = await ok('POST', '/seasons', { label: 'Kopie mit Projekten', copyFrom: 1, includeProjects: true });
-    check('the second copy reported no error', withProjects.copyError === undefined, String(withProjects.copyError));
-    projectCopyTarget = seasonFile(withProjects.file);
+    // A second copy, this one *with* the artist, so the project lands under it.
+    const withArtist = await ok('POST', '/seasons', { label: 'Kopie mit Künstler', setup_from: 1, pages_from: { season: 1, page_ids: [artist.id, project.id] } });
+    check('the second copy reported no error', withArtist.copyError === undefined, String(withArtist.copyError));
+    projectCopyTarget = seasonFile(withArtist.file);
   }
 
   // ------------------------------------------- season copy, season-level rows (WP-47)
-  // Parentless rows travel with their groups: contacts with includeContacts, events with
-  // includeEvents, and links with includeSettings (their placement lives in dashboard_layout).
-  // Asserted on disk after the shutdown.
-  console.log('\n== season copy carries season-level rows with their groups (WP-47)');
-  if (!skip(SEASON_COPY)) {
-    const seasonEvent = (await ok('GET', '/events?scope=season')).find((e) => e.title === 'Saison-Termin');
-    await ok('POST', '/links', { event_id: seasonEvent.id, label: 'Dokument am Saison-Termin', url: 'https://e.org/termin' });
+  // The season's own rows live on the root page; a new season starts with a fresh root named
+  // after it. What the setup carries is the settings (SPEC §4 „setup ="). Asserted on disk after
+  // the shutdown.
+  console.log('\n== Neue Saison starts a fresh root and takes the setup only when asked (WP-47)');
+  {
+    await ok('POST', '/contacts', { page_id: ROOT, name: 'Saison-Kontakt' });
+    await ok('POST', '/links', { page_id: ROOT, label: 'Saison-Dokument', url: 'https://e.org/saison' });
+    await ok('PATCH', '/settings', { link_categories: [{ value: 'vertrag', label: 'Vertrag', color: '#e2e8f0' }] });
 
-    const withGroups = await ok('POST', '/seasons', { label: 'Kopie Saison-Ebene', copyFrom: 1, includeContacts: true, includeEvents: true, includeSettings: true });
-    check('the with-groups copy reported no error', withGroups.copyError === undefined, String(withGroups.copyError));
-    seasonScopeCopy = seasonFile(withGroups.file);
+    const withSetup = await ok('POST', '/seasons', { label: 'Kopie Saison-Ebene', setup_from: 1 });
+    check('the with-setup copy reported no error', withSetup.copyError === undefined, String(withSetup.copyError));
+    seasonScopeCopy = seasonFile(withSetup.file);
 
-    const withoutGroups = await ok('POST', '/seasons', { label: 'Kopie ohne Saison-Ebene', copyFrom: 1, includeArtists: true });
-    check('the without-groups copy reported no error', withoutGroups.copyError === undefined, String(withoutGroups.copyError));
-    seasonScopeBare = seasonFile(withoutGroups.file);
+    const bare = await ok('POST', '/seasons', { label: 'Kopie ohne Einrichtung', period: '1.–3. Mai' });
+    check('a season without setup_from starts from the built-in setup', bare.copyError === undefined && bare.period === '1.–3. Mai', JSON.stringify(bare));
+    seasonScopeBare = seasonFile(bare.file);
+    const refused = await req('POST', '/seasons', { label: 'Kopie von nirgends', setup_from: 999 });
+    check('an unknown setup_from is refused before the season exists', refused.status === 400 && !(await ok('GET', '/seasons')).seasons.some((x) => x.label === 'Kopie von nirgends'), String(refused.status));
+  }
+
+  // ------------------------------------------------- Neue Saison: setup and per-kind options
+  // SPEC §4: the setup comes from a chosen season, picked pages with what is ticked — open tasks
+  // only when asked and then fresh (first open status, no due date), done tasks never, Termine
+  // never. Values of a custom column follow it to the column's copy.
+  console.log('\n== Neue Saison takes the setup and the ticked kinds of the picked pages (SPEC §4)');
+  {
+    const location = await ok('POST', '/types', { name: 'Location', plural: 'Locations', color: '#0ea5e9' });
+    const budget = await ok('POST', '/custom-columns', { name: 'Budget', type: 'select', options: [{ value: 'hoch', label: 'Hoch', color: '#fee2e2' }] });
+    const halle = await ok('POST', '/pages', { type_id: location.id, parent_id: ROOT, name: 'Setup-Halle' });
+    const project = await projectPage((await artistPage('Setup-Künstler')).id, 'Setup-Projekt');
+    await ok('POST', '/texts', { page_id: project.id, bereich_key: 'notiz1', body: '<p>reist mit</p>' });
+    await ok('POST', '/contacts', { page_id: project.id, name: 'bleibt hier' });
+    await ok('POST', '/links', { page_id: project.id, label: 'Setup-Link', url: 'https://e.org/setup' });
+    await ok('POST', '/events', { page_id: project.id, type: 'Termin', title: 'Setup-Termin', start_at: '2026-09-03', all_day: 1 });
+    const open = await ok('POST', '/tasks', { page_id: project.id, title: 'offen', status: 'active', due_date: '2026-09-20', custom_values: { [budget.id]: 'hoch' } });
+    await ok('POST', '/tasks', { parent_id: open.id, title: 'offenes Kind' });
+    await ok('POST', '/tasks', { page_id: project.id, title: 'erledigt', status: 'done' });
+
+    const made = await ok('POST', '/seasons', {
+      label: 'Setup-Saison',
+      period: 'Juni 2027',
+      setup_from: 1,
+      pages_from: { season: 1, page_ids: [project.id, halle.id], include: { openTasks: true, contacts: false } },
+    });
+    const H = { 'x-auftakt-season': String(made.id) };
+    check('the season with setup and pages copied without error', made.copyError === undefined && made.pages === 2, JSON.stringify(made));
+    check('…and keeps the period it was given', made.period === 'Juni 2027', String(made.period));
+    const types = await ok('GET', '/types', undefined, H);
+    check('a user type comes with the setup, under the same key', types.some((t) => t.key === location.key && t.name === 'Location'), JSON.stringify(types.map((t) => t.key)));
+    const columns = await ok('GET', '/custom-columns', undefined, H);
+    const budgetThere = columns.find((c) => c.key === budget.key);
+    check('a custom column comes with the setup, under the same key', !!budgetThere, JSON.stringify(columns.map((c) => c.key)));
+    const pages = await ok('GET', '/pages', undefined, H);
+    const root = pages.find((p) => p.parent_id === null);
+    check('the new root is named after the season', root?.name === 'Setup-Saison', String(root?.name));
+    const projectThere = pages.find((p) => p.name === 'Setup-Projekt');
+    const halleThere = pages.find((p) => p.name === 'Setup-Halle');
+    check('picked pages without their parent land under the new root', projectThere?.parent_id === root.id && halleThere?.parent_id === root.id);
+    check('…a page of a user type keeps its type', types.find((t) => t.id === halleThere?.type_id)?.key === location.key);
+    const tasks = await ok('GET', `/tasks?page_id=${projectThere.id}`, undefined, H);
+    const openThere = tasks.find((t) => t.title === 'offen');
+    check('open tasks come when ticked, fresh: first open status, no due date', openThere?.status === 'new' && openThere?.due_date === null, JSON.stringify(openThere));
+    check('…with their open subtasks', tasks.some((t) => t.title === 'offenes Kind' && t.parent_id === openThere?.id));
+    check('done tasks never come', !tasks.some((t) => t.title === 'erledigt'));
+    const values = typeof openThere?.custom_values === 'string' ? JSON.parse(openThere.custom_values) : (openThere?.custom_values ?? {});
+    check('a custom value follows its column to the copy’s id', values[String(budgetThere?.id)] === 'hoch', JSON.stringify(values));
+    check('texts and links come (on by default)', (await ok('GET', `/texts?page_id=${projectThere.id}`, undefined, H)).length === 1 && (await ok('GET', `/links?page_id=${projectThere.id}`, undefined, H)).length === 1);
+    check('contacts stay when unticked', (await ok('GET', `/contacts?page_id=${projectThere.id}`, undefined, H)).length === 0);
+    check('Termine stay in their season', (await ok('GET', '/events', undefined, H)).length === 0);
+    const unknownPage = await req('POST', '/seasons', { label: 'Kopie von Luft', pages_from: { season: 1, page_ids: 'alle' } });
+    check('a malformed pages_from is refused before the season exists', unknownPage.status === 400, String(unknownPage.status));
+  }
+
+  // --------------------------------------------------------- transfer into another season
+  // SPEC §2 `to.season`: types by key, then name, created when missing; custom columns likewise,
+  // values remapped; a copy is fresh, a move keeps everything and leaves a `moved-out` batch
+  // behind. One token undoes both files, from either season's window, or neither.
+  console.log('\n== transfer into another season: copy or move, matched by key, undone in both files (SPEC §2)');
+  {
+    const T = await ok('POST', '/seasons', { label: 'Transfer-Zielsaison' });
+    const H = { 'x-auftakt-season': String(T.id) };
+    const targetFile = seasonFile(T.file);
+    // The target's Künstler type went by another name; the transfer still finds it by its key.
+    const tTypes = await ok('GET', '/types', undefined, H);
+    const tArtistType = tTypes.find((t) => t.key === 'kuenstler');
+    await ok('PATCH', `/types/${tArtistType.id}`, { name: 'Act', plural: 'Acts' }, H);
+    // A type of the same name but its own key: matched by name, so nothing is created for it.
+    const stage = await ok('POST', '/types', { name: 'Bühne', plural: 'Bühnen', color: '#a3e635' });
+    const tStage = await ok('POST', '/types', { name: 'Bühne', plural: 'Bühnen', color: '#a3e635' }, H);
+    const club = await ok('POST', '/types', { name: 'Club', plural: 'Clubs', color: '#f472b6' });
+    // A column of the same name and type but its own key and id, missing the source's option.
+    await ok('POST', '/custom-columns', { name: 'Platzhalter', type: 'text' }, H);
+    const tBudget = await ok('POST', '/custom-columns', { name: 'Budget', type: 'select', options: [{ value: 'tief', label: 'Tief', color: '#e2e8f0' }] }, H);
+    const budget = (await ok('GET', '/custom-columns')).find((c) => c.name === 'Budget');
+
+    const artist = await artistPage('Reise-Künstler');
+    const project = await projectPage(artist.id, 'Reise-Projekt');
+    await ok('POST', '/texts', { page_id: project.id, bereich_key: 'notiz1', body: '<p>Reisetext</p>' });
+    await ok('POST', '/contacts', { page_id: project.id, name: 'Reise-Kontakt' });
+    await ok('POST', '/events', { page_id: project.id, type: 'Termin', title: 'Reise-Termin', start_at: '2026-09-05', all_day: 1 });
+    const open = await ok('POST', '/tasks', { page_id: project.id, title: 'Reise-Aufgabe', status: 'active', due_date: '2026-09-21', custom_values: { [budget.id]: 'hoch' } });
+    await ok('POST', '/tasks', { parent_id: open.id, title: 'Reise-Kind' });
+    await ok('POST', '/tasks', { page_id: project.id, title: 'Reise-erledigt', status: 'done' });
+    const sourceBefore = (await ok('GET', '/pages')).length;
+
+    // 1. A page copy, undone from the target's window.
+    const copied = await req('POST', '/transfer', { what: { kind: 'page', id: artist.id }, to: { season: T.id }, mode: 'copy', include: { openTasks: true } });
+    check('a page copies into another season (201)', copied.status === 201 && /^[0-9a-f]{32}$/.test(copied.body?.token ?? ''), `${copied.status} ${JSON.stringify(copied.body)}`);
+    check('…creating no type for a Künstler renamed in the target: matched by key', copied.body?.created_types?.length === 0, JSON.stringify(copied.body?.created_types));
+    check('…and no column for a Budget the target has under another key: matched by name', copied.body?.created_columns?.length === 0, JSON.stringify(copied.body?.created_columns));
+    let there = await ok('GET', '/pages', undefined, H);
+    const artistThere = there.find((p) => p.id === copied.body.id);
+    const projectThere = there.find((p) => p.parent_id === artistThere?.id);
+    check('the copy is a Künstler of the target, under its root', artistThere?.type_id === tArtistType.id && there.find((p) => p.id === artistThere.parent_id)?.parent_id === null);
+    check('…with its subpage', projectThere?.name === 'Reise-Projekt');
+    const tasksThere = await ok('GET', `/tasks?page_id=${projectThere?.id}`, undefined, H);
+    const openThere = tasksThere.find((t) => t.title === 'Reise-Aufgabe');
+    check('a copied task is fresh: first open status, no due date', openThere?.status === 'new' && openThere?.due_date === null, JSON.stringify(openThere));
+    check('…with its subtask, and without the done one', tasksThere.some((t) => t.title === 'Reise-Kind') && !tasksThere.some((t) => t.title === 'Reise-erledigt'));
+    const values = typeof openThere?.custom_values === 'string' ? JSON.parse(openThere.custom_values) : (openThere?.custom_values ?? {});
+    check('its custom value sits under the target column’s id', values[String(tBudget.id)] === 'hoch' && tBudget.id !== budget.id, JSON.stringify(values));
+    const tBudgetNow = (await ok('GET', '/custom-columns', undefined, H)).find((c) => c.id === tBudget.id);
+    const tBudgetOptions = typeof tBudgetNow.options === 'string' ? JSON.parse(tBudgetNow.options) : tBudgetNow.options;
+    check('…whose options gained the value it lacked', tBudgetOptions.some((o) => o.value === 'hoch' && o.label === 'Hoch'), JSON.stringify(tBudgetOptions));
+    check('a copy leaves the source as it was', (await ok('GET', '/pages')).length === sourceBefore && (await ok('GET', `/tasks/${open.id}`)).status === 'active');
+    const undoCopy = await req('POST', `/transfer/${copied.body.token}/undo`, undefined, H);
+    check('the copy undoes from the target season’s window', undoCopy.status === 200, `${undoCopy.status} ${JSON.stringify(undoCopy.body)}`);
+    there = await ok('GET', '/pages', undefined, H);
+    check('…and the copied pages are gone there', !there.some((p) => p.name === 'Reise-Künstler' || p.name === 'Reise-Projekt'));
+
+    // 2. A page move with a type the target lacks, undone from the source's window.
+    const venue = await ok('POST', '/pages', { type_id: club.id, parent_id: ROOT, name: 'Reise-Club' });
+    const onStage = await ok('POST', '/pages', { type_id: stage.id, parent_id: venue.id, name: 'Reise-Bühne' });
+    const venueEvent = await ok('POST', '/events', { page_id: venue.id, type: 'Termin', title: 'Club-Termin', start_at: '2026-09-06', all_day: 1 });
+    const venueTask = await ok('POST', '/tasks', { page_id: onStage.id, title: 'Bühnen-Aufgabe', status: 'active', due_date: '2026-09-22' });
+    const moved = await req('POST', '/transfer', { what: { kind: 'page', id: venue.id }, to: { season: T.id }, mode: 'move' });
+    check('a page moves into another season (201)', moved.status === 201, `${moved.status} ${JSON.stringify(moved.body)}`);
+    let tTypesNow = await ok('GET', '/types', undefined, H);
+    check('…creating the type the target lacks, under the same key', moved.body?.created_types?.length === 1 && tTypesNow.some((t) => t.id === moved.body.created_types[0] && t.key === club.key), JSON.stringify(moved.body?.created_types));
+    there = await ok('GET', '/pages', undefined, H);
+    const stageThere = there.find((p) => p.name === 'Reise-Bühne');
+    check('…matching a type of the same name by its name', stageThere?.type_id === tStage.id, JSON.stringify(stageThere));
+    const movedTask = (await ok('GET', `/tasks?page_id=${stageThere?.id}`, undefined, H))[0];
+    check('a move keeps a task’s status and due date', movedTask?.status === 'active' && movedTask?.due_date === '2026-09-22', JSON.stringify(movedTask));
+    check('…and takes the Termine along', (await ok('GET', '/events', undefined, H)).some((e) => e.title === 'Club-Termin'));
+    const tRoot = there.find((p) => p.parent_id === null);
+    const tRootLists = JSON.parse(tRoot.layout ?? (tTypesNow.find((t) => t.id === tRoot.type_id).template))
+      .filter((b) => b.kind === 'unterseiten')
+      .some((b) => !b.config?.typeFilter || b.config.typeFilter.includes(club.key));
+    check('…and the target root lists the new type', tRootLists);
+    check('the moved page left the source', (await req('GET', `/pages/${venue.id}`)).status === 404 && (await req('GET', `/events/${venueEvent.id}`)).status === 404);
+    const batch = (await ok('GET', '/deleted')).find((b) => b.reason === 'moved-out' && b.note?.moved_to?.page_id === tRoot.id && b.counts?.page === 2);
+    check('…as one moved-out batch in the Papierkorb', !!batch, JSON.stringify((await ok('GET', '/deleted')).map((b) => [b.reason, b.note, b.counts])));
+    check('…whose note names the target season', batch?.note?.moved_to?.season === T.id && batch?.note?.moved_to?.label === 'Transfer-Zielsaison', JSON.stringify(batch?.note));
+    const days = batch ? (Date.parse(batch.purge_at.replace(' ', 'T')) - Date.now()) / 86_400_000 : 0;
+    check('…kept for 30 days', days > 29 && days <= 30, String(days));
+    const undoMove = await req('POST', `/transfer/${moved.body.token}/undo`);
+    check('the move undoes from the source season’s window', undoMove.status === 200, `${undoMove.status} ${JSON.stringify(undoMove.body)}`);
+    check('…the page is back in the source with its rows', (await ok('GET', `/pages/${venue.id}`)).deleted_at === null && (await ok('GET', `/tasks/${venueTask.id}`)).deleted_at === null);
+    check('…the moved-out batch is gone', !(await ok('GET', '/deleted')).some((b) => b.id === batch?.id));
+    there = await ok('GET', '/pages', undefined, H);
+    tTypesNow = await ok('GET', '/types', undefined, H);
+    check('…and the target holds neither the pages nor the created type', !there.some((p) => p.name === 'Reise-Club') && !tTypesNow.some((t) => t.key === club.key));
+
+    // 3. A Bereich move; its undo refused once the target side changed — nothing changes anywhere.
+    const tProject = await ok('POST', '/pages', { type_id: tTypes.find((t) => t.key === 'projekt').id, parent_id: tRoot.id, name: 'Ziel-Projekt' }, H);
+    const contactsKey = JSON.parse((await ok('GET', `/types/${TYPE.projekt}`)).template).find((b) => b.kind === 'kontakte').key;
+    const bereichMove = await req('POST', '/transfer', { what: { kind: 'bereich', page_id: project.id, key: contactsKey }, to: { season: T.id, page_id: tProject.id }, mode: 'move' });
+    check('a Bereich moves into another season', bereichMove.status === 201 && typeof bereichMove.body?.created_bereich === 'string', `${bereichMove.status} ${JSON.stringify(bereichMove.body)}`);
+    const contactThere = (await ok('GET', `/contacts?page_id=${tProject.id}`, undefined, H)).find((c) => c.name === 'Reise-Kontakt');
+    check('…its rows land in the new Bereich there', !!contactThere && contactThere.bereich_key === bereichMove.body?.created_bereich, JSON.stringify(contactThere));
+    const sourceLayout = JSON.parse((await ok('GET', `/pages/${project.id}`)).layout ?? '[]');
+    check('…and leave the source page’s layout', !sourceLayout.some((b) => b.key === contactsKey), JSON.stringify(sourceLayout.map((b) => b.key)));
+    const bereichBatch = (await ok('GET', '/deleted')).find((b) => b.reason === 'moved-out' && b.note?.bereich?.key === contactsKey);
+    check('…the batch note carries the Bereich and the target', bereichBatch?.note?.page_id === project.id && bereichBatch?.note?.moved_to?.page_id === tProject.id, JSON.stringify(bereichBatch?.note));
+    await ok('PATCH', `/contacts/${contactThere.id}`, { name: 'Reise-Kontakt, dort bearbeitet' }, H);
+    const stale = await req('POST', `/transfer/${bereichMove.body.token}/undo`);
+    check('an undo whose target side changed since is refused (409)', stale.status === 409, `${stale.status} ${JSON.stringify(stale.body)}`);
+    check('…leaving the target as it was', (await ok('GET', `/contacts/${contactThere.id}`, undefined, H)).name === 'Reise-Kontakt, dort bearbeitet');
+    check('…and the source too: rows still in the Papierkorb, Bereich still gone', (await ok('GET', '/deleted')).some((b) => b.id === bereichBatch?.id) && !JSON.parse((await ok('GET', `/pages/${project.id}`)).layout ?? '[]').some((b) => b.key === contactsKey));
+    const fromTarget = await req('POST', `/transfer/${bereichMove.body.token}/undo`, undefined, H);
+    check('…from the target’s window just the same', fromTarget.status === 409, String(fromTarget.status));
+
+    // 4. Items: a move to the target's root, a done task copied by hand.
+    const event = await ok('POST', '/events', { page_id: project.id, type: 'Termin', title: 'Einzel-Termin', start_at: '2026-09-07', all_day: 1 });
+    const itemMove = await req('POST', '/transfer', { what: { kind: 'event', id: event.id }, to: { season: T.id }, mode: 'move' });
+    const eventThere = (await ok('GET', '/events', undefined, H)).find((e) => e.title === 'Einzel-Termin');
+    check('an item without a target page lands on the target season’s root', itemMove.status === 201 && eventThere?.page_id === tRoot.id, `${itemMove.status} ${JSON.stringify(eventThere)}`);
+    check('…and its undo needs both files back', (await req('POST', `/transfer/${itemMove.body.token}/undo`, undefined, H)).status === 200 && (await ok('GET', `/events/${event.id}`)).deleted_at === null && !(await ok('GET', '/events', undefined, H)).some((e) => e.title === 'Einzel-Termin'));
+    const done = (await ok('GET', `/tasks?page_id=${project.id}&scope=all`)).find((t) => t.title === 'Reise-erledigt');
+    const doneCopy = await req('POST', '/transfer', { what: { kind: 'task', id: done.id }, to: { season: T.id, page_id: tProject.id }, mode: 'copy' });
+    const doneThere = (await ok('GET', `/tasks?page_id=${tProject.id}`, undefined, H)).find((t) => t.id === doneCopy.body?.id);
+    check('a done task picked by hand copies across, fresh', doneThere?.status === 'new' && doneThere?.erledigt_am === null, JSON.stringify(doneThere));
+    const missing = await req('POST', '/transfer', { what: { kind: 'task', id: done.id }, to: { season: T.id, page_id: 99_999 }, mode: 'copy' });
+    check('a target page the other season does not have is refused', missing.status === 400, String(missing.status));
+
+    const tdb = openDb(targetFile, { readonly: true });
+    check('no foreign key dangles in the target season', tdb.prepare('PRAGMA foreign_key_check').all().length === 0);
+    tdb.close();
   }
 
   // ----------------------------------------------------------- per-window season routing
@@ -2086,82 +2264,56 @@ try {
     at.close();
   }
 
-  // The season copies, on disk (DBW-06, WP-25/51/59, WP-47).
-  if (!skip(SEASON_COPY, 'the copies, on disk')) {
+  // The season copies, on disk (DBW-06, WP-25, WP-47).
+  {
     // A `null` here is this script's two-phase shape coming apart, never a product defect: say so.
     if (!copyTarget || !projectCopyTarget || !seasonScopeCopy || !seasonScopeBare) {
       throw new Error(
         `Eine Saison-Kopie wurde nie angelegt: ${JSON.stringify({ copyTarget, projectCopyTarget, seasonScopeCopy, seasonScopeBare })}`,
       );
     }
+    const rootOf = (db) => db.prepare('SELECT * FROM pages WHERE parent_id IS NULL').get();
+    const pageNamed = (db, name) => db.prepare('SELECT * FROM pages WHERE name = ?').get(name);
 
     // ------------------------------------------------------------------ the copy, on disk
     {
       const db = openDb(copyTarget, { readonly: true });
       const dangling = db.prepare('PRAGMA foreign_key_check').all();
       check('PRAGMA foreign_key_check is clean on the copy', dangling.length === 0, `${dangling.length} dangling`);
-      check('projects were not copied', db.prepare('SELECT COUNT(*) c FROM projects').get().c === 0);
-      const titles = db.prepare('SELECT title FROM events ORDER BY id').all().map((e) => e.title);
-      check('the artist-owned event came over', titles.includes('Termin am Künstler'), titles.join(', '));
-      check('the project-owned event stayed behind (DBW-06)', !titles.includes('Termin am Projekt'), titles.join(', '));
-      const copied = db.prepare("SELECT layout, task_columns FROM artists WHERE name = 'Kopie'").get();
-      check('the artist layout travelled with the copy (WP-25)', copied?.layout === '[{"key":"kontakte","width":"half"}]', String(copied?.layout));
-      check('the artist task columns travelled with it (WP-59)', copied?.task_columns === '{"priority":true}', String(copied?.task_columns));
-
-      // The scoped columns split like their parents (WP-51): artists came, projects did not.
-      const col = (name) => db.prepare('SELECT * FROM custom_columns WHERE name = ?').get(name);
-      const artistCol = col('Kopie-Künstlerspalte');
-      check(
-        'the artist column came with its artist',
-        artistCol?.scope === 'artist' && artistCol.artist_id === db.prepare("SELECT id FROM artists WHERE name = 'Kopie'").get()?.id,
-        JSON.stringify(artistCol),
-      );
-      check('the project column stayed behind with its project', col('Kopie-Projektspalte') === undefined);
+      const project = pageNamed(db, 'Projekt');
+      check('a project picked without its artist lands directly under the new root', project?.parent_id === rootOf(db).id, JSON.stringify(project));
+      check('…and its artist was not copied', pageNamed(db, 'Kopie') === undefined);
+      check('a page in the Papierkorb was not copied, even when picked', pageNamed(db, 'Kopie-Waise') === undefined);
+      check('Termine stay in their season', db.prepare('SELECT COUNT(*) c FROM events').get().c === 0);
+      check('the project layout travelled with the copy (WP-25)', JSON.parse(project?.layout ?? '[]').every((b) => b.kind !== 'links') && project?.layout !== null, String(project?.layout));
+      const rootLists = JSON.parse(rootOf(db).layout ?? '[]').filter((b) => b.kind === 'unterseiten').flatMap((b) => b.config?.typeFilter ?? []);
+      check('…and the new root lists the type it brought', rootLists.includes('projekt'), JSON.stringify(rootLists));
       db.close();
     }
 
-    // -------------------------------------------------- the project layout, in the second copy
+    // -------------------------------------------------- the project under its artist, second copy
     {
       const db = openDb(projectCopyTarget, { readonly: true });
-      const copied = db.prepare("SELECT layout, task_columns FROM projects WHERE name = 'Projekt'").get();
-      check('the project layout travelled with the copy (WP-25)', copied?.layout === '[{"key":"termine","width":"half"}]', String(copied?.layout));
-      check('the project task columns travelled with it (WP-59)', copied?.task_columns === '{"due":false}', String(copied?.task_columns));
-      const projectCol = db.prepare("SELECT * FROM custom_columns WHERE name = 'Kopie-Projektspalte'").get();
-      check(
-        'the project column came once its project did (WP-51)',
-        projectCol?.scope === 'project' && projectCol.project_id === db.prepare("SELECT id FROM projects WHERE name = 'Projekt'").get()?.id,
-        JSON.stringify(projectCol),
-      );
-      check(
-        'a live project under a trashed artist stayed behind (DBW-06)',
-        db.prepare("SELECT COUNT(*) c FROM projects WHERE name = 'Kopie-Waise'").get().c === 0,
-      );
-      const dangling = db.prepare('PRAGMA foreign_key_check').all();
-      check('the copy with projects and both column scopes is free of dangling rows', dangling.length === 0, JSON.stringify(dangling.slice(0, 4)));
+      const artist = pageNamed(db, 'Kopie');
+      check('a project picked with its artist lands under the artist’s copy', pageNamed(db, 'Projekt')?.parent_id === artist?.id && artist?.parent_id === rootOf(db).id);
+      check('the copy with the artist is free of dangling rows', db.prepare('PRAGMA foreign_key_check').all().length === 0);
       db.close();
     }
 
     // ------------------------------------ season-level rows in the copies, on disk (WP-47)
     {
       const db = openDb(seasonScopeCopy, { readonly: true });
-      check('foreign_key_check is clean on the season-scope copy', db.prepare('PRAGMA foreign_key_check').all().length === 0);
-      const contact = db.prepare("SELECT * FROM contacts WHERE name = 'Saison-Kontakt'").get();
-      check('the season contact travelled with includeContacts', contact != null && contact.artist_id === null && contact.project_id === null, JSON.stringify(contact));
-      const event = db.prepare("SELECT * FROM events WHERE title = 'Saison-Termin'").get();
-      check('the season event travelled with includeEvents', event != null && event.artist_id === null && event.project_id === null, JSON.stringify(event));
-      const eventLink = db.prepare("SELECT * FROM links WHERE label = 'Dokument am Saison-Termin'").get();
-      check('a link on the season event followed it', eventLink != null && eventLink.event_id === event?.id, JSON.stringify(eventLink));
-      const seasonLink = db.prepare("SELECT * FROM links WHERE label = 'Saison-Dokument'").get();
-      check('the parentless link rode the settings group', seasonLink != null, JSON.stringify(seasonLink));
+      check('foreign_key_check is clean on the setup copy', db.prepare('PRAGMA foreign_key_check').all().length === 0);
+      check('the new root is named after the season', rootOf(db).name === 'Kopie Saison-Ebene', rootOf(db).name);
+      check('the root’s own rows stay in their season', db.prepare('SELECT COUNT(*) c FROM contacts').get().c === 0 && db.prepare('SELECT COUNT(*) c FROM links').get().c === 0);
+      const categories = db.prepare("SELECT value FROM settings WHERE key = 'link_categories'").get()?.value;
+      check('the setup brought the settings along', /vertrag/.test(categories ?? ''), String(categories));
       db.close();
 
       const bare = openDb(seasonScopeBare, { readonly: true });
-      check('without its group the season contact stays behind', bare.prepare("SELECT COUNT(*) c FROM contacts WHERE name = 'Saison-Kontakt'").get().c === 0);
-      check('…the season event stays behind', bare.prepare("SELECT COUNT(*) c FROM events WHERE title = 'Saison-Termin'").get().c === 0);
-      check('…and without includeSettings the parentless link stays behind', bare.prepare("SELECT COUNT(*) c FROM links WHERE label = 'Saison-Dokument'").get().c === 0);
+      check('without setup_from the settings stay behind', !/vertrag/.test(bare.prepare("SELECT value FROM settings WHERE key = 'link_categories'").get()?.value ?? ''));
       bare.close();
     }
-
   }
 
   console.log('\n== purge never destroys live children (SDL-01) / reaches a pinned season (PR50-07)');
@@ -2199,67 +2351,27 @@ try {
     db.close();
   }
 
-  // The same legacy rows down the other path (WP-51): copySeasonData reads the source raw
-  // (unmigrated) into a target with the CHECK, so a mismatched row would abort the copy between
-  // groups — artists but no tasks. Planted in a season file never opened as the active one.
-  console.log('\n== a copy from a legacy season normalises instead of aborting (WP-51)');
-  if (!skip(SEASON_COPY)) {
+  // A season not opened since the update is still generation 1 (WP-70: a season converts when
+  // something opens it). Copying out of it, or transferring into it, opens it the normal way —
+  // converted first, its snapshot beside it — never raw, which would read v1 tables as nothing.
+  console.log('\n== a generation-1 season is converted on the way, out of it and into it (WP-70)');
+  {
     await startServer();
-    const src = await ok('POST', '/seasons', { label: 'Alt-Quelle' });
-    const pin = { 'x-auftakt-season': String(src.id) };
-    await ok('POST', '/artists', { name: 'Alt-Künstler' }, pin);
-    // Copied *after* the columns, so its arrival is what proves the copy ran past them.
-    await ok('POST', '/tasks', { title: 'Aufgabe nach den Spalten' }, pin);
+    // Created, never opened since: their files can be swapped under the running server.
+    const old = await ok('POST', '/seasons', { label: 'Alt-Quelle' });
+    const into = await ok('POST', '/seasons', { label: 'Alt-Ziel' });
+    buildV1Season(seasonFile(old.file), 'Alt-Quelle', 'Alt-Künstler');
+    buildV1Season(seasonFile(into.file), 'Alt-Ziel', 'Alt-Ziel-Künstler');
+
+    const copy = await ok('POST', '/seasons', { label: 'Kopie der Alt-Quelle', setup_from: old.id });
+    check('a copy from a generation-1 season reports no error', copy.copyError === undefined, String(copy.copyError));
+    check('…because the source was converted first, its snapshot beside it', existsSync(seasonFile(`${old.file}.pre-core-v2.bak`)), readdirSync(dataDir).join(', '));
+    const traveller = await artistPage('Reist in die Alt-Saison');
+    const sent = await req('POST', '/transfer', { what: { kind: 'page', id: traveller.id }, to: { season: into.id }, mode: 'copy' });
+    check('a transfer into a generation-1 season converts it first', sent.status === 201 && existsSync(seasonFile(`${into.file}.pre-core-v2.bak`)), `${sent.status} ${JSON.stringify(sent.body)}`);
+    const there = (await ok('GET', '/pages', undefined, { 'x-auftakt-season': String(into.id) })).map((p) => p.name);
+    check('…and the page arrives beside what the conversion made of it', there.includes('Reist in die Alt-Saison') && there.includes('Alt-Ziel-Künstler'), there.join(', '));
     await stopServer();
-
-    // Roll its custom_columns back to the pre-WP-51 shape; nothing re-migrates a non-default file.
-    const old = openDb(seasonFile(src.file));
-    pragma(old, 'foreign_keys = OFF');
-    old.exec(`
-      DROP TABLE custom_columns;
-      CREATE TABLE custom_columns (
-        id         INTEGER PRIMARY KEY AUTOINCREMENT,
-        name       TEXT NOT NULL,
-        type       TEXT NOT NULL,
-        scope      TEXT NOT NULL DEFAULT 'global',
-        project_id INTEGER REFERENCES projects(id),
-        options    TEXT,
-        icon       TEXT,
-        key        TEXT,
-        kind       TEXT NOT NULL DEFAULT 'custom',
-        enabled    INTEGER NOT NULL DEFAULT 1,
-        deletable  INTEGER NOT NULL DEFAULT 1,
-        sort_order INTEGER NOT NULL DEFAULT 0,
-        created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
-        updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
-        deleted_at TEXT
-      );
-      INSERT INTO custom_columns (id, name, type, scope, project_id, sort_order)
-        VALUES (911, 'Alt-Spalte mit Fremdeltern', 'text', 'global', 4242, 1);
-      INSERT INTO custom_columns (id, name, type, scope, project_id, sort_order)
-        VALUES (912, 'Alt-Spalte ohne Eltern', 'text', 'project', NULL, 2);
-    `);
-    old.close();
-
-    await startServer();
-    const copy = await ok('POST', '/seasons', {
-      label: 'Kopie der Alt-Quelle',
-      copyFrom: src.id,
-      includeArtists: true,
-      includeTasks: true, // forces the columns group along
-    });
-    check('the copy from a legacy season reported no error', copy.copyError === undefined, String(copy.copyError));
-    await stopServer();
-
-    const db3 = openDb(seasonFile(copy.file), { readonly: true });
-    const col = (name) => db3.prepare('SELECT * FROM custom_columns WHERE name = ?').get(name);
-    const global = (c) => c?.scope === 'global' && c.artist_id === null && c.project_id === null;
-    check('the mirror row came over as the global column it was displayed as', global(col('Alt-Spalte mit Fremdeltern')), JSON.stringify(col('Alt-Spalte mit Fremdeltern')));
-    check('the straggler came over rather than being dropped', global(col('Alt-Spalte ohne Eltern')), JSON.stringify(col('Alt-Spalte ohne Eltern')));
-    const titles = db3.prepare('SELECT title FROM tasks').all().map((t) => t.title);
-    check('the copy ran past the column group', titles.includes('Aufgabe nach den Spalten'), titles.join(', '));
-    check('the copy from a legacy season left no dangling rows', db3.prepare('PRAGMA foreign_key_check').all().length === 0);
-    db3.close();
   }
 
   // Images in flowing text (WP-37). The stored reference is season-free, so pin that serving is
@@ -2315,40 +2427,36 @@ try {
     const crossSeason = await fetch(`${API}${imgPath}?season=${other.id}`);
     check('ein Bild der einen Saison ist in der anderen 404', crossSeason.status === 404, String(crossSeason.status));
 
-    // …and a copy carries the bytes whatever groups were ticked: the reference lives in Markdown.
-    /** @type {any} */
-    let copied = null;
-    if (!skip(SEASON_COPY, 'eine kopierte Saison bringt ihre Bilder mit')) {
-      copied = await ok('POST', '/seasons', { label: 'Kopie mit Bildern', copyFrom: 1, includeArtists: true });
-      const inCopy = await fetch(`${API}${imgPath}?season=${copied.id}`);
-      check('eine kopierte Saison bringt ihre Bilder mit', inCopy.status === 200, String(inCopy.status));
-    }
+    // …and a copy carries the bytes: the reference lives in the text, so the copy follows it.
+    const pictured = await projectPage((await artistPage('Mit Bild')).id, 'Bildprojekt');
+    await ok('POST', '/texts', { page_id: pictured.id, bereich_key: 'notiz1', body: `<p><img src="${up.url}"></p>` });
+    const copied = await ok('POST', '/seasons', { label: 'Kopie mit Bildern', pages_from: { season: 1, page_ids: [pictured.id] } });
+    const inCopy = await fetch(`${API}${imgPath}?season=${copied.id}`);
+    check('eine kopierte Saison bringt ihre Bilder mit', inCopy.status === 200, `${inCopy.status} ${JSON.stringify(copied)}`);
 
     await stopServer();
 
     const db4 = openDb(seasonFile('auftakt.db'), { readonly: true });
     check('die doppelt hochgeladene Datei liegt einmal auf der Platte', db4.prepare('SELECT COUNT(*) c FROM images').get().c === 1, JSON.stringify(db4.prepare('SELECT COUNT(*) c FROM images').get()));
     db4.close();
-    if (!skip(SEASON_COPY, 'das Token überlebt die Kopie; eine Saison ohne Bildertabelle lässt sich kopieren')) {
-      const db5 = openDb(seasonFile(copied.file), { readonly: true });
-      const copiedRow = db5.prepare('SELECT token, byte_size FROM images').get();
-      check('das Token überlebt die Kopie unverändert', copiedRow?.token === up.token, JSON.stringify(copiedRow));
-      db5.close();
+    const db5 = openDb(seasonFile(copied.file), { readonly: true });
+    const copiedRow = db5.prepare('SELECT token, byte_size FROM images').get();
+    check('das Token überlebt die Kopie unverändert', copiedRow?.token === up.token, JSON.stringify(copiedRow));
+    db5.close();
 
-      // A pre-WP-37 season file has no `images` table — the only thing the copy's try/catch may
-      // swallow, around the read alone. Faked by dropping the table.
-      const db6 = openDb(seasonFile('auftakt.db'));
-      db6.exec('DROP TABLE images');
-      db6.close();
-      await startServer();
-      const fromLegacy = await req('POST', '/seasons', {
-        label: 'Kopie einer Saison ohne Bildertabelle',
-        copyFrom: 1,
-        includeArtists: true,
-      });
-      check('eine Saison ohne Bildertabelle lässt sich kopieren', fromLegacy.status === 201, `${fromLegacy.status} ${JSON.stringify(fromLegacy.body)}`);
-      await stopServer();
-    }
+    // A season file whose `images` table went missing (a pre-WP-37 file, faked by dropping it):
+    // the copy opens its source the normal way, which puts the table back, so nothing has to be
+    // swallowed around the read.
+    const db6 = openDb(seasonFile('auftakt.db'));
+    db6.exec('DROP TABLE images');
+    db6.close();
+    await startServer();
+    const fromLegacy = await req('POST', '/seasons', {
+      label: 'Kopie einer Saison ohne Bildertabelle',
+      pages_from: { season: 1, page_ids: [pictured.id] },
+    });
+    check('eine Saison ohne Bildertabelle lässt sich kopieren', fromLegacy.status === 201 && fromLegacy.body?.copyError === undefined, `${fromLegacy.status} ${JSON.stringify(fromLegacy.body)}`);
+    await stopServer();
   }
 
   // ------------------------------------------------------------- Schema-Version (WP-R5, #8)
@@ -2386,7 +2494,7 @@ try {
     check('an unstamped database still opens', migrated.status === 200 && typeof migrated.body?.saison === 'string', `${migrated.status}`);
     await stopServer();
     check('…and the chain stamps it on the way through', versionOf('auftakt.db') === APP, String(versionOf('auftakt.db')));
-    check('…without converting it again', !readdirSync(dataDir).some((f) => f.includes('pre-core-v2')), readdirSync(dataDir).join(', '));
+    check('…without converting it again', !existsSync(seasonFile('auftakt.db.pre-core-v2.bak')), readdirSync(dataDir).join(', '));
 
     // 2. The file from a newer build.
     setVersion(future.file, APP + 1);
@@ -2412,14 +2520,9 @@ try {
     check('…and the Kennzahlen degrade to null for it instead of failing', stats.status === 200 && stats.body?.[future.id] === null, `${stats.status} ${JSON.stringify(stats.body?.[future.id])}`);
 
     // The copy reads a fixed column list, so a newer source would arrive silently shorn.
-    if (!skip(SEASON_COPY, 'a copy from a newer season is refused too')) {
-      const copyAttempt = await req('POST', '/seasons', {
-        label: 'Kopie aus der Zukunft',
-        copyFrom: future.id,
-        includeArtists: true,
-      });
-      check('a copy from a newer season is refused too', /Datenformat/.test(copyAttempt.body?.copyError ?? ''), String(copyAttempt.body?.copyError));
-    }
+    // The copy opens its source through the same refusal, so a newer one is never read shorn.
+    const copyAttempt = await req('POST', '/seasons', { label: 'Kopie aus der Zukunft', setup_from: future.id });
+    check('a copy from a newer season is refused too', /Datenformat/.test(copyAttempt.body?.copyError ?? ''), String(copyAttempt.body?.copyError));
 
     // 3. The import, checked *before* anything is snapshotted, copied or renamed.
     const candidate = join(dataDir, 'zukunft.db');
@@ -2494,5 +2597,4 @@ try {
 }
 
 console.log(count.failures === 0 ? '\n✓ alles ok' : `\n✗ ${count.failures} Fehler`);
-if (skipped > 0) console.log(`  ${count.checks} Prüfungen gelaufen, ${skipped} Abschnitte übersprungen (Generation 2, siehe „skip")`);
 process.exit(count.failures === 0 ? 0 : 1);

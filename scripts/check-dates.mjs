@@ -50,21 +50,6 @@ if (!process.env.TZ_CHECK_CHILD) {
 
 const { check, count } = createCheck(MARKERS.narrow);
 
-/*
- * What still waits for the page-tree rebuild of its route (M3-C). Such a case is kept, not
- * deleted, and prints why it did not run.
- */
-const SEASON_COPY = 'M3-C: the season copy is rebuilt for the page tree; until then copySeasonData refuses';
-/**
- * @param {string} what
- * @param {string} reason
- * @returns {boolean} always true; typed wide so the block it guards still typechecks
- */
-function skip(what, reason) {
-  console.log(`  skip  ${what}: ${reason}`);
-  return true;
-}
-
 const pad = (n, w = 2) => String(n).padStart(w, '0');
 const localDay = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const utcDay = (d = new Date()) => d.toISOString().slice(0, 10);
@@ -110,8 +95,9 @@ check('two fileStamp() calls 2 ms apart differ (DBW-09)', f1 !== f2, `${f1} / ${
   const dir = mkdtempSync(join(tmpdir(), 'auftakt-tz-mig-'));
   const script = `
     process.env.AUFTAKT_DATA_DIR = ${JSON.stringify(dir)};
-    const { getDb, closeDb, getSetting, snapshotDb, createSeason } =
+    const { getDb, closeDb, getSetting, snapshotDb, createSeason, seasonById, seasonDb } =
       await import('${join(REPO, 'server/src/db.ts')}');
+    const { copySeasonData } = await import('${join(REPO, 'server/src/lib/seasonTransfer.ts')}');
     let db = getDb();
     const fresh = getSetting(db, 'stamps_localtime');
     db.prepare("INSERT INTO tasks (page_id, title, status, created_at, updated_at, erledigt_am, deleted_at) VALUES ((SELECT id FROM pages WHERE parent_id IS NULL),'t','new','2026-03-04 23:30:00','2026-03-04 23:30:00','2026-03-04T23:30:00.000Z','2026-03-04 23:30:00')").run();
@@ -126,9 +112,14 @@ check('two fileStamp() calls 2 ms apart differ (DBW-09)', f1 !== f2, `${f1} / ${
     // A second season to snapshot: born marked, like every season this build creates.
     closeDb();
     createSeason('Zweite');
+    // A copy writes local stamps into its new season, so that season must be born marked too.
+    const kopie = createSeason('Kopie');
+    copySeasonData(kopie.id, { setupFrom: 1, pagesFrom: null });
+    const copiedMarker = getSetting(seasonDb(seasonById(kopie.id)), 'stamps_localtime');
+    closeDb();
     const snap = ${JSON.stringify(join(dir, 'snap.db'))};
     snapshotDb(${JSON.stringify(join(dir, 'season-2.db'))}, snap);
-    console.log('@@' + JSON.stringify({ fresh, once, twice, marker, snap }));
+    console.log('@@' + JSON.stringify({ fresh, once, twice, marker, copiedMarker, snap }));
   `;
   // A .mts file, not `tsx -e`: the inline form compiles to CJS and rejects top-level await.
   const scriptPath = join(dir, 'mig.mts');
@@ -146,9 +137,7 @@ check('two fileStamp() calls 2 ms apart differ (DBW-09)', f1 !== f2, `${f1} / ${
     check("legacy ISO-'T' erledigt_am is normalised to space format", r.once.erledigt_am === expected, r.once.erledigt_am);
     check('a second open shifts nothing (idempotent)', r.twice.created_at === r.once.created_at, `${r.once.created_at} → ${r.twice.created_at}`);
     check('the marker is set after converting', r.marker === '1');
-    if (!skip('a copied season is already marked (no double shift)', SEASON_COPY)) {
-      check('a copied season is already marked (no double shift)', r.copiedMarker === '1');
-    }
+    check('a copied season is already marked (no double shift)', r.copiedMarker === '1', String(r.copiedMarker));
     const snapMarker = existsSync(r.snap)
       ? openDb(r.snap, { readonly: true }).prepare("SELECT value FROM settings WHERE key = 'stamps_localtime'").get()?.value
       : null;
@@ -163,41 +152,47 @@ function localStampOf(iso) {
   return `${localDay(d)} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
-/* ---------- 2b. copying out of a season that was never migrated ---------- */
+/* ---------- 2b. moving out of a season that was never migrated ---------- */
 
-// `erledigt_am` is the one stamp column COPY_COLS carries. Copied out of a never-migrated season
-// into a target already marked `stamps_localtime = '1'`, it would stay 2h wrong for good.
-if (!skip('copying out of a season that was never migrated', SEASON_COPY)) {
+// A move into another season carries its stamps — `erledigt_am` among them — as they are. Out of a
+// never-migrated season into one never migrated either, a raw read would carry UTC into a file
+// that converts it again on its next open, or never: both ends must convert before the move.
+{
   const dir = mkdtempSync(join(tmpdir(), 'auftakt-tz-copy-'));
   const script = `
     process.env.AUFTAKT_DATA_DIR = ${JSON.stringify(dir)};
-    const { getDb, closeDb, createSeason, copySeasonData, activateSeason } =
-      await import('${join(REPO, 'server/src/db.ts')}');
+    const { getDb, closeDb, createSeason, seasonById, seasonDb } = await import('${join(REPO, 'server/src/db.ts')}');
+    const { runWithSeason } = await import('${join(REPO, 'server/src/seasonContext.ts')}');
+    const { transferAcross, DEFAULT_INCLUDE } = await import('${join(REPO, 'server/src/lib/seasonTransfer.ts')}');
+    const unmark = (db) => db.prepare("DELETE FROM settings WHERE key = 'stamps_localtime'").run();
     const db = getDb();
-    db.prepare("INSERT INTO tasks (title, status, erledigt_am) VALUES ('t','done','2026-03-04 23:30:00')").run();
-    db.prepare("DELETE FROM settings WHERE key = 'stamps_localtime'").run();  // never migrated
-    closeDb();                                                                // and never re-opened
-    const s = createSeason('Zweite');
-    copySeasonData(s.id, 1, { artists: false, contacts: false, events: false, projects: false, tasks: true, columns: true, settings: false });
-    activateSeason(s.id);
-    const copied = getDb().prepare('SELECT erledigt_am FROM tasks').get();
+    const task = Number(db.prepare("INSERT INTO tasks (page_id, title, status, erledigt_am) VALUES ((SELECT id FROM pages WHERE parent_id IS NULL),'t','done','2026-03-04 23:30:00')").run().lastInsertRowid);
+    unmark(db);
+    const target = createSeason('Zweite');
+    unmark(seasonDb(target));
+    closeDb();                                                   // neither re-opened since
+    const source = seasonById(1);
+    // The route's path: the source is the request's season, opened through getDb().
+    runWithSeason(source, () =>
+      transferAcross(getDb(), source, { kind: 'task', id: task }, { season: seasonById(target.id), page_id: null, key: null, index: null }, false, DEFAULT_INCLUDE),
+    );
+    const moved = seasonDb(seasonById(target.id)).prepare('SELECT erledigt_am FROM tasks').get();
     closeDb();
-    console.log('@@' + JSON.stringify({ copied }));
+    const reopened = seasonDb(seasonById(target.id)).prepare('SELECT erledigt_am FROM tasks').get();
+    closeDb();
+    console.log('@@' + JSON.stringify({ moved, reopened }));
   `;
-  const scriptPath = join(dir, 'copy.mts');
+  const scriptPath = join(dir, 'move.mts');
   writeFileSync(scriptPath, script);
   const out = spawnSync(join(REPO, 'server/node_modules/.bin/tsx'), [scriptPath], { encoding: 'utf8', env: process.env, cwd: join(REPO, 'server') });
   const line = (out.stdout || '').split('\n').find((l) => l.startsWith('@@'));
   if (!line) {
-    check('copy-from-unmigrated harness ran', false, (out.stderr || out.stdout || '').slice(-400));
+    check('move-from-unmigrated harness ran', false, (out.stderr || out.stdout || '').slice(-400));
   } else {
     const r = JSON.parse(line.slice(2));
     const expected = localStampOf('2026-03-04T23:30:00Z');
-    check(
-      'erledigt_am copied out of an unmigrated season is converted',
-      r.copied.erledigt_am === expected,
-      `${r.copied.erledigt_am} (erwartet ${expected})`,
-    );
+    check('erledigt_am moved out of an unmigrated season is converted', r.moved?.erledigt_am === expected, `${r.moved?.erledigt_am} (erwartet ${expected})`);
+    check('…and the target does not shift it again on its next open', r.reopened?.erledigt_am === expected, `${r.reopened?.erledigt_am} (erwartet ${expected})`);
   }
   rmSync(dir, { recursive: true, force: true });
 }

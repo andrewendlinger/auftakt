@@ -21,7 +21,7 @@ import { CHILD_EDGES, DELETE_ORDER } from './lib/cascade';
 import { BUILTIN_TYPES, defaultTemplate, SCHEMA_V2, V2_MARKER_TABLE } from './schema';
 import { upgradeToV2, V2_GENERATION, type ConversionReport } from './legacy/convertV2';
 import { appVersion, manifestText, writeDoc } from './lib/backupDocs';
-import { currentSeasonId, currentSeasonRef } from './seasonContext';
+import { currentSeasonId, currentSeasonRef, runWithSeason } from './seasonContext';
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -768,24 +768,18 @@ export function setActiveSeasonLabel(label: string): void {
   }
 }
 
-/** What a new season carried over from an existing one (the old „Neue Saison" dialog). */
-export interface SeasonCopyOptions {
-  artists: boolean;
-  contacts: boolean;
-  events: boolean;
-  projects: boolean;
-  tasks: boolean;
-  columns: boolean;
-  settings: boolean;
+/** A registered season by id, or undefined. */
+export function seasonById(id: number): Season | undefined {
+  return readRegistry().seasons.find((s) => s.id === id);
 }
 
 /**
- * Retired with generation 1: the row-by-row copy knew artists and projects. The page-tree setup
- * copy and the cross-season transfer replace it (SPEC §4); until they land, the route answers
- * with this message instead of writing a half-copied season.
+ * Another season's database, opened the way a window pinning it would: pooled, migrated, and a
+ * generation-1 file converted first with its snapshot (WP-70, SPEC §3). For the cross-season
+ * paths — the season copy and the transfers — which name a second season beside the request's.
  */
-export function copySeasonData(_targetId: number, _sourceId: number, _opts: SeasonCopyOptions): void {
-  throw new Error('Das Übernehmen aus einer anderen Saison wird gerade umgebaut und ist in dieser Version nicht verfügbar.');
+export function seasonDb(season: Season): Database {
+  return runWithSeason(season, () => getDb());
 }
 
 // event_types / page_statuses are coloured options (WP-I): `{ value, label, color }[]`.

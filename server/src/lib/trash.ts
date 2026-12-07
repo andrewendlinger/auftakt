@@ -19,15 +19,18 @@ export interface Batch {
   at: string;
 }
 
-/** Open a batch. `note` is kept as JSON; a `{bereich}` note is what a restore puts back into a layout. */
-export function openBatch(db: Database, rootTable: string, rootId: number, note: unknown = null): Batch {
+/**
+ * Open a batch. `note` is kept as JSON; a `{bereich}` note is what a restore puts back into a
+ * layout. `moved-out` is the source side of a cross-season move, its note naming the target.
+ */
+export function openBatch(db: Database, rootTable: string, rootId: number, note: unknown = null, reason: 'delete' | 'moved-out' = 'delete'): Batch {
   const { at } = db.prepare("SELECT datetime('now', 'localtime') AS at").get() as { at: string };
   const info = db
     .prepare(
       `INSERT INTO trash_batches (at, root_table, root_id, reason, note, created_at, updated_at)
-       VALUES (?, ?, ?, 'delete', ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
     )
-    .run(at, rootTable, rootId, note === null ? null : JSON.stringify(note), at, at);
+    .run(at, rootTable, rootId, reason, note === null ? null : JSON.stringify(note), at, at);
   return { id: Number(info.lastInsertRowid), at };
 }
 
