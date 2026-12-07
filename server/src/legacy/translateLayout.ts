@@ -175,7 +175,7 @@ export interface Dropped {
 export interface Translated {
   bereiche: Bereich[];
   dropped: Dropped;
-  /** Built-in keys the merge appended because the stored layout never named them. */
+  /** Visible built-ins the merge appended because the stored layout never named them. */
   appendedBuiltins: number;
 }
 
@@ -205,7 +205,7 @@ export function translateLayout(input: TranslateInput): Translated {
     if (seen.has(k)) continue;
     const spec = specs.find((s) => s.key === k);
     full.push({ key: k, width: spec?.defaultWidth ?? 'full', ...(spec?.defaultHidden ? { hidden: true } : {}), appended: true });
-    if (spec) appendedBuiltins++;
+    if (spec && !spec.defaultHidden) appendedBuiltins++;
   }
 
   const dropped: Dropped = { hidden: 0, foreignCs: 0, deadCs: 0, fakten: 0, other: 0 };
