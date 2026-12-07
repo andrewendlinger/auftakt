@@ -1,14 +1,12 @@
 import type { Database } from './sqlite';
 import { getSetting } from '../db';
+import { ON_PAGES } from './queries';
 
 /*
  * The reads behind a page's overview Bereiche — Statistik, Braucht Aufmerksamkeit, the Unterseiten
  * cards and „Nächste Termine" (SPEC §1 roll-ups, §5). Every one is over a list of page ids the
  * caller scoped; all tasks in scope count whatever Bereich they sit in.
  */
-
-/** `page_id IN (…)` over a JSON array — one bound parameter however many pages a scope spans (DBW-02). */
-const ON_PAGES = (alias: string): string => `${alias}.page_id IN (SELECT value FROM json_each(?))`;
 
 /**
  * Whole days from today to the due date, both naive local: 'localtime' because `due_date` is a day
