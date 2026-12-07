@@ -5,7 +5,7 @@ import { DEFAULT_INCLUDE, type BereichKind, type ID, type TransferInclude, type 
 import { flatBereiche } from '../../lib/bereiche';
 import { errorMessage } from '../../lib/errors';
 import { descendants, type PageTree } from '../../lib/pageTree';
-import { countContent, createdNote, includeText, matchingParent, missingTypes, plural } from '../../lib/transfer';
+import { countContent, createdNote, includeText, matchingParent, missingTypes, moveSummary, plural } from '../../lib/transfer';
 import {
   effectiveLayout,
   useCurrentSeasonId,
@@ -212,11 +212,7 @@ function TransferDialog({ target, initialMode, onClose }: { target: TransferTarg
   let summary: string;
   if (target.kind === 'page') {
     if (mode === 'move') {
-      summary = `${plural(pages.length, 'Seite', 'Seiten')} ziehen mit allem nach ${where} um: ${plural(counts.openTasks + counts.doneTasks, 'Aufgabe', 'Aufgaben')}, ${plural(
-        counts.events,
-        'Termin',
-        'Termine',
-      )}, ${plural(counts.contacts, 'Kontakt', 'Kontakte')}, ${plural(counts.links, 'Dokument', 'Dokumente')}. In ${src?.label} bleibt nichts davon.`;
+      summary = moveSummary(pages.length, counts, where, src?.label ?? '');
     } else {
       const with_ = includeText(inc, counts);
       summary = `${plural(pages.length, 'Seite', 'Seiten')} nach ${where}${with_ ? ` mit ${with_}` : ', ohne Inhalte'}.`;

@@ -57,14 +57,17 @@ export interface ContentCounts {
   links: number;
   events: number;
   openTasks: number;
+  /** Done but still in the live list; `archivedTasks` are the ones aged past it. */
   doneTasks: number;
+  archivedTasks: number;
 }
 
 type OnPage = { page_id: ID };
 
 /**
- * What sits on a set of pages, as the include options count it. `tasks` is a live list (archived
- * rows are not in it); open = not on the Status column's done value, as the server's copy reads it.
+ * What sits on a set of pages, as the include options count it. `tasks` is the live list and
+ * `archived` the archive scope — a copy never takes those, a move takes them along. Open = not on
+ * the Status column's done value, as the server's copy reads it.
  */
 export function countContent(
   pageIds: ReadonlySet<ID>,
@@ -74,6 +77,7 @@ export function countContent(
     links?: readonly OnPage[];
     events?: readonly OnPage[];
     tasks?: ReadonlyArray<OnPage & { status: string }>;
+    archived?: readonly OnPage[];
   },
   columns: readonly CustomColumn[],
 ): ContentCounts {
@@ -87,6 +91,7 @@ export function countContent(
     events: on(rows.events).length,
     openTasks: tasks.filter((t) => t.status !== done).length,
     doneTasks: tasks.filter((t) => t.status === done).length,
+    archivedTasks: on(rows.archived).length,
   };
 }
 
@@ -159,6 +164,17 @@ export function includeText(inc: Omit<TransferInclude, 'subpages'>, c: ContentCo
   ].filter((p): p is string => p !== null);
   if (parts.length <= 1) return parts[0] ?? '';
   return `${parts.slice(0, -1).join(', ')} und ${parts[parts.length - 1]}`;
+}
+
+/** What a page move says it takes: everything, the archived tasks among them. */
+export function moveSummary(pages: number, c: ContentCounts, where: string, from: string): string {
+  const tasks = plural(c.openTasks + c.doneTasks + c.archivedTasks, 'Aufgabe', 'Aufgaben');
+  const archived = c.archivedTasks ? ` (davon ${c.archivedTasks} archiviert)` : '';
+  return `${plural(pages, 'Seite', 'Seiten')} ziehen mit allem nach ${where} um: ${tasks}${archived}, ${plural(c.events, 'Termin', 'Termine')}, ${plural(
+    c.contacts,
+    'Kontakt',
+    'Kontakte',
+  )}, ${plural(c.links, 'Dokument', 'Dokumente')}. In ${from} bleibt nichts davon.`;
 }
 
 /** What a transfer made in the target that was not there — named in the toast, briefly. */

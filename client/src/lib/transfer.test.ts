@@ -8,6 +8,7 @@ import {
   includeText,
   matchingParent,
   missingTypes,
+  moveSummary,
   nextSeasonLabel,
   planTransfers,
   rehomedPicks,
@@ -75,7 +76,21 @@ describe('countContent', () => {
       },
       columns,
     );
-    expect(c).toEqual({ texts: 1, contacts: 1, links: 2, events: 1, openTasks: 1, doneTasks: 1 });
+    expect(c).toEqual({ texts: 1, contacts: 1, links: 2, events: 1, openTasks: 1, doneTasks: 1, archivedTasks: 0 });
+  });
+  it('counts the archived tasks a move takes along', () => {
+    const c = countContent(new Set([2]), { tasks: [{ page_id: 2, status: 'offen' }], archived: [{ page_id: 2 }, { page_id: 2 }, { page_id: 5 }] }, columns);
+    expect(c.archivedTasks).toBe(2);
+  });
+});
+
+describe('moveSummary', () => {
+  const c = { texts: 0, contacts: 1, links: 0, events: 3, openTasks: 4, doneTasks: 1, archivedTasks: 2 };
+  it('counts every task a move takes, naming the archived ones', () => {
+    expect(moveSummary(3, c, '2027 › Fest', '2026')).toBe(
+      '3 Seiten ziehen mit allem nach 2027 › Fest um: 7 Aufgaben (davon 2 archiviert), 3 Termine, 1 Kontakt, 0 Dokumente. In 2026 bleibt nichts davon.',
+    );
+    expect(moveSummary(1, { ...c, archivedTasks: 0 }, 'X', 'Y')).toContain('5 Aufgaben, 3 Termine');
   });
 });
 
@@ -113,7 +128,7 @@ describe('rehomedPicks — „→ direkt unter dem Festival"', () => {
 });
 
 describe('wording', () => {
-  const counts = { texts: 2, contacts: 1, links: 3, events: 4, openTasks: 0, doneTasks: 2 };
+  const counts = { texts: 2, contacts: 1, links: 3, events: 4, openTasks: 0, doneTasks: 2, archivedTasks: 0 };
   it('lists what a copy takes, skipping what is off or empty', () => {
     expect(includeText({ texts: true, contacts: true, links: true, openTasks: true }, counts)).toBe('2 Texte, 1 Kontakt und 3 Dokumente');
     expect(includeText({ texts: false, contacts: false, links: true, openTasks: false }, counts)).toBe('3 Dokumente');

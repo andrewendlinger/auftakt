@@ -1034,9 +1034,10 @@ export function useSeasonSetup(seasonId: ID | undefined) {
 export function useSeasonContent(seasonId: ID | undefined, enabled = true) {
   const on = enabled && seasonId !== undefined;
   const s = seasonId ?? 0;
-  const [tasks, contacts, links, texts, events, columns] = useQueries({
+  const [tasks, archived, contacts, links, texts, events, columns] = useQueries({
     queries: [
       { queryKey: ['season', seasonId, 'tasks'], queryFn: () => inSeason(s).tasks(), enabled: on },
+      { queryKey: ['season', seasonId, 'tasks', 'archive'], queryFn: () => inSeason(s).archivedTasks(), enabled: on },
       { queryKey: ['season', seasonId, 'contacts'], queryFn: () => inSeason(s).contacts(), enabled: on },
       { queryKey: ['season', seasonId, 'links'], queryFn: () => inSeason(s).links(), enabled: on },
       { queryKey: ['season', seasonId, 'texts'], queryFn: () => inSeason(s).texts(), enabled: on },
@@ -1045,7 +1046,7 @@ export function useSeasonContent(seasonId: ID | undefined, enabled = true) {
     ] as const,
   });
   return {
-    rows: { tasks: tasks.data, contacts: contacts.data, links: links.data, texts: texts.data, events: events.data },
+    rows: { tasks: tasks.data, archived: archived.data, contacts: contacts.data, links: links.data, texts: texts.data, events: events.data },
     columns: columns.data ?? EMPTY_COLUMNS,
   };
 }

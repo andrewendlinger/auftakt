@@ -344,6 +344,8 @@ export function inSeason(season: ID) {
     columns: () => get<CustomColumn[]>('/custom-columns'),
     settings: () => get<Settings>('/settings'),
     tasks: () => get<Task[]>('/tasks'),
+    /** Done longer ago than `ARCHIVE_AFTER_DAYS` — not in `tasks`, but a move takes them along. */
+    archivedTasks: () => get<Task[]>('/tasks?scope=archive'),
     contacts: () => get<Contact[]>('/contacts'),
     links: () => get<LinkItem[]>('/links'),
     texts: () => get<TextRow[]>('/texts'),
