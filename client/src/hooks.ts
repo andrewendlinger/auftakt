@@ -77,6 +77,18 @@ export function useInvalidateAll(): () => Promise<void> {
 }
 
 /**
+ * `useInvalidateAll` minus a row that just left (a delete, a move into another season): its own
+ * queries go stale but are not asked for again — see `useUndoableDelete` for why. Broadcast all
+ * the same; the other windows have no such row on screen.
+ */
+async function invalidateAllBut(qc: QueryClient, gone: readonly unknown[]): Promise<void> {
+  postBroadcast({ v: 1, type: 'invalidate' });
+  const isGone = (key: readonly unknown[]) => gone.every((part, i) => Object.is(key[i], part));
+  await qc.invalidateQueries({ queryKey: [...gone], refetchType: 'none' });
+  await qc.invalidateQueries({ predicate: (q) => !isGone(q.queryKey) });
+}
+
+/**
  * A refresh that actually goes to the server. **Reach for this, not `ensureQueryData`, wherever a
  * store is about to be read and then written back.**
  *
@@ -911,12 +923,7 @@ export function useUndoableDelete(): (args: UndoableDeleteArgs) => Promise<boole
        * The redirect is still worth doing first (it is what keeps the page from flashing that
        * panel on the way out); it is just not a guarantee, and this does not depend on it.
        */
-      const settle = async () => {
-        if (!gone) return invalidate();
-        const isGone = (key: readonly unknown[]) => gone.every((part, i) => Object.is(key[i], part));
-        await qc.invalidateQueries({ queryKey: [...gone], refetchType: 'none' });
-        await qc.invalidateQueries({ predicate: (q) => !isGone(q.queryKey) });
-      };
+      const settle = () => (gone ? invalidateAllBut(qc, gone) : invalidate());
 
       let result: unknown;
       try {
@@ -1109,14 +1116,8 @@ export function useTransferRunner(): (req: TransferRequest) => Promise<TransferO
   const qc = useQueryClient();
   return useCallback(
     async (req: TransferRequest) => {
-      // A moved page is not asked for again: its 404 would toast „nicht aktualisiert" (see `useUndoableDelete`).
-      const settle = async () => {
-        const gone = req.gone;
-        if (!gone) return invalidate();
-        const isGone = (key: readonly unknown[]) => gone.every((part, i) => Object.is(key[i], part));
-        await qc.invalidateQueries({ queryKey: [...gone], refetchType: 'none' });
-        await qc.invalidateQueries({ predicate: (q) => !isGone(q.queryKey) });
-      };
+      // A moved page is not asked for again: its 404 would toast „nicht aktualisiert".
+      const settle = () => (req.gone ? invalidateAllBut(qc, req.gone) : invalidate());
       const runAll = async (): Promise<TransferOutcome> => {
         const results: AcrossResult[] = [];
         for (const what of req.whats) {
