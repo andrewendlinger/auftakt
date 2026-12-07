@@ -9,7 +9,7 @@ import {
   getSetting,
   ensureBuiltinColumns,
   DEFAULT_EVENT_TYPES,
-  DEFAULT_PROJECT_STATUSES,
+  DEFAULT_PAGE_STATUSES,
 } from './db';
 import { localStamp } from '../../shared/time';
 import { DELETE_ORDER } from './lib/cascade';
@@ -468,6 +468,12 @@ function hasImportCsvs(dir: string): boolean {
 }
 
 function main(): void {
+  // The importer still writes artists and projects; generation 2 has neither. Refused before
+  // getDb(), which would otherwise convert the target on the way to failing.
+  throw new Error(
+    'The CSV seed has not been ported to the page tree (schema generation 2) yet. ' +
+      'Use `npm run demo` for sample data.',
+  );
   const db = getDb();
   const dir = importDir();
   const hasCsv = hasImportCsvs(dir);
@@ -492,7 +498,7 @@ function main(): void {
     // has to match a surviving option (SDB-09). insertSeedData() then merges the types found
     // in the CSVs back into that list.
     setSetting(db, 'event_types', JSON.stringify(DEFAULT_EVENT_TYPES));
-    setSetting(db, 'project_statuses', JSON.stringify(DEFAULT_PROJECT_STATUSES));
+    setSetting(db, 'page_statuses', JSON.stringify(DEFAULT_PAGE_STATUSES));
     if (data) insertSeedData(db, data);
     else seedSample(db);
     // clearTables wipes custom_columns, so re-create the built-in task columns.

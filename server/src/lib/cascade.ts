@@ -11,7 +11,7 @@ import type { Database, Statement } from './sqlite';
  * choice the user makes in a dialog. The startup purge never expands: it takes only rows
  * whose own `deleted_at` expired and generates `NOT EXISTS` guards from `CHILD_EDGES` to
  * skip anything a remaining row still references (SDL-01). The delete *preview*
- * (`GET /artists/:id/dependents`, WP-34) walks `collect(…, { liveOnly: true })`, because it
+ * (`GET /pages/:id/dependents`) walks `collect(…, { liveOnly: true })`, because it
  * describes a soft delete: what it counts is what stops being visible, and a row already in
  * the Papierkorb is invisible either way.
  *
@@ -20,56 +20,39 @@ import type { Database, Statement } from './sqlite';
  */
 
 /**
- * Reverse foreign-key edges: for a row in <table>, the child tables/columns that reference it
- * (derived from the SCHEMA in db.ts). `custom_columns` is here as a cascade target even though
- * it is not a user-facing type — a project's columns must go when the project is purged.
+ * Reverse foreign-key edges of generation 2: for a row in <table>, the child tables/columns that
+ * reference it (`SCHEMA_V2` in schema.ts). `page_refs` is absent on purpose — it is never
+ * soft-deleted and goes with either end through `ON DELETE CASCADE`.
  */
 export const CHILD_EDGES: Record<string, Array<readonly [table: string, fk: string]>> = {
-  artists: [
-    ['projects', 'artist_id'],
-    ['contacts', 'artist_id'],
-    ['events', 'artist_id'],
-    ['tasks', 'artist_id'],
-    ['custom_columns', 'artist_id'],
-    ['links', 'artist_id'],
-    ['custom_sections', 'artist_id'],
+  pages: [
+    ['pages', 'parent_id'], // the tree recurses
+    ['texts', 'page_id'],
+    ['tasks', 'page_id'],
+    ['events', 'page_id'],
+    ['contacts', 'page_id'],
+    ['links', 'page_id'],
   ],
-  projects: [
-    ['contacts', 'project_id'],
-    ['events', 'project_id'],
-    ['tasks', 'project_id'],
-    ['custom_columns', 'project_id'],
-    ['links', 'project_id'],
-    ['custom_sections', 'project_id'],
-  ],
-  events: [['links', 'event_id']],
-  tasks: [
-    ['tasks', 'parent_id'], // subtasks recurse
-    ['links', 'task_id'],
-  ],
+  tasks: [['tasks', 'parent_id']], // subtasks
+  texts: [],
+  events: [],
   contacts: [],
   links: [],
   custom_columns: [],
-  custom_sections: [['links', 'section_id']],
 };
 
 /** Delete children before parents so no FK is violated mid-transaction (foreign_keys = ON). */
-export const DELETE_ORDER = ['links', 'custom_sections', 'custom_columns', 'tasks', 'events', 'contacts', 'projects', 'artists'];
+export const DELETE_ORDER = ['links', 'contacts', 'events', 'tasks', 'texts', 'custom_columns', 'pages'];
 
-/**
- * table → the type name the client counts by. `custom_columns` has no user-facing deleted type
- * of its own, but a project's columns are part of both the cascade and the delete preview, so it
- * maps to `column` all the same.
- */
+/** table → the type name the client counts by. */
 export const TABLE_TYPE: Record<string, string> = {
-  artists: 'artist',
-  projects: 'project',
+  pages: 'page',
+  texts: 'text',
   contacts: 'contact',
   events: 'event',
   tasks: 'task',
   links: 'link',
   custom_columns: 'column',
-  custom_sections: 'section',
 };
 
 export type Collected = Map<string, Set<number>>;

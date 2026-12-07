@@ -15,6 +15,8 @@ import { fileURLToPath } from 'node:url';
 import { fileStamp, localStamp } from '../../shared/time';
 import { isAnnouncementId } from './lib/announcements';
 import { CHILD_EDGES, DELETE_ORDER } from './lib/cascade';
+import { BUILTIN_TYPES, defaultTemplate, SCHEMA_V2, V2_MARKER_TABLE } from './schema';
+import { upgradeToV2, V2_GENERATION, type ConversionReport } from './legacy/convertV2';
 import { appVersion, manifestText, writeDoc } from './lib/backupDocs';
 import { currentSeasonId, currentSeasonRef } from './seasonContext';
 
@@ -289,8 +291,7 @@ export interface SeasonStats {
 
 /**
  * Kennzahlen per season for the landing page. Seasons other than the request's are opened
- * raw and read-write (same reason as copySeasonData: a read-only handle can't create the
- * WAL shared-memory file) and may carry a legacy schema, since migrations only run where
+ * raw and read-write (a read-only handle can't create the WAL shared-memory file) and may carry a legacy schema, since migrations only run where
  * getDb() opens — so each season is wrapped in try/catch and reports null instead of
  * failing the whole response.
  */
@@ -332,16 +333,25 @@ export function seasonStats(): Record<number, SeasonStats | null> {
              FROM events WHERE deleted_at IS NULL AND start_at IS NOT NULL`,
         )
         .get() as { first: string | null; last: string | null };
+      // Other seasons are read raw, so a season not opened since the update is still
+      // generation 1: read it in its own shape rather than reporting nothing.
+      const v2 = !!db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '${V2_MARKER_TABLE}'`).get();
+      // In generation 2 a live row has live ancestors (a trash batch stamps the whole subtree),
+      // so the type alone decides; in generation 1 a project counts only under a live artist.
+      const pagesOf = (type: string): number =>
+        count(
+          `SELECT COUNT(*) AS n FROM pages p JOIN page_types t ON t.id = p.type_id
+            WHERE p.deleted_at IS NULL AND t.key = ?`,
+          type,
+        );
       out[s.id] = {
-        artists: count('SELECT COUNT(*) AS n FROM artists WHERE deleted_at IS NULL'),
-        // Same artist-liveness test the projects list carries (lib/crud.ts). Counting a trashed
-        // artist's projects here left the card disagreeing with itself the moment WP-34 made
-        // artists deletable — „3 Künstler · 11 Projekte", where four of the projects belong to
-        // nobody the season can show and no page in the app will open.
-        projects: count(
-          `SELECT COUNT(*) AS n FROM projects p WHERE p.deleted_at IS NULL
-             AND EXISTS (SELECT 1 FROM artists a WHERE a.id = p.artist_id AND a.deleted_at IS NULL)`,
-        ),
+        artists: v2 ? pagesOf('kuenstler') : count('SELECT COUNT(*) AS n FROM artists WHERE deleted_at IS NULL'),
+        projects: v2
+          ? pagesOf('projekt')
+          : count(
+              `SELECT COUNT(*) AS n FROM projects p WHERE p.deleted_at IS NULL
+                 AND EXISTS (SELECT 1 FROM artists a WHERE a.id = p.artist_id AND a.deleted_at IS NULL)`,
+            ),
         // NOT IN also excludes legacy 'erledigt' rows — old files never ran migrateTaskStatus.
         openTasks: count(
           "SELECT COUNT(*) AS n FROM tasks WHERE deleted_at IS NULL AND status NOT IN (?, 'erledigt')",
@@ -389,7 +399,7 @@ export function createSeason(label: string): Season {
   // -shm to be replayed into it), so the stamps written from here on are already local and must
   // not be converted a second time.
   initDb(fresh, true);
-  setSetting(fresh, 'saison', label);
+  setSeasonName(fresh, label);
   fresh.close();
   reg.seasons.push(season);
   // From the post-loop id, not nextSeasonId + 1: a DBW-03 leftover file can push `id` past
@@ -440,7 +450,7 @@ export function updateSeason(id: number, patch: SeasonPatch): void {
   // settings-write failure must not 400 a rename that already succeeded.
   if (patch.label !== undefined) {
     const label = patch.label;
-    withSeasonDb(s.id, s.file, (db) => setSetting(db, 'saison', label));
+    withSeasonDb(s.id, s.file, (db) => setSeasonName(db, label));
   }
 }
 
@@ -755,645 +765,28 @@ export function setActiveSeasonLabel(label: string): void {
   }
 }
 
-/** Columns copied between season DBs (ids preserved so FKs & custom_values stay linked). */
-const COPY_COLS: Record<string, string[]> = {
-  artists: ['id', 'name', 'color', 'notes', 'image', 'layout', 'task_columns', 'sort_order'],
-  projects: ['id', 'artist_id', 'code', 'name', 'status', 'description', 'color', 'layout', 'task_columns', 'sort_order'],
-  contacts: ['id', 'artist_id', 'project_id', 'role', 'name', 'email', 'phone', 'notes', 'color', 'sort_order'],
-  events: ['id', 'artist_id', 'project_id', 'type', 'title', 'start_at', 'end_at', 'all_day', 'location', 'notes', 'sort_order'],
-  tasks: ['id', 'artist_id', 'project_id', 'title', 'status', 'priority', 'due_date', 'comment', 'color', 'custom_values', 'erledigt_am', 'parent_id', 'sort_order'],
-  links: ['id', 'artist_id', 'project_id', 'event_id', 'task_id', 'section_id', 'label', 'url', 'color', 'category', 'notes', 'sort_order'],
-  custom_columns: ['id', 'name', 'type', 'scope', 'artist_id', 'project_id', 'options', 'icon', 'key', 'kind', 'enabled', 'deletable', 'sort_order'],
-  custom_sections: ['id', 'artist_id', 'project_id', 'name', 'type', 'value', 'sort_order'],
-  // No `id`: nothing references an image by row id — the Markdown names its content token — so
-  // the target is free to assign its own and the copy dedupes on the token instead (the one caller
-  // that passes `onConflict`; see `copySeasonData`).
-  images: ['token', 'mime', 'bytes', 'byte_size', 'width', 'height', 'name'],
-};
-
-function copyRows(
-  target: Database,
-  table: string,
-  rows: unknown[],
-  /** Appended to the INSERT — `images` dedupes on its content token; see the call site. */
-  opts: { onConflict?: string } = {},
-): void {
-  if (rows.length === 0) return;
-  const cols = COPY_COLS[table]!;
-  const stmt = target.prepare(
-    `INSERT INTO ${table} (${cols.join(', ')}) VALUES (${cols.map((c) => '@' + c).join(', ')})` +
-      (opts.onConflict ? ` ${opts.onConflict}` : ''),
-  );
-  const tx = transaction(target, () => {
-    for (const r of rows as Array<Record<string, unknown>>) {
-      const o: Record<string, SqlValue> = {};
-      for (const c of cols) o[c] = r[c] === undefined ? null : (r[c] as SqlValue);
-      stmt.run(o);
-    }
-  });
-  tx();
-}
-
-/**
- * Copy custom columns, remapping ids **only on collision**. The target already holds its
- * builtin columns (fresh AUTOINCREMENT ids from ensureBuiltinColumns), so a source custom
- * whose id overlaps a target builtin would violate the PRIMARY KEY and abort the whole
- * copy (SRV-04). When the id is free we keep it — a healthy DB is then byte-for-byte
- * unchanged, so custom_values and task_sort keep referring to the same ids; when it is
- * taken we insert without an id and record old->new so tasks.custom_values can be rewritten
- * (remapCustomValues) before the tasks are copied. AUTOINCREMENT hands out ids strictly
- * above the current max, so a remapped id can never collide with an id kept as-is.
- */
-function copyCustomColumns(
-  target: Database,
-  rows: Array<Record<string, unknown>>,
-): Map<number, number> {
-  const map = new Map<number, number>();
-  if (rows.length === 0) return map;
-  const cols = COPY_COLS.custom_columns!;
-  const colsNoId = cols.filter((c) => c !== 'id');
-  const exists = target.prepare('SELECT 1 FROM custom_columns WHERE id = ?');
-  const insWithId = target.prepare(
-    `INSERT INTO custom_columns (${cols.join(', ')}) VALUES (${cols.map((c) => '@' + c).join(', ')})`,
-  );
-  const insNoId = target.prepare(
-    `INSERT INTO custom_columns (${colsNoId.join(', ')}) VALUES (${colsNoId.map((c) => '@' + c).join(', ')})`,
-  );
-  const tx = transaction(target, () => {
-    for (const r of rows) {
-      const oldId = Number(r.id);
-      const o: Record<string, SqlValue> = {};
-      for (const c of colsNoId) o[c] = r[c] === undefined ? null : (r[c] as SqlValue);
-      if (exists.get(oldId)) {
-        const info = insNoId.run(o);
-        map.set(oldId, Number(info.lastInsertRowid));
-      } else {
-        insWithId.run({ ...o, id: oldId });
-        map.set(oldId, oldId);
-      }
-    }
-  });
-  tx();
-  return map;
-}
-
-/**
- * Rewrite a task's custom_values JSON so its keys (custom-column ids) follow any id remap
- * copyCustomColumns performed. An identity map leaves the stored string untouched; keys for
- * columns that were not copied are kept as-is, matching the previous verbatim copy.
- */
-function remapCustomValues(raw: unknown, map: Map<number, number>): unknown {
-  if (raw == null || map.size === 0) return raw;
-  let obj: Record<string, unknown>;
-  try {
-    obj = JSON.parse(String(raw)) as Record<string, unknown>;
-  } catch {
-    return raw;
-  }
-  if (!obj || typeof obj !== 'object') return raw;
-  let changed = false;
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(obj)) {
-    const mapped = map.get(Number(k));
-    const newKey = mapped !== undefined ? String(mapped) : k;
-    if (newKey !== k) changed = true;
-    out[newKey] = v;
-  }
-  return changed ? JSON.stringify(out) : raw;
-}
-
-/** What a new season carries over from an existing one. Every group is optional. */
+/** What a new season carried over from an existing one (the old „Neue Saison" dialog). */
 export interface SeasonCopyOptions {
   artists: boolean;
   contacts: boolean;
   events: boolean;
   projects: boolean;
   tasks: boolean;
-  /** Task-table configuration: the built-in column setup plus global custom columns. */
   columns: boolean;
-  /** The settings table, minus SETTINGS_NOT_COPIED. */
   settings: boolean;
 }
 
 /**
- * Settings a copy must not carry: the new season names itself. The other two moved to the
- * registry in WP-39 and are no longer written to any season, but old databases still hold
- * their rows — and a copied `backup_dir` would be a stale path from before the move.
+ * Retired with generation 1: the row-by-row copy knew artists and projects. The page-tree setup
+ * copy and the cross-season transfer replace it (SPEC §4); until they land, the route answers
+ * with this message instead of writing a half-copied season.
  */
-const SETTINGS_NOT_COPIED = new Set(['saison', 'backup_dir', 'first_run_done']);
-
-/**
- * Carry the task table's configuration over. Built-ins are matched by `key` and
- * updated in place — the target already has its own from ensureBuiltinColumns(),
- * and `task_sort` refers to them by key, so those ids have to stay put. Custom
- * columns keep their ids where free and are remapped only on collision (see
- * copyCustomColumns); the returned old->new map lets the caller fix tasks.custom_values,
- * which is keyed by column id.
- */
-function copyColumnConfig(
-  target: Database,
-  builtins: Array<Record<string, unknown>>,
-  customs: Array<Record<string, unknown>>,
-): Map<number, number> {
-  const upd = target.prepare(
-    `UPDATE custom_columns
-        SET name = @name, options = @options, icon = @icon, enabled = @enabled, sort_order = @sort_order
-      WHERE key = @key AND kind = 'builtin'`,
-  );
-  const tx = transaction(target, () => {
-    for (const b of builtins) {
-      upd.run({
-        name: b.name,
-        options: b.options ?? null,
-        icon: b.icon ?? null,
-        enabled: b.enabled,
-        sort_order: b.sort_order,
-        key: b.key,
-      } as Record<string, SqlValue>);
-    }
-  });
-  tx();
-  return copyCustomColumns(target, customs);
+export function copySeasonData(_targetId: number, _sourceId: number, _opts: SeasonCopyOptions): void {
+  throw new Error('Das Übernehmen aus einer anderen Saison wird gerade umgebaut und ist in dieser Version nicht verfügbar.');
 }
 
-/**
- * Upsert, not insert: the target already holds ensureDefaultSettings()'s rows. Through
- * `writeSettings`, so the whole copy is one generation — the target is a season nobody has open
- * yet, but keeping every settings write on the one path is what makes the counter's invariant
- * hold by construction rather than by inspection (WP-R5).
- */
-function copySettings(target: Database, rows: Array<Record<string, unknown>>): void {
-  writeSettings(
-    target,
-    rows
-      .filter((r) => !SETTINGS_NOT_COPIED.has(String(r.key)))
-      .map((r) => [String(r.key), (r.value ?? null) as string | null]),
-  );
-}
-
-/**
- * Copy data from one season into another (a freshly created, empty one).
- * Every group is opt-in; a row only comes over if the parent it hangs off did
- * too, which is also how links have always worked.
- */
-export function copySeasonData(targetId: number, sourceId: number, opts: SeasonCopyOptions): void {
-  const reg = readRegistry();
-  const src = reg.seasons.find((s) => s.id === sourceId);
-  const tgt = reg.seasons.find((s) => s.id === targetId);
-  if (!src || !tgt) throw new Error('unknown season');
-
-  // Close the dependency graph the schema imposes, so the result never depends on
-  // what the client sent: projects.artist_id is NOT NULL, and contacts/events each
-  // hang off exactly one artist or project. Tasks need their columns because
-  // custom_values is keyed by column id and `status` has to name an option the
-  // target's Status column actually offers.
-  //
-  // Settings pull the column config along for the same reason: `task_sort` names built-in
-  // columns by key, and „Status aufsteigend" means *that column's* option order, which lives
-  // in custom_columns.options. Copied without the columns, the sort hierarchy the user
-  // configured silently reorders by the target's default options (DBW-05). The layout
-  // settings need nothing forced — their `cs<id>` entries point at per-entity widgets, which
-  // cannot exist without the artist/project they hang off, and the dashboard's widgets
-  // already travel with the settings group below.
-  const o = { ...opts };
-  if (o.projects || o.contacts || o.events) o.artists = true;
-  if (o.tasks) o.columns = true;
-  if (o.settings) o.columns = true;
-
-  // Open read-write (we only SELECT): a read-only handle can't create the WAL
-  // shared-memory file for an inactive season, which would fail the copy.
-  const source = openDb(join(dataDir(), src.file));
-  // The same refusal as `initDb`, spelled the second time because this is the other door into a
-  // season file: the copy reads a *fixed* column list per table, so a source from a newer build
-  // would come over shorn of whatever that build added — quietly, into a season the user then
-  // works in. Migrations never run here (source seasons are opened raw), so nothing else in this
-  // function would notice (WP-R5, the WP-51 „spelled twice" pattern).
-  try {
-    assertSchemaSupported(source, `Die Saison „${src.label}“`);
-  } catch (err) {
-    source.close();
-    throw err;
-  }
-  // The target open needs its own guard: the try/finally that closes both starts below, so a
-  // throw here (a freshly created season file momentarily unavailable) would leave the source
-  // handle open forever — on Windows that keeps the source season's .db locked, and a later
-  // delete, rename or backup of it fails with EBUSY until the process restarts (DBW-07).
-  let target: Database;
-  try {
-    target = openDb(join(dataDir(), tgt.file));
-  } catch (err) {
-    source.close();
-    throw err;
-  }
-  const q = (sql: string): Array<Record<string, unknown>> =>
-    source.prepare(sql).all() as Array<Record<string, unknown>>;
-  const live = (table: string, extra = ''): Array<Record<string, unknown>> =>
-    q(`SELECT * FROM ${table} WHERE deleted_at IS NULL${extra}`);
-  try {
-    pragma(target, 'foreign_keys = OFF');
-
-    // Accumulates every custom-column id remap (project- and global-scoped) so the task
-    // copy below can rewrite tasks.custom_values keys. Empty/identity for a healthy DB.
-    const columnIdMap = new Map<number, number>();
-    const mergeInto = (m: Map<number, number>): void => {
-      for (const [k, v] of m) columnIdMap.set(k, v);
-    };
-
-    const artists = o.artists ? live('artists') : [];
-    copyRows(target, 'artists', artists);
-
-    // Every child row is gated on the parent that *actually arrived*, not on the group flag:
-    // live() filters `deleted_at IS NULL` per row, and a soft-deleted parent keeps its
-    // children live until the purge cascades (up to 30 days), so a flag-only test copies rows
-    // whose artist_id/project_id names nothing in the new season. foreign_keys is OFF during
-    // the copy and turning it back on never re-validates, so those dangling rows surface only
-    // later, in a foreign_key_check or an export (DBW-06).
-    //
-    // Projects are gated too, and were the one row type that was not: `projects.artist_id` is
-    // NOT NULL, so a live project under a trashed artist — the everyday state of a season in
-    // the 30 days after a deletion — came over pointing at an artist that never arrived.
-    const artistIds = new Set(artists.map((a) => a.id));
-    // Source seasons are opened raw (migrations only run on the active DB), so an old
-    // file may still carry the dropped projects.notes column — merge, don't discard.
-    const projects = o.projects ? live('projects').filter((p) => artistIds.has(p.artist_id)) : [];
-    for (const p of projects) {
-      if (p.notes) p.description = p.description ? `${p.description}\n\n${p.notes}` : p.notes;
-    }
-    copyRows(target, 'projects', projects);
-    const projectIds = new Set(projects.map((p) => p.id));
-    // Scoped columns travel with the parent whose page they appear on (WP-51), gated on the row
-    // that actually arrived like every other child here.
-    //
-    // Which page that is has to be worked out rather than read straight off `scope`, because the
-    // source is opened raw: migrateColumnsArtistScope has never run on it, so a row may still name
-    // a scope it carries no parent for, or carry a parent its scope does not own. The target *is*
-    // built from SCHEMA and has the CHECK, and the groups below share no outer transaction — so
-    // one such row inserted verbatim throws SQLITE_CONSTRAINT_CHECK after artists, projects,
-    // contacts and events are already written, and the caller hands the user `copyError` plus half
-    // a season (seasons.ts). Same rule as the migration — the scope is authoritative, a parent it
-    // does not own is dropped, a scope without its parent falls back to global — so opening a
-    // database and copying it give one answer. It is spelled in JS rather than in the WHERE clause
-    // because a legacy source has no artist_id column for SQL to name.
-    const customCols = live('custom_columns', " AND kind = 'custom'");
-    const ownerOf = (c: Record<string, unknown>): 'artist' | 'project' | 'global' =>
-      c.scope === 'artist' && c.artist_id != null
-        ? 'artist'
-        : c.scope === 'project' && c.project_id != null
-          ? 'project'
-          : 'global';
-
-    // A legacy source has no 'artist' scope at all, so this arm simply finds nothing there.
-    if (o.artists) {
-      mergeInto(
-        copyCustomColumns(
-          target,
-          customCols.filter((c) => ownerOf(c) === 'artist' && artistIds.has(c.artist_id)),
-        ),
-      );
-    }
-    if (o.projects) {
-      mergeInto(
-        copyCustomColumns(
-          target,
-          customCols.filter((c) => ownerOf(c) === 'project' && projectIds.has(c.project_id)),
-        ),
-      );
-    }
-
-    const kept = (r: Record<string, unknown>): boolean =>
-      (r.artist_id != null && artistIds.has(r.artist_id)) ||
-      (r.project_id != null && projectIds.has(r.project_id));
-
-    // Contacts and events with no parent at all are season-level (WP-47); they travel with
-    // their own group. Season events feed `eventIds` below, so their links follow them.
-    const seasonLevel = (r: Record<string, unknown>): boolean =>
-      r.artist_id == null && r.project_id == null;
-    if (o.contacts) copyRows(target, 'contacts', live('contacts').filter((c) => kept(c) || seasonLevel(c)));
-    const events = o.events ? live('events').filter((e) => kept(e) || seasonLevel(e)) : [];
-    copyRows(target, 'events', events);
-    const eventIds = new Set(events.map((e) => e.id));
-
-    if (o.columns) {
-      mergeInto(
-        copyColumnConfig(
-          target,
-          live('custom_columns', " AND kind = 'builtin'"),
-          // Normalised on the way in, per the rule above: a mirror row's stray FK is dropped rather
-          // than obeyed, so a column the user can see stays where they can see it, and a straggler
-          // — invisible in the source, since every list binds scope and parent together — arrives
-          // as the global column the migration would have made of it. Built-ins need no such care:
-          // copyColumnConfig only ever UPDATEs them, matched by `key`.
-          customCols
-            .filter((c) => ownerOf(c) === 'global')
-            .map((c) => ({ ...c, scope: 'global', artist_id: null, project_id: null })),
-        ),
-      );
-    }
-
-    // Tasks with no parent at all are the season-wide ("Festival") todos.
-    const tasks = o.tasks
-      ? live('tasks').filter((t) => kept(t) || (t.artist_id == null && t.project_id == null))
-      : [];
-    const taskIds = new Set(tasks.map((t) => t.id));
-    // A subtask whose parent stayed behind becomes a root task, not a dangling FK.
-    for (const t of tasks) if (t.parent_id != null && !taskIds.has(t.parent_id)) t.parent_id = null;
-    // Follow any custom-column id remap so values stay attached to the right column.
-    for (const t of tasks) t.custom_values = remapCustomValues(t.custom_values, columnIdMap);
-    // `erledigt_am` is the one stamp column COPY_COLS carries (the others are regenerated by the
-    // target's own local DEFAULT). A source season that has never been active never ran
-    // migrateStampsToLocal, so its stamps are still UTC — and createSeason marks the target
-    // `stamps_localtime = '1'`, where nothing will ever convert them. Convert on the way in,
-    // through the source's own SQLite so the semantics match the migration exactly.
-    if (getSetting(source, STAMPS_LOCAL_KEY) !== '1') {
-      const toLocal = source.prepare("SELECT COALESCE(datetime(?, 'localtime'), ?) AS v");
-      for (const t of tasks) {
-        if (typeof t.erledigt_am !== 'string') continue;
-        t.erledigt_am = (toLocal.get(t.erledigt_am, t.erledigt_am) as { v: string }).v;
-      }
-    }
-    copyRows(target, 'tasks', tasks);
-
-    // Widget sections follow the entity they sit on; dashboard widgets (no parent) travel
-    // with the settings group, which also carries their `dashboard_layout` ordering.
-    const sections = live('custom_sections').filter(
-      (s) => kept(s) || (s.artist_id == null && s.project_id == null && o.settings),
-    );
-    copyRows(target, 'custom_sections', sections);
-    const sectionIds = new Set(sections.map((s) => s.id));
-
-    // A link with no parent at all sits on the season dashboard (WP-47). Links have no copy
-    // group of their own, so like the dashboard widgets above — whose placement also lives in
-    // `dashboard_layout`, a setting — the season-level ones travel with the settings group.
-    const links = live('links').filter(
-      (l) =>
-        (l.artist_id != null && artistIds.has(l.artist_id)) ||
-        (l.project_id != null && projectIds.has(l.project_id)) ||
-        (l.event_id != null && eventIds.has(l.event_id)) ||
-        (l.task_id != null && taskIds.has(l.task_id)) ||
-        (l.section_id != null && sectionIds.has(l.section_id)) ||
-        (o.settings && seasonLevel(l) && l.event_id == null && l.task_id == null && l.section_id == null),
-    );
-    copyRows(target, 'links', links);
-
-    /**
-     * Images travel whatever was selected — **unconditional, no copy group gates them.** A
-     * reference to an image lives inside a Markdown string, and the set of strings that can hold
-     * one is not closable: eight text columns, plus every text-typed custom column inside the
-     * `tasks.custom_values` JSON blob, plus the landing notes in `seasons.json`, which is not even
-     * in the file being copied. Gating images on the group that carried the text means any miss
-     * shows up as a broken picture in the new season, and no gate here can see it. Copying a few
-     * unreferenced megabytes is the cheaper mistake, and the visible one.
-     *
-     * `ON CONFLICT DO NOTHING` dedupes on the content token, which makes this correct on a
-     * *non-empty* target too — the property an autoincrement id could never have, and the reason a
-     * future „copy into an existing season" needs no rewriting of stored prose.
-     *
-     * Only the **read** is guarded: source seasons are opened raw, so a file written before WP-37
-     * has no `images` table at all — the ordinary case for every existing installation, not an
-     * error. A failure *writing* to the target (a busy or full disk, an oversized blob) is a real
-     * copy failure and has to surface, or the user is told the season copied while every note in
-     * it shows „Bild nicht gefunden" (IMG-02).
-     */
-    let images: Array<Record<string, unknown>> = [];
-    try {
-      images = live('images');
-    } catch {
-      /* pre-WP-37 source: no images table to read */
-    }
-    copyRows(target, 'images', images, { onConflict: 'ON CONFLICT(token) DO NOTHING' });
-
-    if (o.settings) copySettings(target, q('SELECT key, value FROM settings'));
-
-    pragma(target, 'foreign_keys = ON');
-  } finally {
-    source.close();
-    target.close();
-  }
-}
-
-const SCHEMA = /* sql */ `
-CREATE TABLE IF NOT EXISTS settings (
-  key   TEXT PRIMARY KEY,
-  value TEXT,
-  -- The generation the row was last written in (WP-R5). The table's generation is MAX(rev) —
-  -- one counter for the whole blob, deliberately, exactly as seasons.json carries one rev for
-  -- the whole landing content: the client reads every setting in one response and writes back
-  -- one array at a time, so a per-key comparison would refuse nothing this one refuses and cost
-  -- a second bookkeeping scheme. Per-row *storage* is what leaves that door open later.
-  rev   INTEGER NOT NULL DEFAULT 0
-);
-
-CREATE TABLE IF NOT EXISTS artists (
-  id         INTEGER PRIMARY KEY AUTOINCREMENT,
-  name       TEXT NOT NULL,
-  color      TEXT NOT NULL DEFAULT '#888888',
-  notes      TEXT,
-  image      TEXT,
-  layout     TEXT,
-  -- Which task columns this page shows (WP-59), as a sparse {"<colId>": true|false} JSON map
-  -- over custom_columns.enabled. NULL — and an entry that is simply absent — means "follow the
-  -- season default", exactly as a NULL layout means "follow the artist_layout setting".
-  task_columns TEXT,
-  sort_order INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-  updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-  deleted_at TEXT
-);
-
-CREATE TABLE IF NOT EXISTS projects (
-  id          INTEGER PRIMARY KEY AUTOINCREMENT,
-  artist_id   INTEGER NOT NULL REFERENCES artists(id),
-  code        TEXT NOT NULL,
-  name        TEXT NOT NULL,
-  status      TEXT,
-  description TEXT,
-  color       TEXT,
-  layout      TEXT,
-  -- See artists.task_columns (WP-59): this project page's own task-column visibility.
-  task_columns TEXT,
-  sort_order  INTEGER NOT NULL DEFAULT 0,
-  created_at  TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-  updated_at  TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-  deleted_at  TEXT
-);
-
-CREATE TABLE IF NOT EXISTS contacts (
-  id         INTEGER PRIMARY KEY AUTOINCREMENT,
-  artist_id  INTEGER REFERENCES artists(id),
-  project_id INTEGER REFERENCES projects(id),
-  role       TEXT,
-  name       TEXT NOT NULL,
-  email      TEXT,
-  phone      TEXT,
-  notes      TEXT,
-  color      TEXT,
-  sort_order INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-  updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-  deleted_at TEXT,
-  -- 0 parents = a season-level contact, 1 = an artist- or project-level one.
-  CHECK ((artist_id IS NOT NULL) + (project_id IS NOT NULL) <= 1)
-);
-
-CREATE TABLE IF NOT EXISTS events (
-  id         INTEGER PRIMARY KEY AUTOINCREMENT,
-  artist_id  INTEGER REFERENCES artists(id),
-  project_id INTEGER REFERENCES projects(id),
-  type       TEXT NOT NULL,
-  title      TEXT NOT NULL,
-  start_at   TEXT,
-  end_at     TEXT,
-  all_day    INTEGER NOT NULL DEFAULT 0,
-  location   TEXT,
-  notes      TEXT,
-  sort_order INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-  updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-  deleted_at TEXT,
-  -- 0 parents = a season-level event, 1 = an artist- or project-level one.
-  CHECK ((artist_id IS NOT NULL) + (project_id IS NOT NULL) <= 1)
-);
-
-CREATE TABLE IF NOT EXISTS tasks (
-  id            INTEGER PRIMARY KEY AUTOINCREMENT,
-  artist_id     INTEGER REFERENCES artists(id),
-  project_id    INTEGER REFERENCES projects(id),
-  title         TEXT NOT NULL,
-  status        TEXT NOT NULL DEFAULT 'new',
-  -- Only reached by writers that omit priority (importers, raw SQL): the composer sends the
-  -- middle *configured* option instead, because a hardcoded value matches no option once the
-  -- categories are renamed, and then renders as a grey placeholder (TTU-11).
-  priority      TEXT NOT NULL DEFAULT 'mittel',
-  due_date      TEXT,
-  comment       TEXT,
-  color         TEXT,
-  custom_values TEXT NOT NULL DEFAULT '{}',
-  erledigt_am   TEXT,
-  parent_id     INTEGER REFERENCES tasks(id),
-  -- The manual row order, and since WP-32 the baseline the task list is returned in. A created
-  -- task is stamped below its scope's minimum (routes/entities.ts), so 0 is only ever a lone
-  -- first row or a writer that sets it itself.
-  sort_order    INTEGER NOT NULL DEFAULT 0,
-  created_at    TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-  updated_at    TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-  deleted_at    TEXT,
-  -- 0 parents = a season-wide ("Festival") todo, 1 = artist-level or project todo.
-  CHECK ((artist_id IS NOT NULL) + (project_id IS NOT NULL) <= 1)
-);
-
-CREATE TABLE IF NOT EXISTS custom_columns (
-  id         INTEGER PRIMARY KEY AUTOINCREMENT,
-  name       TEXT NOT NULL,
-  type       TEXT NOT NULL,
-  -- Which task table the column appears in (WP-51). Unlike every other table here, the parent
-  -- is *named* rather than merely implied by the FKs: scope is what the list route filters on
-  -- and what the client sends. The CHECK is what keeps the two halves from disagreeing — before
-  -- it, a project-scoped row with a NULL project_id was legal and then invisible everywhere,
-  -- because every list binds the scope and the parent id together.
-  scope      TEXT NOT NULL DEFAULT 'global',
-  artist_id  INTEGER REFERENCES artists(id),
-  project_id INTEGER REFERENCES projects(id),
-  options    TEXT,
-  icon       TEXT,
-  key        TEXT,
-  kind       TEXT NOT NULL DEFAULT 'custom',
-  enabled    INTEGER NOT NULL DEFAULT 1,
-  deletable  INTEGER NOT NULL DEFAULT 1,
-  sort_order INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-  updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-  deleted_at TEXT,
-  CHECK ((scope = 'global'  AND artist_id IS NULL     AND project_id IS NULL)
-      OR (scope = 'artist'  AND artist_id IS NOT NULL AND project_id IS NULL)
-      OR (scope = 'project' AND project_id IS NOT NULL AND artist_id IS NULL))
-);
-
--- User-added widget sections (WP-S): named, typed page sections that join the
--- SectionArranger layout. Per-entity by decision — a widget on one artist's page
--- exists only there, so each row carries its own content (no custom_values blob).
-CREATE TABLE IF NOT EXISTS custom_sections (
-  id         INTEGER PRIMARY KEY AUTOINCREMENT,
-  artist_id  INTEGER REFERENCES artists(id),
-  project_id INTEGER REFERENCES projects(id),
-  name       TEXT NOT NULL,
-  type       TEXT NOT NULL CHECK (type IN ('text', 'links')),
-  value      TEXT,
-  sort_order INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-  updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-  deleted_at TEXT,
-  -- 0 parents = a dashboard (Übersicht) widget, 1 = artist- or project-page widget.
-  CHECK ((artist_id IS NOT NULL) + (project_id IS NOT NULL) <= 1)
-);
-
--- Images pasted into flowing text (WP-37). The bytes live here rather than in the text column
--- so a list query — crud.ts selects *, and every write blanket-invalidates — does not drag them
--- along, which is the defect WP-33 already fixed once for long notes.
---
--- token is sha256(bytes) truncated to 32 hex chars, and it, not id, is what the Markdown
--- references (/api/images/<token>). Content addressing buys three things an autoincrement id
--- cannot: identical bytes collapse to one row, Cache-Control: immutable on the serving route is
--- honest, and prose copied by hand into another season names either the same picture or nothing —
--- never, as an id would, a different one.
---
--- Deliberately absent from CHILD_EDGES, DELETE_ORDER and TABLE_TYPE in lib/cascade.ts, and from
--- the type map in routes/deleted.ts. Those tables are generated from the foreign-key graph, and an
--- image reference lives inside a TEXT column no foreign key describes — so purgeExpired, which
--- walks DELETE_ORDER, can never reach a row here. Adding this table to that list would read as a
--- tidy-up and behave as data loss. deleted_at exists for schema uniformity and a possible future
--- manager; nothing sets it today.
-CREATE TABLE IF NOT EXISTS images (
-  id         INTEGER PRIMARY KEY AUTOINCREMENT,
-  token      TEXT NOT NULL UNIQUE,
-  mime       TEXT NOT NULL,
-  bytes      BLOB NOT NULL,
-  byte_size  INTEGER NOT NULL,
-  width      INTEGER,
-  height     INTEGER,
-  name       TEXT,
-  created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-  updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-  deleted_at TEXT
-);
-
-CREATE TABLE IF NOT EXISTS links (
-  id         INTEGER PRIMARY KEY AUTOINCREMENT,
-  artist_id  INTEGER REFERENCES artists(id),
-  project_id INTEGER REFERENCES projects(id),
-  event_id   INTEGER REFERENCES events(id),
-  task_id    INTEGER REFERENCES tasks(id),
-  section_id INTEGER REFERENCES custom_sections(id),
-  label      TEXT NOT NULL,
-  url        TEXT,
-  color      TEXT,
-  category   TEXT,
-  notes      TEXT,
-  sort_order INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-  updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-  deleted_at TEXT,
-  -- 0 parents = a season-level document/link, 1 = one owning row of the five kinds.
-  CHECK ((artist_id IS NOT NULL) + (project_id IS NOT NULL) + (event_id IS NOT NULL) + (task_id IS NOT NULL) + (section_id IS NOT NULL) <= 1)
-);
-
-CREATE INDEX IF NOT EXISTS idx_projects_artist  ON projects(artist_id);
-CREATE INDEX IF NOT EXISTS idx_contacts_artist  ON contacts(artist_id);
-CREATE INDEX IF NOT EXISTS idx_contacts_project ON contacts(project_id);
-CREATE INDEX IF NOT EXISTS idx_events_artist    ON events(artist_id);
-CREATE INDEX IF NOT EXISTS idx_events_project   ON events(project_id);
-CREATE INDEX IF NOT EXISTS idx_events_start     ON events(start_at);
-CREATE INDEX IF NOT EXISTS idx_tasks_artist     ON tasks(artist_id);
-CREATE INDEX IF NOT EXISTS idx_tasks_project    ON tasks(project_id);
-CREATE INDEX IF NOT EXISTS idx_tasks_sort       ON tasks(status, priority, due_date);
-CREATE INDEX IF NOT EXISTS idx_links_parents    ON links(artist_id, project_id, event_id, task_id);
--- idx_links_section lives in migrateLinksSectionParent, not here: on a pre-WP-S database this
--- SCHEMA runs before the links rebuild, when links.section_id does not exist yet.
-CREATE INDEX IF NOT EXISTS idx_sections_artist  ON custom_sections(artist_id);
-CREATE INDEX IF NOT EXISTS idx_sections_project ON custom_sections(project_id);
-`;
-
-// event_types / project_statuses are coloured options (WP-I): `{ value, label, color }[]`.
-// value is the stable key stored on events.type / projects.status; label is the editable
+// event_types / page_statuses are coloured options (WP-I): `{ value, label, color }[]`.
+// value is the stable key stored on events.type / pages.status; label is the editable
 // display name; renaming edits only the label so existing rows stay linked (no migration).
 // The event-type colours match the formerly-hardcoded client palette so nothing changes visually.
 export const DEFAULT_EVENT_TYPES: ColumnOption[] = [
@@ -1402,7 +795,7 @@ export const DEFAULT_EVENT_TYPES: ColumnOption[] = [
   { value: 'Anreise', label: 'Anreise', color: '#e0f2fe' },
   { value: 'Deadline', label: 'Deadline', color: '#fee2e2' },
 ];
-export const DEFAULT_PROJECT_STATUSES: ColumnOption[] = [
+export const DEFAULT_PAGE_STATUSES: ColumnOption[] = [
   { value: 'Not Started', label: 'Not Started', color: '#e2e8f0' },
   { value: 'In Progress', label: 'In Progress', color: '#dbeafe' },
   { value: 'Done', label: 'Done', color: '#dcfce7' },
@@ -1477,7 +870,7 @@ export const DEFAULT_TASK_SORT = [{ id: 'status', dir: 'asc' }];
 const DEFAULT_SETTINGS: Record<string, string> = {
   saison: 'Festival 2026',
   event_types: JSON.stringify(DEFAULT_EVENT_TYPES),
-  project_statuses: JSON.stringify(DEFAULT_PROJECT_STATUSES),
+  page_statuses: JSON.stringify(DEFAULT_PAGE_STATUSES),
   task_sort: JSON.stringify(DEFAULT_TASK_SORT),
 };
 
@@ -1521,7 +914,7 @@ const skipPurgeOnOpen = new Set<number>();
  * shape in a way an older build would misread or silently discard. Databases written before this
  * existed carry 0, which is why the comparison is one-sided (see `assertSchemaSupported`).
  */
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = V2_GENERATION;
 
 /** The generation stamped into a database file; 0 for anything written before WP-R5. */
 export function readSchemaVersion(db: Database): number {
@@ -1541,8 +934,8 @@ function versionClause(found: number): string {
  *
  * `initDb` is an idempotent detect-and-repair chain, so an older file simply runs through it and
  * comes out current. There is no such repair in the other direction: some migrations are
- * deliberately lossy (`migrateFlattenDeepSubtasks` reparents, `migrateProjectsMergeNotes` folds a
- * column away), and a newer build's shape read by this one's queries is a silent misread rather
+ * deliberately lossy (the v1 chain flattens subtask trees, the generation-2 conversion turns
+ * artists and projects into pages), and a newer build's shape read by this one's queries is a silent misread rather
  * than an error. The multi-window rebuild raised the stakes — several season files of different
  * ages side by side, plus an import path that accepts any `.db` the user picks.
  *
@@ -1560,69 +953,121 @@ function assertSchemaSupported(db: Database, what: string): void {
   }
 }
 
+/** The snapshot a season's conversion to generation 2 leaves beside it, never pruned (SPEC §3). */
+export function preV2SnapshotPath(dbFile: string): string {
+  return `${dbFile}.pre-core-v2.bak`;
+}
+
 /**
- * Bring a just-opened season file up to date: pragmas, schema, defaults, built-in columns and
- * every migration. **The single initialisation path** — `getDb()` and `createSeason()` both go
- * through here.
+ * Whether this file still holds generation 1 (or 0) data. By shape, not by stamp alone: a v2 file
+ * whose stamp was lowered by hand (or by a tool) must not be converted a second time.
+ */
+function needsV2Conversion(db: Database, isFresh: boolean): boolean {
+  if (isFresh || readSchemaVersion(db) >= V2_GENERATION) return false;
+  const has = (name: string): boolean =>
+    !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name);
+  return !has(V2_MARKER_TABLE) && has('settings');
+}
+
+export interface InitOptions {
+  /** Where the pre-conversion snapshot goes; null skips it (the in-memory dry run). */
+  snapshotPath: string | null;
+  /** Receives the conversion's counts when a conversion ran. */
+  onConverted?: (report: ConversionReport) => void;
+}
+
+/**
+ * Bring a just-opened season file up to date. **The single initialisation path** — `getDb()` and
+ * `createSeason()` both go through here, so a step added once reaches every season.
  *
- * They used not to. `createSeason()` ran its own shorter sequence, so anything added to `getDb`
- * had to be mirrored there by hand or new seasons silently missed it. That is exactly how the
- * `stamps_localtime` marker was missed: the first open of a copied season re-ran the conversion
- * and shifted every copied stamp by the UTC offset. Add a migration here, once.
- *
- * Every step is a no-op on a database that already has it — `CREATE TABLE IF NOT EXISTS`, and
- * each `migrateX` detects the old shape first — so running the whole list against a file created
- * from `SCHEMA` costs a few reads and nothing else.
+ * A generation-1 file is converted first (`legacy/convertV2.ts`): snapshot, then the frozen v1
+ * chain and the conversion in one transaction. Everything after that is idempotent on a file that
+ * already has it.
  *
  * `isFresh` has to be decided *before* the file is opened: `openDb()` creates it, after
  * which nothing can tell a brand-new database from one whose stamps still need converting.
  */
-function initDb(db: Database, isFresh: boolean): void {
-  // First, before a single statement of the chain runs: everything below repairs *forward*, and
-  // a file from a newer build must be left exactly as it was found. The caller closes the handle
-  // on the throw (getDb), so nothing is left holding the file either.
+export function initDb(db: Database, isFresh: boolean, opts: InitOptions = { snapshotPath: null }): void {
+  // First, before a single statement runs: everything below repairs *forward*, and a file from a
+  // newer build must be left exactly as it was found. The caller closes the handle on the throw.
   assertSchemaSupported(db, 'Diese Saison-Datenbank');
   pragma(db, 'journal_mode = WAL');
-  // better-sqlite3 was compiled with SQLITE_DEFAULT_WAL_SYNCHRONOUS=1; Node's SQLite with =2
-  // (FULL), which fsyncs the WAL on every commit — ~4x the cost of a commit on macOS, and
-  // unmeasured on Windows, where each sync is a FlushFileBuffers. NORMAL keeps the old trade-off:
-  // a commit survives an app crash, only the last ones may be lost to a power cut.
+  // Node's SQLite defaults to FULL under WAL, an fsync per commit; NORMAL keeps better-sqlite3's
+  // trade-off — a commit survives an app crash, only the last ones may be lost to a power cut.
   pragma(db, 'synchronous = NORMAL');
   pragma(db, 'foreign_keys = ON');
-  db.exec(SCHEMA);
+  if (needsV2Conversion(db, isFresh)) {
+    // Before any write, and kept: the way back to a build that cannot read generation 2 is
+    // importing this file. An existing snapshot is the older one and stays.
+    if (opts.snapshotPath && !existsSync(opts.snapshotPath)) db.prepare('VACUUM INTO ?').run(opts.snapshotPath);
+    let report: ConversionReport;
+    try {
+      report = upgradeToV2(db);
+    } catch (err) {
+      // The message carries counts and table names only, never content.
+      console.error(`Saison-Umstellung fehlgeschlagen: ${(err as Error).message}`);
+      throw err;
+    }
+    opts.onConverted?.(report);
+  }
+  db.exec(SCHEMA_V2);
   ensureDefaultSettings(db);
   dropUnusedSettings(db);
-  migrateSettingsRev(db);
   migrateStampsToLocal(db, isFresh);
-  migrateColumns(db);
   ensureBuiltinColumns(db);
-  migrateTaskStatus(db);
-  migrateTasksAllowGeneral(db);
-  migrateArtistImage(db);
-  migrateItemColors(db);
-  migrateTaskParentId(db);
-  migrateFlattenDeepSubtasks(db);
-  migrateEventsOptionalStart(db);
-  migrateProjectsMergeNotes(db);
-  migrateLinksCategory(db);
-  migrateLinksSectionParent(db);
-  // After the rebuild, not before — see migrateLinksNotes.
-  migrateLinksNotes(db);
-  migrateEntityLayout(db);
-  migrateEntityTaskColumns(db);
-  // The table rebuilds run last on purpose: each copies its table's *current* full column set,
-  // which is only complete once every column-adding migration above has run — even on a legacy
-  // database jumping many versions in one open. Any future ensureColumn on
-  // contacts/events/links/custom_columns must be registered after these four.
-  migrateContactsAllowSeason(db);
-  migrateEventsAllowSeason(db);
-  migrateLinksAllowSeason(db);
-  migrateColumnsArtistScope(db);
-  // Last, and only after every step above returned: the stamp says „this file has been through
-  // the whole chain of build N", so writing it earlier would promise a repair that a throw
-  // halfway down never delivered. Written only when it moves — a pragma write is a transaction,
-  // and every open of every season would otherwise pay one for nothing.
+  ensureBuiltinTypes(db);
+  ensureRootPage(db);
+  db.prepare("DELETE FROM undo_journal WHERE at < datetime('now', 'localtime', '-1 day')").run();
+  // Only when it moves — a pragma write is a transaction every open would otherwise pay for.
   if (readSchemaVersion(db) !== SCHEMA_VERSION) pragma(db, `user_version = ${SCHEMA_VERSION}`);
+}
+
+/**
+ * The three built-in page types, inserted where missing. A fresh season gets the default
+ * templates; a converted one already has its own (translated), which this never overwrites.
+ */
+function ensureBuiltinTypes(db: Database): void {
+  const ins = db.prepare(
+    `INSERT INTO page_types (key, name, plural, icon, color, template, builtin, sort_order)
+     VALUES (@key, @name, @plural, @icon, @color, @template, 1, @sort_order)
+     ON CONFLICT(key) DO NOTHING`,
+  );
+  transaction(db, () => {
+    for (const t of BUILTIN_TYPES) {
+      ins.run({
+        key: t.key,
+        name: t.name,
+        plural: t.plural,
+        icon: t.icon,
+        color: t.color,
+        template: JSON.stringify(defaultTemplate(t.key)),
+        sort_order: t.sort_order,
+      });
+    }
+  })();
+}
+
+/** Every season has exactly one root page, named after the season. */
+function ensureRootPage(db: Database): void {
+  if (db.prepare('SELECT 1 FROM pages WHERE parent_id IS NULL').get()) return;
+  const type = db.prepare("SELECT id FROM page_types WHERE key = 'festival'").get() as { id: number };
+  db.prepare("INSERT INTO pages (type_id, parent_id, sort_order, name, origin) VALUES (?, NULL, 0, ?, 'season')").run(
+    type.id,
+    getSetting(db, 'saison') ?? DEFAULT_SETTINGS.saison!,
+  );
+}
+
+/**
+ * The season's name, in its settings and on its root page. A season file not yet converted has no
+ * pages; its `saison` setting is what the conversion names the root after.
+ */
+export function setSeasonName(db: Database, label: string): void {
+  transaction(db, () => {
+    setSetting(db, 'saison', label);
+    if (db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '${V2_MARKER_TABLE}'`).get()) {
+      db.prepare("UPDATE pages SET name = ?, updated_at = datetime('now', 'localtime') WHERE parent_id IS NULL").run(label);
+    }
+  })();
 }
 
 export function getDb(): Database {
@@ -1645,7 +1090,15 @@ export function getDb(): Database {
   const isFresh = !existsSync(path);
   const db = openDb(path);
   try {
-    initDb(db, isFresh);
+    initDb(db, isFresh, {
+      snapshotPath: preV2SnapshotPath(path),
+      onConverted: (r) =>
+        console.log(
+          `Saison ${season.id} auf Datenformat ${SCHEMA_VERSION} umgestellt: ` +
+            `${r.pages.kuenstler.live + r.pages.projekt.live + 1} Seiten, ` +
+            `${Object.values(r.items).reduce((n, i) => n + i.total, 0)} Einträge, ${r.batches.total} Papierkorb-Einträge.`,
+        ),
+    });
   } catch (err) {
     // The pool never took this handle, so nothing else will ever close it. A season file from a
     // newer build throws here on *every* request that touches it, so leaking one handle per
@@ -1727,8 +1180,8 @@ function withSeasonDb(id: number, file: string, fn: (db: Database) => void): voi
 export function snapshotDb(srcPath: string, destPath: string): void {
   if (!existsSync(srcPath)) throw new Error(`Datenbank nicht gefunden: ${srcPath}`);
   if (existsSync(destPath)) unlinkSync(destPath); // VACUUM INTO refuses an existing target
-  // Inactive seasons are opened read-write for the same reason copySeasonData does:
-  // a read-only handle cannot create the WAL shared-memory file when one is missing.
+  // Inactive seasons are opened read-write: a read-only handle cannot create the WAL
+  // shared-memory file when one is missing.
   // The open connection knows its own file, so ask it rather than re-reading and
   // re-parsing seasons.json once per season on every backup run (DBW-13).
   const pooled = [...pool.values()].find((d) => d.isOpen && dbPath(d) === resolve(srcPath));
@@ -1741,7 +1194,7 @@ export function snapshotDb(srcPath: string, destPath: string): void {
 }
 
 /** Tables an Auftakt database must have for an import to be plausible. */
-const REQUIRED_TABLES = ['settings', 'artists', 'tasks', 'custom_columns'];
+const REQUIRED_TABLES = ['settings', 'tasks', 'custom_columns'];
 
 /**
  * Check a user-picked file before it is allowed to replace a real database.
@@ -1773,7 +1226,9 @@ export function validateImportCandidate(path: string): string | null {
         (r) => r.name,
       ),
     );
+    // Either generation: a generation-1 file converts on its first open after the import.
     const missing = REQUIRED_TABLES.filter((t) => !tables.has(t));
+    if (!tables.has('pages') && !tables.has('artists')) missing.push('pages');
     if (missing.length) return `Die gewählte Datei ist keine Auftakt-Datenbank (fehlend: ${missing.join(', ')}).`;
     // The last check, and the one that has to happen *here* rather than at the next open: the
     // import replaces the season file, so a candidate this build cannot open would be discovered
@@ -2074,15 +1529,6 @@ function dropUnusedSettings(db: Database): void {
 }
 
 /**
- * The settings table's generation column (WP-R5). Existing rows read 0, which is what a client
- * that has never written also sends — nothing to migrate, in either direction: an older build
- * ignores the column, and its writes leave it where it is, so the next new-build write simply
- * takes the next generation.
- */
-function migrateSettingsRev(db: Database): void {
-  ensureColumn(db, 'settings', 'rev', 'rev INTEGER NOT NULL DEFAULT 0');
-}
-
 /** The timestamp columns the naive-local convention applies to (shared/time.ts). */
 const STAMP_COLUMNS = new Set(['created_at', 'updated_at', 'deleted_at', 'erledigt_am']);
 
@@ -2133,144 +1579,6 @@ function migrateStampsToLocal(db: Database, isFresh: boolean): void {
   setSetting(db, STAMPS_LOCAL_KEY, '1');
 }
 
-/** Add the data-driven-column fields to custom_columns on databases created before they existed. */
-function migrateColumns(db: Database): void {
-  const have = new Set(
-    (db.prepare('PRAGMA table_info(custom_columns)').all() as Array<{ name: string }>).map((c) => c.name),
-  );
-  const add = (name: string, ddl: string): void => {
-    if (!have.has(name)) db.exec(`ALTER TABLE custom_columns ADD COLUMN ${ddl}`);
-  };
-  add('key', 'key TEXT');
-  add('kind', "kind TEXT NOT NULL DEFAULT 'custom'");
-  add('enabled', 'enabled INTEGER NOT NULL DEFAULT 1');
-  add('deletable', 'deletable INTEGER NOT NULL DEFAULT 1');
-  add('icon', 'icon TEXT');
-}
-
-/** Add a column to a table if a pre-existing database doesn't have it yet. Idempotent. */
-function ensureColumn(db: Database, table: string, name: string, ddl: string): void {
-  const have = new Set(
-    (db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((c) => c.name),
-  );
-  if (!have.has(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${ddl}`);
-}
-
-/** Add the artist profile-image column (stored as a data URL) to older databases. */
-function migrateArtistImage(db: Database): void {
-  ensureColumn(db, 'artists', 'image', 'image TEXT');
-}
-
-/**
- * Add the per-entity section layout (WP-25) to older databases. Idempotent.
- *
- * No data migration and no cut-off date on purpose: `NULL` is the „never arranged" sentinel, and
- * a page reading it falls back to the `artist_layout` / `project_layout` setting — which is what
- * every page shared before this column existed. So an upgraded database looks exactly as it did.
- */
-function migrateEntityLayout(db: Database): void {
-  ensureColumn(db, 'artists', 'layout', 'layout TEXT');
-  ensureColumn(db, 'projects', 'layout', 'layout TEXT');
-}
-
-/**
- * Add the per-entity task-column visibility (WP-59) to older databases. Idempotent, and the same
- * shape as `migrateEntityLayout` above for the same reason: `NULL` is the „follows the season
- * default" sentinel, so an upgraded database shows exactly the columns `custom_columns.enabled`
- * said it should before this column existed. No data migration, no cut-off date.
- *
- * `SCHEMA_VERSION` is deliberately **not** bumped for it. The stamp exists to refuse a file a
- * newer build has already migrated, and an older build opening this one reads every column it
- * knows and simply ignores this one — a page then shows the season default, which is what it
- * showed before. Nothing is misread and nothing is lost; a season *copy* taken by that older
- * build drops the overrides, exactly as it would have dropped `layout` before WP-25.
- *
- * Registered after `migrateProjectsMergeNotes`, which rebuilds `projects` from its own column
- * list: an `ensureColumn` running before that rebuild would be undone by it on a database
- * jumping both versions in one open (the order-dependence `migrateLinksNotes` documents).
- */
-function migrateEntityTaskColumns(db: Database): void {
-  ensureColumn(db, 'artists', 'task_columns', 'task_columns TEXT');
-  ensureColumn(db, 'projects', 'task_columns', 'task_columns TEXT');
-}
-
-/** Add the per-item color column to tasks/contacts/links in older databases. */
-function migrateItemColors(db: Database): void {
-  ensureColumn(db, 'tasks', 'color', 'color TEXT');
-  ensureColumn(db, 'contacts', 'color', 'color TEXT');
-  ensureColumn(db, 'links', 'color', 'color TEXT');
-}
-
-/** Add the link-category column (stores a link_categories option `value`, WP-P). Idempotent. */
-function migrateLinksCategory(db: Database): void {
-  ensureColumn(db, 'links', 'category', 'category TEXT');
-}
-
-/**
- * Add the per-document short description (WP-26). Idempotent.
- *
- * Deliberately registered *after* `migrateLinksSectionParent`: that one rebuilds the table from
- * a hardcoded column list which does not name `notes`, so adding the column first would let a
- * database jumping both versions in one open lose it again on the rebuild — silently, since
- * nothing re-adds it before the next launch. Running last, the rebuild is already done.
- */
-function migrateLinksNotes(db: Database): void {
-  ensureColumn(db, 'links', 'notes', 'notes TEXT');
-}
-
-/** Add the subtask parent link (tasks.parent_id → tasks.id) to older databases. Idempotent. */
-function migrateTaskParentId(db: Database): void {
-  ensureColumn(db, 'tasks', 'parent_id', 'parent_id INTEGER REFERENCES tasks(id)');
-  db.exec('CREATE INDEX IF NOT EXISTS idx_tasks_parent ON tasks(parent_id)');
-}
-
-/** Safety stop for the flatten loop below — see MAX_PURGE_PASSES for the same reasoning. */
-const MAX_FLATTEN_PASSES = 100;
-
-/**
- * Lift every task deeper than one level up to its root, so the subtask tree is at most two
- * levels — the rule the tasks transform enforces on the API (routes/entities.ts).
- *
- * Until now that rule was an *API* invariant only. A bulk importer writing rows with raw SQL
- * bypasses the transform entirely, so an import could seat a subtask under a subtask, and
- * nothing then repaired it: the transform is deliberately not retroactive (it fires only when
- * `parent_id` is in the payload), so a deep tree that arrived that way stayed. The `'branch'`
- * gutter kind keeps such a tree readable, which is why this was never urgent.
- *
- * **Deliberately not marker-guarded.** `migrateStampsToLocal` needs its `stamps_localtime` row
- * because converting twice shifts everything twice — the data cannot reveal whether it already
- * ran. This one is self-detecting and idempotent: once flattened, the WHERE clause matches
- * nothing. A marker would also be actively wrong here, because it would disable the repair after
- * the first launch — and the back door this closes is one a *future* import can re-open.
- *
- * One pass lifts every offender exactly one level, so an N-deep chain needs N-1 passes; the loop
- * runs to a fixpoint. The bound only caps a pre-existing cycle (which `parent_id`'s own checks
- * make unreachable through the API, but raw SQL does not), where the chain never terminates.
- *
- * Measured before writing: no database in this project holds a task at depth ≥ 2 — including the
- * real Notion import, whose 97 tasks sit at depth 0 and 1. So this lands as a no-op guard, which
- * is the cheapest moment it will ever have.
- */
-function migrateFlattenDeepSubtasks(db: Database): void {
-  const lift = db.prepare(`
-    UPDATE tasks SET parent_id = (SELECT p.parent_id FROM tasks p WHERE p.id = tasks.parent_id)
-    WHERE parent_id IS NOT NULL
-      AND (SELECT p.parent_id FROM tasks p WHERE p.id = tasks.parent_id) IS NOT NULL`);
-  let lifted = 0;
-  const tx = transaction(db, () => {
-    for (let pass = 0; pass < MAX_FLATTEN_PASSES; pass++) {
-      const changed = Number(lift.run().changes);
-      if (changed === 0) return;
-      lifted += changed;
-    }
-    // Bound exhausted: a parent chain that never reaches NULL, i.e. a cycle written by raw SQL.
-    // Keep what was lifted (every intermediate state is a valid tree) and say so.
-    console.warn('Unteraufgaben-Migration abgebrochen: Zyklus in tasks.parent_id?');
-  });
-  tx();
-  if (lifted > 0) console.log(`${lifted} verschachtelte Unteraufgabe(n) auf die oberste Aufgabe gehoben.`);
-}
-
 /** Whether a stored `options` blob still holds at least one usable category. */
 function hasStoredOptions(json: unknown): boolean {
   if (typeof json !== 'string' || !json) return false;
@@ -2299,13 +1607,8 @@ export function ensureBuiltinColumns(db: Database): void {
     'SELECT id, options FROM custom_columns WHERE key = ? AND deleted_at IS NULL LIMIT 1',
   );
   const ins = db.prepare(
-    // created_at/updated_at are written out rather than left to the column DEFAULT: SQLite
-    // cannot alter a DEFAULT in place, so a database created before FIX-06 still carries
-    // `datetime('now')` there and would keep stamping UTC (see STAMP_TABLES).
-    `INSERT INTO custom_columns (name, type, scope, project_id, options, key, kind, enabled, deletable, sort_order,
-                                 created_at, updated_at)
-     VALUES (@name, @type, 'global', NULL, @options, @key, 'builtin', @enabled, @deletable, @sort_order,
-             datetime('now', 'localtime'), datetime('now', 'localtime'))`,
+    `INSERT INTO custom_columns (name, type, options, key, kind, enabled, deletable, sort_order)
+     VALUES (@name, @type, @options, @key, 'builtin', @enabled, @deletable, @sort_order)`,
   );
   const repair = db.prepare(
     "UPDATE custom_columns SET options = ?, updated_at = datetime('now', 'localtime') WHERE id = ?",
@@ -2329,403 +1632,6 @@ export function ensureBuiltinColumns(db: Database): void {
     }
   });
   tx();
-}
-
-/** Map the legacy two-state task status to the New/Active/Done model. Idempotent. */
-function migrateTaskStatus(db: Database): void {
-  db.prepare("UPDATE tasks SET status = 'active' WHERE status = 'offen'").run();
-  db.prepare("UPDATE tasks SET status = 'done' WHERE status = 'erledigt'").run();
-}
-
-/**
- * Relax the tasks parent CHECK from "= 1" to "<= 1" so season-wide ("Festival") todos
- * with no artist/project are allowed. SQLite can't ALTER a CHECK, so rebuild the table
- * (the standard 12-step). Idempotent: only runs while the old constraint is present.
- */
-function migrateTasksAllowGeneral(db: Database): void {
-  const row = db
-    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'tasks'")
-    .get() as { sql?: string } | undefined;
-  if (!row?.sql || row.sql.includes('<= 1')) return; // already migrated (or fresh SCHEMA)
-
-  // foreign_keys must be toggled OUTSIDE the transaction to take effect.
-  pragma(db, 'foreign_keys = OFF');
-  const rebuild = transaction(db, () => {
-    db.exec(`
-      CREATE TABLE tasks_new (
-        id            INTEGER PRIMARY KEY AUTOINCREMENT,
-        artist_id     INTEGER REFERENCES artists(id),
-        project_id    INTEGER REFERENCES projects(id),
-        title         TEXT NOT NULL,
-        status        TEXT NOT NULL DEFAULT 'new',
-        priority      TEXT NOT NULL DEFAULT 'mittel',
-        due_date      TEXT,
-        comment       TEXT,
-        custom_values TEXT NOT NULL DEFAULT '{}',
-        erledigt_am   TEXT,
-        sort_order    INTEGER NOT NULL DEFAULT 0,
-        created_at    TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-        updated_at    TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-        deleted_at    TEXT,
-        CHECK ((artist_id IS NOT NULL) + (project_id IS NOT NULL) <= 1)
-      );
-      INSERT INTO tasks_new SELECT
-        id, artist_id, project_id, title, status, priority, due_date, comment,
-        custom_values, erledigt_am, sort_order, created_at, updated_at, deleted_at
-      FROM tasks;
-      DROP TABLE tasks;
-      ALTER TABLE tasks_new RENAME TO tasks;
-      CREATE INDEX IF NOT EXISTS idx_tasks_artist  ON tasks(artist_id);
-      CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(project_id);
-      CREATE INDEX IF NOT EXISTS idx_tasks_sort    ON tasks(status, priority, due_date);
-    `);
-  });
-  rebuild();
-  pragma(db, 'foreign_keys = ON');
-}
-
-/**
- * Drop NOT NULL from events.start_at so date-less ("TBD") events are allowed. NULL is the
- * storage form — "Datum offen" is purely a display label. SQLite can't ALTER a column
- * constraint, so rebuild the table (the standard 12-step). Idempotent: only runs while the
- * old constraint is present.
- */
-function migrateEventsOptionalStart(db: Database): void {
-  const row = db
-    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'events'")
-    .get() as { sql?: string } | undefined;
-  if (!row?.sql || !/start_at\s+TEXT\s+NOT\s+NULL/.test(row.sql)) return; // already migrated (or fresh SCHEMA)
-
-  // foreign_keys must be toggled OUTSIDE the transaction to take effect.
-  pragma(db, 'foreign_keys = OFF');
-  const rebuild = transaction(db, () => {
-    db.exec(`
-      CREATE TABLE events_new (
-        id         INTEGER PRIMARY KEY AUTOINCREMENT,
-        artist_id  INTEGER REFERENCES artists(id),
-        project_id INTEGER REFERENCES projects(id),
-        type       TEXT NOT NULL,
-        title      TEXT NOT NULL,
-        start_at   TEXT,
-        end_at     TEXT,
-        all_day    INTEGER NOT NULL DEFAULT 0,
-        location   TEXT,
-        notes      TEXT,
-        sort_order INTEGER NOT NULL DEFAULT 0,
-        created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-        updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-        deleted_at TEXT,
-        CHECK ((artist_id IS NOT NULL) + (project_id IS NOT NULL) = 1)
-      );
-      INSERT INTO events_new SELECT
-        id, artist_id, project_id, type, title, start_at, end_at, all_day,
-        location, notes, sort_order, created_at, updated_at, deleted_at
-      FROM events;
-      DROP TABLE events;
-      ALTER TABLE events_new RENAME TO events;
-      CREATE INDEX IF NOT EXISTS idx_events_artist  ON events(artist_id);
-      CREATE INDEX IF NOT EXISTS idx_events_project ON events(project_id);
-      CREATE INDEX IF NOT EXISTS idx_events_start   ON events(start_at);
-    `);
-  });
-  rebuild();
-  pragma(db, 'foreign_keys = ON');
-}
-
-/**
- * Merge projects.notes into description (paragraph break when both are filled), then drop
- * the column — "Allgemeines / Beschreibung" is the one free-text field a project keeps.
- * Plain DROP COLUMN is legal here (SQLite ≥ 3.35): notes is not indexed, not in a CHECK
- * and referenced nowhere else. Idempotent: only runs while the column exists.
- */
-function migrateProjectsMergeNotes(db: Database): void {
-  const have = new Set(
-    (db.prepare('PRAGMA table_info(projects)').all() as Array<{ name: string }>).map((c) => c.name),
-  );
-  if (!have.has('notes')) return;
-  db.exec(`
-    UPDATE projects SET description =
-      CASE WHEN description IS NOT NULL AND description != ''
-           THEN description || char(10) || char(10) || notes
-           ELSE notes END
-    WHERE notes IS NOT NULL AND notes != '';
-    ALTER TABLE projects DROP COLUMN notes;
-  `);
-}
-
-/**
- * Add `section_id` as the fifth exclusive link parent (custom "Dokumente & Links" widgets,
- * WP-S). The parent CHECK can't be ALTERed, so rebuild the table (the standard 12-step).
- * Runs after migrateLinksCategory — the column list below names `category`, which a database
- * jumping several versions gets in that same open. Idempotent: only runs while the old
- * constraint is present. `custom_sections` already exists (SCHEMA runs before migrations).
- */
-function migrateLinksSectionParent(db: Database): void {
-  const row = db
-    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'links'")
-    .get() as { sql?: string } | undefined;
-  if (!row?.sql || row.sql.includes('section_id')) {
-    // Already migrated or fresh SCHEMA — the index still has to be ensured here (it can't be
-    // in SCHEMA, whose exec precedes this rebuild on old databases).
-    db.exec('CREATE INDEX IF NOT EXISTS idx_links_section ON links(section_id)');
-    return;
-  }
-
-  // foreign_keys must be toggled OUTSIDE the transaction to take effect.
-  pragma(db, 'foreign_keys = OFF');
-  const rebuild = transaction(db, () => {
-    db.exec(`
-      CREATE TABLE links_new (
-        id         INTEGER PRIMARY KEY AUTOINCREMENT,
-        artist_id  INTEGER REFERENCES artists(id),
-        project_id INTEGER REFERENCES projects(id),
-        event_id   INTEGER REFERENCES events(id),
-        task_id    INTEGER REFERENCES tasks(id),
-        section_id INTEGER REFERENCES custom_sections(id),
-        label      TEXT NOT NULL,
-        url        TEXT,
-        color      TEXT,
-        category   TEXT,
-        sort_order INTEGER NOT NULL DEFAULT 0,
-        created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-        updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-        deleted_at TEXT,
-        CHECK ((artist_id IS NOT NULL) + (project_id IS NOT NULL) + (event_id IS NOT NULL) + (task_id IS NOT NULL) + (section_id IS NOT NULL) = 1)
-      );
-      INSERT INTO links_new (id, artist_id, project_id, event_id, task_id, label, url, color, category,
-                             sort_order, created_at, updated_at, deleted_at)
-        SELECT id, artist_id, project_id, event_id, task_id, label, url, color, category,
-               sort_order, created_at, updated_at, deleted_at
-        FROM links;
-      DROP TABLE links;
-      ALTER TABLE links_new RENAME TO links;
-      CREATE INDEX IF NOT EXISTS idx_links_parents ON links(artist_id, project_id, event_id, task_id);
-      CREATE INDEX IF NOT EXISTS idx_links_section ON links(section_id);
-    `);
-  });
-  rebuild();
-  pragma(db, 'foreign_keys = ON');
-}
-
-/**
- * Relax the contacts parent CHECK from "= 1" to "<= 1" so season-level contacts with no
- * artist/project are allowed (WP-47 scope parity). SQLite can't ALTER a CHECK, so rebuild the
- * table (the standard 12-step). Idempotent: only runs while the old constraint is present.
- * See initDb for why the three season-scope rebuilds are registered last.
- */
-function migrateContactsAllowSeason(db: Database): void {
-  const row = db
-    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'contacts'")
-    .get() as { sql?: string } | undefined;
-  if (!row?.sql || row.sql.includes('<= 1')) return; // already migrated (or fresh SCHEMA)
-
-  // foreign_keys must be toggled OUTSIDE the transaction to take effect.
-  pragma(db, 'foreign_keys = OFF');
-  const rebuild = transaction(db, () => {
-    db.exec(`
-      CREATE TABLE contacts_new (
-        id         INTEGER PRIMARY KEY AUTOINCREMENT,
-        artist_id  INTEGER REFERENCES artists(id),
-        project_id INTEGER REFERENCES projects(id),
-        role       TEXT,
-        name       TEXT NOT NULL,
-        email      TEXT,
-        phone      TEXT,
-        notes      TEXT,
-        color      TEXT,
-        sort_order INTEGER NOT NULL DEFAULT 0,
-        created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-        updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-        deleted_at TEXT,
-        CHECK ((artist_id IS NOT NULL) + (project_id IS NOT NULL) <= 1)
-      );
-      INSERT INTO contacts_new SELECT
-        id, artist_id, project_id, role, name, email, phone, notes, color,
-        sort_order, created_at, updated_at, deleted_at
-      FROM contacts;
-      DROP TABLE contacts;
-      ALTER TABLE contacts_new RENAME TO contacts;
-      CREATE INDEX IF NOT EXISTS idx_contacts_artist  ON contacts(artist_id);
-      CREATE INDEX IF NOT EXISTS idx_contacts_project ON contacts(project_id);
-    `);
-  });
-  rebuild();
-  pragma(db, 'foreign_keys = ON');
-}
-
-/**
- * Relax the events parent CHECK from "= 1" to "<= 1" so season-level events with no
- * artist/project are allowed (WP-47 scope parity). Same rebuild shape as the contacts one
- * above; see initDb for why the three season-scope rebuilds are registered last.
- */
-function migrateEventsAllowSeason(db: Database): void {
-  const row = db
-    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'events'")
-    .get() as { sql?: string } | undefined;
-  if (!row?.sql || row.sql.includes('<= 1')) return; // already migrated (or fresh SCHEMA)
-
-  // foreign_keys must be toggled OUTSIDE the transaction to take effect.
-  pragma(db, 'foreign_keys = OFF');
-  const rebuild = transaction(db, () => {
-    db.exec(`
-      CREATE TABLE events_new (
-        id         INTEGER PRIMARY KEY AUTOINCREMENT,
-        artist_id  INTEGER REFERENCES artists(id),
-        project_id INTEGER REFERENCES projects(id),
-        type       TEXT NOT NULL,
-        title      TEXT NOT NULL,
-        start_at   TEXT,
-        end_at     TEXT,
-        all_day    INTEGER NOT NULL DEFAULT 0,
-        location   TEXT,
-        notes      TEXT,
-        sort_order INTEGER NOT NULL DEFAULT 0,
-        created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-        updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-        deleted_at TEXT,
-        CHECK ((artist_id IS NOT NULL) + (project_id IS NOT NULL) <= 1)
-      );
-      INSERT INTO events_new SELECT
-        id, artist_id, project_id, type, title, start_at, end_at, all_day, location, notes,
-        sort_order, created_at, updated_at, deleted_at
-      FROM events;
-      DROP TABLE events;
-      ALTER TABLE events_new RENAME TO events;
-      CREATE INDEX IF NOT EXISTS idx_events_artist  ON events(artist_id);
-      CREATE INDEX IF NOT EXISTS idx_events_project ON events(project_id);
-      CREATE INDEX IF NOT EXISTS idx_events_start   ON events(start_at);
-    `);
-  });
-  rebuild();
-  pragma(db, 'foreign_keys = ON');
-}
-
-/**
- * Relax the five-way links parent CHECK from "= 1" to "<= 1" so season-level documents with no
- * parent at all are allowed (WP-47 scope parity). Same rebuild shape as the contacts one above;
- * see initDb for why the three season-scope rebuilds are registered last. idx_links_section is
- * recreated here as well as in migrateLinksSectionParent: DROP TABLE takes it down, and SCHEMA
- * deliberately doesn't carry it.
- */
-function migrateLinksAllowSeason(db: Database): void {
-  const row = db
-    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'links'")
-    .get() as { sql?: string } | undefined;
-  if (!row?.sql || row.sql.includes('<= 1')) return; // already migrated (or fresh SCHEMA)
-
-  // foreign_keys must be toggled OUTSIDE the transaction to take effect.
-  pragma(db, 'foreign_keys = OFF');
-  const rebuild = transaction(db, () => {
-    db.exec(`
-      CREATE TABLE links_new (
-        id         INTEGER PRIMARY KEY AUTOINCREMENT,
-        artist_id  INTEGER REFERENCES artists(id),
-        project_id INTEGER REFERENCES projects(id),
-        event_id   INTEGER REFERENCES events(id),
-        task_id    INTEGER REFERENCES tasks(id),
-        section_id INTEGER REFERENCES custom_sections(id),
-        label      TEXT NOT NULL,
-        url        TEXT,
-        color      TEXT,
-        category   TEXT,
-        notes      TEXT,
-        sort_order INTEGER NOT NULL DEFAULT 0,
-        created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-        updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-        deleted_at TEXT,
-        CHECK ((artist_id IS NOT NULL) + (project_id IS NOT NULL) + (event_id IS NOT NULL) + (task_id IS NOT NULL) + (section_id IS NOT NULL) <= 1)
-      );
-      INSERT INTO links_new SELECT
-        id, artist_id, project_id, event_id, task_id, section_id, label, url, color, category,
-        notes, sort_order, created_at, updated_at, deleted_at
-      FROM links;
-      DROP TABLE links;
-      ALTER TABLE links_new RENAME TO links;
-      CREATE INDEX IF NOT EXISTS idx_links_parents ON links(artist_id, project_id, event_id, task_id);
-      CREATE INDEX IF NOT EXISTS idx_links_section ON links(section_id);
-    `);
-  });
-  rebuild();
-  pragma(db, 'foreign_keys = ON');
-}
-
-/**
- * Give custom_columns an `artist_id` parent and the CHECK that ties `scope` to it (WP-51, #58),
- * so a column can belong to one artist the way it has always been able to belong to one project.
- *
- * The CHECK is new ground rather than a relaxation: `scope` never had one, and neither the route
- * nor the schema paired it with a parent id. Both halves of the pair were separately writable, so
- * two mismatched shapes are legal in any database this build has not opened yet, and they are not
- * equally bad: a *straggler* (`scope = 'project'`, no project_id) is invisible in every list,
- * because each one binds the scope and the parent together, while a *mirror* row (`scope =
- * 'global'` carrying a project_id) lists as a global column and is on screen right now.
- *
- * They are normalised *before* the rebuild — a straggler would otherwise fail the CHECK and take
- * the whole open with it — under one rule: **the scope is authoritative, a parent it does not own
- * is dropped, and only a scope that names a parent it does not carry falls back to `global`.**
- * Deriving the scope from the FK instead would satisfy the CHECK just as well, but it answers the
- * mirror row by moving a column the user can see out of the Übersicht and every artist page into
- * one project, silently and with no way back except the API. Nothing visible moves under this rule;
- * the straggler, invisible either way, surfaces as a global column. copySeasonData applies the same
- * rule to raw source seasons, where migrations have never run.
- *
- * Same 12-step shape as the WP-47 rebuilds above, and idempotent the same way — the constraint's
- * own text is the marker. custom_columns carries no index, so none is recreated.
- */
-function migrateColumnsArtistScope(db: Database): void {
-  ensureColumn(db, 'custom_columns', 'artist_id', 'artist_id INTEGER REFERENCES artists(id)');
-  const row = db
-    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'custom_columns'")
-    .get() as { sql?: string } | undefined;
-  if (!row?.sql || row.sql.includes("scope = 'artist'")) return; // already migrated (or fresh SCHEMA)
-
-  // Order matters: the two FK clears read `scope`, the fallback below reads the FKs. The
-  // unknown-scope arm is not hypothetical tidiness — `scope` is free text with no CHECK behind it
-  // here, and a value the new one does not list would fail the rebuild exactly like a straggler.
-  db.exec(`
-    UPDATE custom_columns SET project_id = NULL WHERE scope <> 'project' AND project_id IS NOT NULL;
-    UPDATE custom_columns SET artist_id  = NULL WHERE scope <> 'artist'  AND artist_id  IS NOT NULL;
-    UPDATE custom_columns SET scope = 'global'
-     WHERE scope NOT IN ('global', 'artist', 'project')
-        OR (scope = 'project' AND project_id IS NULL)
-        OR (scope = 'artist'  AND artist_id  IS NULL)
-  `);
-
-  // foreign_keys must be toggled OUTSIDE the transaction to take effect.
-  pragma(db, 'foreign_keys = OFF');
-  const rebuild = transaction(db, () => {
-    db.exec(`
-      CREATE TABLE custom_columns_new (
-        id         INTEGER PRIMARY KEY AUTOINCREMENT,
-        name       TEXT NOT NULL,
-        type       TEXT NOT NULL,
-        scope      TEXT NOT NULL DEFAULT 'global',
-        artist_id  INTEGER REFERENCES artists(id),
-        project_id INTEGER REFERENCES projects(id),
-        options    TEXT,
-        icon       TEXT,
-        key        TEXT,
-        kind       TEXT NOT NULL DEFAULT 'custom',
-        enabled    INTEGER NOT NULL DEFAULT 1,
-        deletable  INTEGER NOT NULL DEFAULT 1,
-        sort_order INTEGER NOT NULL DEFAULT 0,
-        created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-        updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-        deleted_at TEXT,
-        CHECK ((scope = 'global'  AND artist_id IS NULL     AND project_id IS NULL)
-            OR (scope = 'artist'  AND artist_id IS NOT NULL AND project_id IS NULL)
-            OR (scope = 'project' AND project_id IS NOT NULL AND artist_id IS NULL))
-      );
-      INSERT INTO custom_columns_new SELECT
-        id, name, type, scope, artist_id, project_id, options, icon, key, kind, enabled,
-        deletable, sort_order, created_at, updated_at, deleted_at
-      FROM custom_columns;
-      DROP TABLE custom_columns;
-      ALTER TABLE custom_columns_new RENAME TO custom_columns;
-    `);
-  });
-  rebuild();
-  pragma(db, 'foreign_keys = ON');
 }
 
 /** The Status option flagged `done` — the terminal category driving gray-out/sink/archive. */
@@ -2809,37 +1715,19 @@ export function setSetting(db: Database, key: string, value: string): void {
  * the default season and on every other season's first request-context open (getDb).
  */
 export function purgeExpired(db: Database): void {
-  // Purge ONLY rows whose OWN deleted_at expired (SDL-01/DBW-01). The SRV-01 shape rooted at
-  // every expired row and hard-deleted its whole collect() closure — including still-live
-  // children. Soft-delete marks a single row (crud.ts), so a trashed artist keeps its live
-  // projects/tasks/links, and 30 days later they were destroyed with it at the next launch,
-  // before any window opened. collect() stays as-is for the manual trash delete in
-  // routes/deleted.ts, where the user confirms a counted cascade first.
-  //
-  // The FK deadlock SRV-01 fixed is avoided by a guard instead: skip any expired row that a
-  // remaining row still references. Every FK is NO ACTION with foreign_keys = ON, so deleting
-  // such a parent throws and rolls the whole sweep back. The guards are generated from
-  // CHILD_EDGES, so cascade.ts stays the single source of truth for the FK graph. Consequence,
-  // by design: a parent with live children is never auto-purged — the archive page's
-  // "Endgültig löschen" (which counts and warns) is the only way it leaves.
+  // Only rows whose OWN deleted_at expired (SDL-01/DBW-01), and none a remaining row still
+  // references: every FK is NO ACTION, so deleting such a parent would throw and roll the whole
+  // sweep back. The guards come from CHILD_EDGES, so cascade.ts stays the one FK graph. In
+  // generation 2 a batch stamps a whole subtree with one deleted_at, so a guard only defers a
+  // parent until its children's own pass in the same sweep.
   //
   // Set-based predicates, never `id IN (?,?,…)`: one bound param per row throws "too many SQL
-  // variables" past 32766 and kills the purge forever (DBW-02).
+  // variables" past 32766 and kills the purge forever (DBW-02). The child table MUST be aliased:
+  // tasks and pages reference themselves, and an unaliased guard binds both sides to the inner
+  // table — always false, so the guard silently vanishes.
   //
-  // The child table MUST be aliased. tasks.parent_id points back at tasks, and unaliased
-  // `NOT EXISTS (SELECT 1 FROM tasks WHERE tasks.parent_id = tasks.id)` binds both sides to
-  // the inner table — an uncorrelated "is any task its own parent?" that is always false, so
-  // the guard silently vanishes and the deadlock returns.
-  //
-  // DELETE_ORDER is a reverse-topological order of the FK graph, so when a table's turn comes
-  // every table referencing it has already been swept in this same pass. The lone exception is
-  // tasks -> tasks. SQLite runs this as a two-pass DELETE — matching rowids are collected
-  // first — so the guard reads a pre-statement snapshot and one statement takes only the
-  // current leaves of a subtask chain. Hence the fixpoint loop: an N-deep expired chain needs
-  // N passes, and its project/artist ancestors clear in the same pass as its last task. The
-  // loop is also what makes this independent of that snapshot behaviour, which SQLite does not
-  // contractually guarantee — a release evaluating the guard against live state would simply
-  // converge sooner, never unsafely (the child is gone before the parent).
+  // DELETE_ORDER is reverse-topological; the self-references (subtasks, the page tree) take one
+  // pass per level, hence the fixpoint loop.
   // 'localtime' before the offset: deleted_at is naive local, so the cutoff has to be too, and
   // the arithmetic then runs on the local calendar (shared/time.ts).
   const { cutoff } = db
@@ -2856,14 +1744,21 @@ export function purgeExpired(db: Database): void {
     );
   });
 
+  // A batch goes once no row carries it any more and its own window has passed.
+  const batchRefs = ['pages', 'texts', 'tasks', 'events', 'contacts', 'links', 'custom_columns']
+    .map((t) => ` AND NOT EXISTS (SELECT 1 FROM ${t} r WHERE r.del_batch = trash_batches.id)`)
+    .join('');
+  const dropBatches = db.prepare(`DELETE FROM trash_batches WHERE at < ?${batchRefs}`);
+
   const tx = transaction(db, () => {
     for (let pass = 0; pass < MAX_PURGE_PASSES; pass++) {
       let changed = 0;
       for (const stmt of deletes) changed += Number(stmt.run(cutoff).changes);
-      if (changed === 0) return; // fixpoint reached
+      if (changed === 0) break; // fixpoint reached
     }
-    // Bound exhausted (an absurdly deep subtask chain): keep what this run removed — the guards
-    // make every intermediate state FK-consistent — and let the next launch continue.
+    // Bound exhausted (an absurdly deep chain): keep what this run removed — the guards make
+    // every intermediate state FK-consistent — and let the next launch continue.
+    dropBatches.run(cutoff);
   });
   tx();
 }

@@ -13,15 +13,8 @@ import {
 /** Settings stored as JSON arrays; returned parsed, accepted as arrays. */
 const ARRAY_KEYS = new Set([
   'event_types',
-  'project_statuses',
+  'page_statuses',
   'link_categories',
-  'project_layout',
-  'artist_layout',
-  'dashboard_layout',
-  // The layout a page applies on demand — a separate store from the `*_layout` above, which is
-  // what a page inherits while its own `layout` column is NULL (WP-31).
-  'project_layout_saved',
-  'artist_layout_saved',
   'task_sort',
   'labels',
   'task_stats',
@@ -117,7 +110,11 @@ settingsRouter.patch('/', (req, res) => {
     db,
     Object.entries(body).map(([k, v]) => [k, Array.isArray(v) ? JSON.stringify(v) : v == null ? null : String(v)]),
   );
-  // Keep the season switcher's label in sync when the Saison name is edited here.
-  if (typeof body.saison === 'string') setActiveSeasonLabel(body.saison);
+  // Keep the season switcher's label and the root page's name in sync when the Saison name is
+  // edited here.
+  if (typeof body.saison === 'string') {
+    setActiveSeasonLabel(body.saison);
+    db.prepare("UPDATE pages SET name = ?, updated_at = datetime('now', 'localtime') WHERE parent_id IS NULL").run(body.saison);
+  }
   res.json(getAllSettings(db));
 });
