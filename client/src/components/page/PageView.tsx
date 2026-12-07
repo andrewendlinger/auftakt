@@ -34,7 +34,7 @@ import { BereichView } from './Bereiche';
 import { usePageDrop, useDropHover } from './dropTargets';
 import { Grid } from './Grid';
 import { MovePicker, PageMenu, type MovePick } from './MovePickers';
-import { DeletePageDialog, type PageNavState } from './PageActions';
+import { DeletePageDialog, PageTools, type PageNavState } from './PageActions';
 import { useArranger } from './useArranger';
 
 /**
@@ -158,6 +158,7 @@ export function PageView({
             </>
           ) : (
             <>
+              <PageTools tree={tree} page={treePage} />
               <Btn
                 variant="subtle"
                 onClick={() => setEditing(true)}

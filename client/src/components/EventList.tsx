@@ -12,6 +12,7 @@ import { useCurrentSeasonId, useErrorToast, useInvalidateAll, useUndoableDelete,
 import { useDragReorder } from '../lib/dragReorder';
 import { useItemMove } from './page/arrangeCtx';
 import { useUndo } from './UndoProvider';
+import { SeasonTransferButton } from './season/TransferDialog';
 
 /** Rows past this collapse behind „alle N anzeigen" — a roll-up over a whole festival is long. */
 const PREVIEW_ROWS = 8;
@@ -197,6 +198,7 @@ export function EventList({
             >
               <CopyIcon className="h-4 w-4" />
             </Btn>
+            <SeasonTransferButton size="md" target={{ kind: 'event', id: ev.id, pageId: ev.page_id, label: ev.title }} />
             <Btn
               variant="danger"
               title="Löschen"

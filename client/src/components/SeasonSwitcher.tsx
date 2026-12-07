@@ -4,6 +4,7 @@ import type { ID } from '../api/types';
 import { POPOVER_LAYER } from '../lib/popover';
 import { switchSeason } from '../lib/season';
 import { ChevronRightIcon } from './icons';
+import { NewSeasonDialog } from './SeasonModals';
 import {
   useCurrentSeasonId,
   useSeasons,
@@ -13,7 +14,7 @@ import {
 /**
  * Quick season switch in the header. Window-local: each season is its own SQLite file and
  * each window pins its own (lib/season.ts), so switching repins THIS window and reloads it —
- * other windows keep the season they show. Anlegen/Umbenennen live on the landing page
+ * other windows keep the season they show. Anlegen here and on the landing page, Umbenennen there
  * („Alle …" below), Löschen deliberately only in Einstellungen — the reasoning is in
  * `docs/DECISIONS.md`, „Deleting a record lives inside ✎ Bearbeiten".
  */
@@ -24,6 +25,7 @@ export function SeasonSwitcher() {
   const term = useSeasonTerm();
   const [open, setOpen] = useState(false);
   const [switching, setSwitching] = useState(false);
+  const [creating, setCreating] = useState(false);
 
   const active = data?.seasons.find((s) => s.id === currentId);
 
@@ -83,6 +85,16 @@ export function SeasonSwitcher() {
             ))}
             <div className="my-1 border-t border-neutral-100" />
             <button
+              className="w-full rounded-lg px-3 py-1.5 text-left text-sm font-medium text-neutral-700 hover:bg-neutral-100"
+              data-new-season
+              onClick={() => {
+                setOpen(false);
+                setCreating(true);
+              }}
+            >
+              {`＋ ${term.singular} anlegen…`}
+            </button>
+            <button
               className="w-full rounded-lg px-3 py-1.5 text-left text-sm text-neutral-600 hover:bg-neutral-100"
               onClick={() => {
                 setOpen(false);
@@ -94,6 +106,7 @@ export function SeasonSwitcher() {
           </div>
         </>
       )}
+      {creating && <NewSeasonDialog onClose={() => setCreating(false)} />}
     </div>
   );
 }

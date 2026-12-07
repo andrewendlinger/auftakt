@@ -9,7 +9,7 @@ import { reportError } from './lib/errors';
 import { errorParts, logAppEvent } from './lib/logEvent';
 import { signalFailed } from './boot';
 import { installTypedArrows } from './lib/typedArrows';
-import { ComingSoon, Layout, LegacyRedirect, PageRoute, Padded } from './components/Layout';
+import { Layout, LegacyRedirect, PageRoute, Padded } from './components/Layout';
 import { AnnouncementOverlay } from './components/AnnouncementOverlay';
 import { BootReady } from './components/BootReady';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -17,7 +17,10 @@ import { GlobalErrorSurface } from './components/GlobalErrorSurface';
 import { ToastProvider } from './components/Toast';
 import { UndoProvider } from './components/UndoProvider';
 import { LandingPage } from './pages/LandingPage';
+import { ArchivePage } from './pages/ArchivePage';
 import { NotFound } from './pages/NotFound';
+import { LegacyPrintRedirect, PrintView } from './pages/PrintView';
+import { TrashPage } from './pages/TrashPage';
 import {
   SettingsPage,
   SettingsTasksTab,
@@ -191,13 +194,16 @@ createRoot(document.getElementById('root')!).render(
                       <Route path="daten" element={<SettingsDataTab />} />
                       <Route path="hilfe" element={<SettingsHelpTab />} />
                     </Route>
-                    <Route path="archiv" element={<ComingSoon what="Archiv" />} />
-                    <Route path="papierkorb" element={<ComingSoon what="Papierkorb" />} />
-                    <Route path="print/*" element={<ComingSoon what="Drucken" />} />
+                    <Route path="archiv" element={<ArchivePage />} />
+                    <Route path="papierkorb" element={<TrashPage />} />
                     {/* Under Layout so the header navigation stays reachable from a dead link. */}
                     <Route path="*" element={<NotFound />} />
                   </Route>
                 </Route>
+                {/* Outside Layout: the sheet is the whole window, and what it saves as a PDF. */}
+                <Route path="print/p/:id" element={<PrintView />} />
+                <Route path="print/artist/:id" element={<LegacyPrintRedirect kind="artist" />} />
+                <Route path="print/project/:id" element={<LegacyPrintRedirect kind="project" />} />
               </Routes>
               {/* A sibling of <Routes>, not a route: it has to survive navigation, and it is not
                   a page. Inside ErrorBoundary so a defect in it lands on the German fallback

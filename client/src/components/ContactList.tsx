@@ -16,6 +16,7 @@ import { useItemMove } from './page/arrangeCtx';
 
 /** Rolled-up rows past this collapse behind „alle N anzeigen". */
 const PREVIEW_ROWS = 8;
+import { SeasonTransferButton } from './season/TransferDialog';
 
 const FIELDS: FieldDef[] = [
   { name: 'name', label: 'Name', required: true },
@@ -151,6 +152,7 @@ export function ContactList({
                 <Btn variant="ghost" title="Bearbeiten" onClick={() => setEditing(c)}>
                   <PencilIcon className="h-4 w-4" />
                 </Btn>
+                <SeasonTransferButton size="md" target={{ kind: 'contact', id: c.id, pageId: c.page_id, label: c.name }} />
                 <Btn
                   variant="danger"
                   title="Löschen"

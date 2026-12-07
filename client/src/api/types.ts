@@ -421,11 +421,15 @@ export interface SeasonPatch {
   period?: string | null;
 }
 
-/** „Neue Saison" — `setup_from` takes another season's types, columns and options along. */
+/**
+ * „Neue Saison" — `setup_from` takes another season's types, columns and options along;
+ * `pages_from` the pages picked there, with what `include` says (server defaults where absent).
+ */
 export interface SeasonCreate {
   label: string;
   period?: string;
   setup_from?: ID;
+  pages_from?: { season: ID; page_ids: ID[]; include?: Partial<Omit<TransferInclude, 'subpages'>> };
 }
 
 /** The user-renameable word for a season („Saison"/„Saisons" by default). */
@@ -682,4 +686,81 @@ export interface ImageUploaded {
   width: number | null;
   height: number | null;
   bytes: number;
+}
+
+/* ────────────────────────────────────────────────────────────────────────────────────────────
+ * Seasons and surfaces (M4-C): the cross-season transfer, „Neue Saison", search and the Ein-Pager.
+ * ──────────────────────────────────────────────────────────────────────────────────────────── */
+
+/** What a page copy takes along — the server's `DEFAULT_INCLUDE` where a field is absent. Termine never come. */
+export interface TransferInclude {
+  subpages: boolean;
+  texts: boolean;
+  contacts: boolean;
+  links: boolean;
+  openTasks: boolean;
+}
+
+export const DEFAULT_INCLUDE: TransferInclude = { subpages: true, texts: true, contacts: true, links: true, openTasks: false };
+
+/**
+ * `POST /api/transfer` with `to.season` → 201. `token: null` with `sourceError`: the target took the
+ * content but the source could not be written — it is in both seasons now, and there is no undo.
+ */
+export interface AcrossResult extends Omit<TransferResult, 'token'> {
+  token: string | null;
+  sourceError?: string;
+}
+
+/** `POST /api/seasons` → 201: the registry row, plus what a copy brought — or why it stopped. */
+export interface SeasonCreated extends Season {
+  pages?: number;
+  created_types?: ID[];
+  /** Which step failed: the setup (nothing was copied), or the pages (the setup is there). */
+  copyStep?: 'setup' | 'pages' | null;
+}
+
+/** A `moved-out` batch's note: where the content went („Verschoben nach …"). */
+export interface MovedOutNote {
+  moved_to?: { season: ID; label: string; page_id: ID };
+}
+
+/** `GET /api/search?q=` — every hit names its page; the client names and colours it from its tree. */
+export interface SearchResults {
+  pages: Array<Pick<TreePage, 'id' | 'type_id' | 'parent_id' | 'name' | 'code'>>;
+  tasks: Array<Pick<Task, 'id' | 'page_id' | 'title' | 'status'>>;
+  events: Array<Pick<EventItem, 'id' | 'page_id' | 'title' | 'type' | 'start_at' | 'all_day'>>;
+  contacts: Array<Pick<Contact, 'id' | 'page_id' | 'name' | 'role' | 'email'>>;
+  links: Array<Pick<LinkItem, 'id' | 'page_id' | 'label' | 'url'>>;
+  /** A Notiz's text, with the heading it shows on its page. */
+  texts: Array<{ id: ID; page_id: ID; bereich_key: string; title: string }>;
+}
+
+/** One Unterseiten row of a printed sheet: the page, with its roll-up's task numbers. */
+export type PrintSubpage = Pick<Page, 'id' | 'type_id' | 'parent_id' | 'name' | 'code' | 'status' | 'color'> &
+  TaskStats & { children: number };
+
+/** One Bereich of a printed sheet, as `lib/print.ts` builds it. */
+export type PrintBereich = {
+  key: string;
+  title: string | null;
+  /** Rows from the pages below are in it. */
+  rollup: boolean;
+} & (
+  | { kind: 'aufgaben' | 'aufmerksamkeit'; rows: Task[] }
+  | { kind: 'termine'; rows: EventItem[] }
+  | { kind: 'kontakte'; rows: Contact[] }
+  | { kind: 'links'; rows: LinkItem[] }
+  | { kind: 'unterseiten'; rows: PrintSubpage[] }
+  | { kind: 'notiz'; body: string | null }
+  | { kind: 'statistik'; stats: TaskStats }
+  | { kind: 'gruppe'; children: PrintBereich[] }
+);
+
+/** `GET /api/print/:id?unterseiten=` — the page's sheet, and with „mit Unterseiten" every page below in reading order. */
+export interface PrintData {
+  page_id: ID;
+  has_unterseiten: boolean;
+  unterseiten: boolean;
+  sheets: Array<{ page: Page; depth: number; bereiche: PrintBereich[] }>;
 }

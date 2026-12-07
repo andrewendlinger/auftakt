@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from 'react';
+import { createContext, useContext, useMemo, useState, type ReactNode } from 'react';
 import { api } from '../../api/client';
 import type { Bereich, BereichConfig, ContentKind, ID, Page, TreePage } from '../../api/types';
 import { GROUP_MAX } from '../../lib/arrange';
@@ -30,6 +30,7 @@ import { useEditCtx, useGridCtx } from './arrangeCtx';
 import { CodeBadge, EmptyLine, PageChip, StatusPill, Toggle, useGoToPage, usePageChip } from './atoms';
 import { useBereichDrop, usePageDrop, useDropHover, type DropHover } from './dropTargets';
 import { GROUP_ROW_MIN } from './Grid';
+import { BereichTransferButton } from '../season/TransferDialog';
 
 /** What every Bereich is handed: where it sits, and the layout it sits in (for placement). */
 export interface BereichProps {
@@ -65,6 +66,9 @@ export interface FrameDrop {
   hover: DropHover | null;
 }
 
+/** The page a Bereich renders on, for its header's „nach Saison …" — `Frame` is not handed it. */
+const FramePage = createContext<ID | null>(null);
+
 /**
  * The card around every Bereich — or, inside a Gruppe, just a heading over the content. While
  * arranging (`EditCtx`), the heading offers rename and the settings „⋯", the toggles step aside
@@ -90,6 +94,7 @@ export function Frame({
 }) {
   const edit = useEditCtx();
   const editing = !!edit?.editing;
+  const pageId = useContext(FramePage);
   const fixed = auto === undefined ? b.h !== undefined : !auto;
   const hover = editing ? null : (drop?.hover ?? null);
   const dropProps = editing ? {} : (drop?.props ?? {});
@@ -158,13 +163,18 @@ export function Frame({
     return (
       <div
         {...dropProps}
-        className={`relative -m-1.5 flex min-w-0 flex-1 flex-col rounded-xl p-1.5 ${fixed ? 'min-h-0' : ''} ${ring}`}
+        className={`group/frame relative -m-1.5 flex min-w-0 flex-1 flex-col rounded-xl p-1.5 ${fixed ? 'min-h-0' : ''} ${ring}`}
         data-bereich={b.key}
       >
         {hint}
         <div className="mb-2 flex items-center justify-between gap-2">
           {heading('text-xs font-semibold uppercase tracking-wide text-neutral-400')}
-          {!editing && <div className="flex items-center gap-1">{controls}</div>}
+          {!editing && (
+            <div className="flex items-center gap-1">
+              <BereichTransferButton pageId={pageId} b={b} title={title} />
+              {controls}
+            </div>
+          )}
         </div>
         {body('')}
       </div>
@@ -174,14 +184,19 @@ export function Frame({
     <section
       {...dropProps}
       data-bereich={b.key}
-      className={`relative flex flex-col rounded-2xl shadow-sm ring-1 ring-black/5 ${b.kind === 'gruppe' ? 'bg-neutral-50' : 'bg-white'} ${
+      className={`group/frame relative flex flex-col rounded-2xl shadow-sm ring-1 ring-black/5 ${b.kind === 'gruppe' ? 'bg-neutral-50' : 'bg-white'} ${
         fixed ? 'h-full' : ''
       } ${ring}`}
     >
       {hint}
       <div className="flex items-center justify-between gap-2 px-4 pb-2 pt-3">
         {heading('text-sm font-semibold uppercase tracking-wide text-neutral-500')}
-        {!editing && <div className="flex shrink-0 items-center gap-1">{controls}</div>}
+        {!editing && (
+          <div className="flex shrink-0 items-center gap-1">
+            <BereichTransferButton pageId={pageId} b={b} title={title} />
+            {controls}
+          </div>
+        )}
       </div>
       {body('px-4 pb-3')}
     </section>
@@ -235,6 +250,14 @@ function AddButton({ label, onClick }: { label: string; onClick: () => void }) {
 }
 
 export function BereichView(props: BereichProps) {
+  return (
+    <FramePage.Provider value={props.page.id}>
+      <BereichBody {...props} />
+    </FramePage.Provider>
+  );
+}
+
+function BereichBody(props: BereichProps) {
   switch (props.b.kind) {
     case 'aufgaben':
       return <Aufgaben {...props} />;

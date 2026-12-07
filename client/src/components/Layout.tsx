@@ -3,6 +3,7 @@ import { Link, NavLink, Navigate, Outlet, useMatch, useOutletContext, useParams 
 import type { ID } from '../api/types';
 import type { PageTree } from '../lib/pageTree';
 import { isValidId } from '../lib/routeParams';
+import { GlobalSearch } from './GlobalSearch';
 import { SeasonSwitcher } from './SeasonSwitcher';
 import { SidebarIcon } from './icons';
 import { ErrorState, Spinner } from './ui';
@@ -10,6 +11,7 @@ import { useTreeIndex } from './page/atoms';
 import { NewPageMenu } from './page/PageActions';
 import { PageView } from './page/PageView';
 import { Sidebar } from './page/Sidebar';
+import { TransferHost } from './season/TransferDialog';
 
 function navClass({ isActive }: { isActive: boolean }): string {
   return `rounded-lg px-3 py-1.5 text-sm font-medium transition ${
@@ -31,7 +33,7 @@ export function useShell(): ShellContext {
 }
 
 /**
- * The app frame: the dark top bar (sidebar toggle, brand, season switch, Saisons, Einstellungen),
+ * The app frame: the dark top bar (sidebar toggle, brand, season switch, search, Archiv, Papierkorb, Saisons, Einstellungen),
  * the page tree on the left, and the scrolling content on the right. The tree is read once here
  * and handed down, so the sidebar and the page view never disagree about it.
  */
@@ -63,9 +65,18 @@ export function Layout() {
           Auftakt
         </Link>
         <SeasonSwitcher />
+        <div className="flex min-w-0 flex-1 justify-center px-2">
+          <GlobalSearch tree={tree} />
+        </div>
         {/* Fixed page names, deliberately not `EditableLabel`: renaming the app's own
             navigation only obscures where a link leads. */}
-        <nav className="ml-auto flex items-center gap-1">
+        <nav className="flex shrink-0 items-center gap-1">
+          <NavLink to="/archiv" className={navClass}>
+            Archiv
+          </NavLink>
+          <NavLink to="/papierkorb" className={navClass}>
+            Papierkorb
+          </NavLink>
           <NavLink to="/saisons" className={navClass}>
             Saisons
           </NavLink>
@@ -87,6 +98,7 @@ export function Layout() {
         </main>
       </div>
       {menu && <NewPageMenu tree={tree} parentId={menu.parentId} anchor={menu.anchor} onClose={() => setMenu(null)} />}
+      <TransferHost />
     </div>
   );
 }
@@ -147,15 +159,4 @@ export function LegacyRedirect({ kind }: { kind: 'artist' | 'project' }) {
   const origin = `${kind}:${id}`;
   const page = [...tree.byId.values()].find((p) => p.origin === origin);
   return page ? <Navigate to={`/p/${page.id}`} replace /> : <MissingPage />;
-}
-
-/** Archiv, Papierkorb and the print sheets until the new client brings them back (M4-C). */
-export function ComingSoon({ what }: { what: string }) {
-  return (
-    <div className="py-20 text-center" data-coming-soon>
-      <p className="text-lg font-semibold text-neutral-800">{what}</p>
-      <p className="mx-auto mt-2 max-w-md text-sm text-neutral-500">Kommt mit dem neuen Client.</p>
-      <HomeLink />
-    </div>
-  );
 }

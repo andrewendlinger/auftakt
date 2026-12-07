@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../api/client';
-import type { LayoutEntry, Season, SeasonCreate, SeasonPatch, SeasonStats } from '../api/types';
+import type { LayoutEntry, Season, SeasonPatch, SeasonStats } from '../api/types';
 import { Card, Btn, DragHandle, Spinner, EmptyState, ErrorState } from '../components/ui';
 import { EditableText, EditableFallbackText } from '../components/EditableText';
 import {
@@ -15,13 +15,12 @@ import {
   nonEmptyLandingKeys,
   useRemoveLandingSection,
 } from '../components/LandingCards';
-import { NewSeasonModal } from '../components/SeasonModals';
+import { NewSeasonDialog } from '../components/SeasonModals';
 import { consumeSeasonGone, switchSeason } from '../lib/season';
 import { SectionArranger, type LayoutStore } from '../components/SectionArranger';
 import { useToast } from '../components/Toast';
 import {
   useCurrentSeasonId,
-  useErrorToast,
   useGuardedAction,
   useInvalidateAll,
   useLabel,
@@ -58,7 +57,6 @@ export function LandingPage() {
   } = useLanding();
   const navigate = useNavigate();
   const toast = useToast();
-  const report = useErrorToast();
   const guard = useGuardedAction();
   const invalidate = useInvalidateAll();
   const label = useLabel();
@@ -121,23 +119,6 @@ export function LandingPage() {
     await api.updateSeason(id, patch);
     await invalidate(); // refreshes the cards, the header chip and the `saison` setting
     if (patch.label !== undefined) toast.show({ message: `${term.singular} umbenannt.` });
-  };
-
-  const create = async (body: SeasonCreate) => {
-    try {
-      const season = await api.createSeason(body);
-      // A toast would not survive the reload below, so say it in something that blocks.
-      if (season.copyError) {
-        alert(
-          `${term.singular} „${season.label}“ wurde angelegt, aber das Übernehmen ist fehlgeschlagen:\n\n${season.copyError}`,
-        );
-      }
-      await switchSeason(season.id);
-    } catch (err) {
-      // No reload happens on this path, so a toast survives — and a failed „Anlegen &
-      // wechseln" used to vanish without a word (PGS-03).
-      report(err, `${term.singular} konnte nicht angelegt werden.`);
-    }
   };
 
   const drag = useListReorder(seasons, api.reorderSeasons);
@@ -269,7 +250,7 @@ export function LandingPage() {
       )}
 
       {creating && (
-        <NewSeasonModal seasons={data?.seasons ?? []} onSubmit={create} onClose={() => setCreating(false)} />
+        <NewSeasonDialog onClose={() => setCreating(false)} />
       )}
     </div>
   );

@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { QueryClient, QueryKey } from '@tanstack/react-query';
-import { api } from './api/client';
+import { api, inSeason, surfaces, type TransferBody } from './api/client';
 import type {
+  AcrossResult,
   Bereich,
   Contact,
   ContentKind,
@@ -22,8 +23,13 @@ import type {
   SettingsArrayValue,
   Task,
   TaskSortRule,
+  TransferInclude,
+  TransferWhat,
   WritableSettings,
 } from './api/types';
+import { buildTree, type PageTree } from './lib/pageTree';
+import { planTransfers, type TransferPayload } from './lib/transfer';
+import { partialNote, registerTransfer, tokensOf, type TransferRun } from './lib/transferUndo';
 import { postBroadcast } from './lib/broadcast';
 import { retryOnConflict } from './lib/conflict';
 import { errorMessage } from './lib/errors';
@@ -73,6 +79,18 @@ export function useInvalidateAll(): () => Promise<void> {
     postBroadcast({ v: 1, type: 'invalidate' });
     return qc.invalidateQueries();
   }, [qc]);
+}
+
+/**
+ * `useInvalidateAll` minus a row that just left (a delete, a move into another season): its own
+ * queries go stale but are not asked for again — see `useUndoableDelete` for why. Broadcast all
+ * the same; the other windows have no such row on screen.
+ */
+async function invalidateAllBut(qc: QueryClient, gone: readonly unknown[]): Promise<void> {
+  postBroadcast({ v: 1, type: 'invalidate' });
+  const isGone = (key: readonly unknown[]) => gone.every((part, i) => Object.is(key[i], part));
+  await qc.invalidateQueries({ queryKey: [...gone], refetchType: 'none' });
+  await qc.invalidateQueries({ predicate: (q) => !isGone(q.queryKey) });
 }
 
 /**
@@ -919,12 +937,7 @@ export function useUndoableDelete(): (args: UndoableDeleteArgs) => Promise<boole
        * The redirect is still worth doing first (it is what keeps the page from flashing that
        * panel on the way out); it is just not a guarantee, and this does not depend on it.
        */
-      const settle = async () => {
-        if (!gone) return invalidate();
-        const isGone = (key: readonly unknown[]) => gone.every((part, i) => Object.is(key[i], part));
-        await qc.invalidateQueries({ queryKey: [...gone], refetchType: 'none' });
-        await qc.invalidateQueries({ predicate: (q) => !isGone(q.queryKey) });
-      };
+      const settle = () => (gone ? invalidateAllBut(qc, gone) : invalidate());
 
       let result: unknown;
       try {
@@ -1445,3 +1458,220 @@ export async function fetchHoldings(pageId: ID): Promise<{
 }
 
 export type { Settings };
+
+/* ────────────────────────────────────────────────────────────────────────────────────────────
+ * Seasons and surfaces (M4-C): another season's tree and content, search, the Ein-Pager, the
+ * Papierkorb and the Archiv, and the one transfer runner every „nach Saison …" goes through.
+ * ──────────────────────────────────────────────────────────────────────────────────────────── */
+
+/**
+ * A season's page tree — this window's or another's. Keyed under `['season', id]`, so the blanket
+ * invalidate refreshes it with everything else, and a target's tree is fresh after a transfer.
+ */
+export function useSeasonTree(seasonId: ID | undefined): { tree: PageTree | undefined; error: unknown } {
+  const enabled = seasonId !== undefined;
+  const pages = useQuery({ queryKey: ['season', seasonId, 'pages'], queryFn: () => inSeason(seasonId!).tree(), enabled });
+  const types = useQuery({ queryKey: ['season', seasonId, 'types'], queryFn: () => inSeason(seasonId!).types(), enabled });
+  const tree = useMemo(() => (pages.data && types.data ? buildTree(pages.data, types.data) : undefined), [pages.data, types.data]);
+  return { tree, error: pages.error ?? types.error };
+}
+
+/** What a season's setup is — types, columns, settings — as „Einrichtung übernehmen" shows it. */
+export function useSeasonSetup(seasonId: ID | undefined) {
+  const enabled = seasonId !== undefined;
+  // The types' key is `useSeasonTree`'s: one request, and the preview need not wait for the pages.
+  const types = useQuery({ queryKey: ['season', seasonId, 'types'], queryFn: () => inSeason(seasonId!).types(), enabled });
+  const columns = useQuery({ queryKey: ['season', seasonId, 'columns'], queryFn: () => inSeason(seasonId!).columns(), enabled });
+  const settings = useQuery({ queryKey: ['season', seasonId, 'settings'], queryFn: () => inSeason(seasonId!).settings(), enabled });
+  return { types: types.data, columns: columns.data, settings: settings.data };
+}
+
+/**
+ * Every live row of a season that a page copy can take, for the include options' counts. A few
+ * hundred rows at most, and only while a dialog that counts is open.
+ */
+export function useSeasonContent(seasonId: ID | undefined, enabled = true) {
+  const on = enabled && seasonId !== undefined;
+  const s = seasonId ?? 0;
+  const [tasks, archived, contacts, links, texts, events, columns] = useQueries({
+    queries: [
+      { queryKey: ['season', seasonId, 'tasks'], queryFn: () => inSeason(s).tasks(), enabled: on },
+      { queryKey: ['season', seasonId, 'tasks', 'archive'], queryFn: () => inSeason(s).archivedTasks(), enabled: on },
+      { queryKey: ['season', seasonId, 'contacts'], queryFn: () => inSeason(s).contacts(), enabled: on },
+      { queryKey: ['season', seasonId, 'links'], queryFn: () => inSeason(s).links(), enabled: on },
+      { queryKey: ['season', seasonId, 'texts'], queryFn: () => inSeason(s).texts(), enabled: on },
+      { queryKey: ['season', seasonId, 'events'], queryFn: () => inSeason(s).events(), enabled: on },
+      { queryKey: ['season', seasonId, 'columns'], queryFn: () => inSeason(s).columns(), enabled: on },
+    ] as const,
+  });
+  return {
+    rows: { tasks: tasks.data, archived: archived.data, contacts: contacts.data, links: links.data, texts: texts.data, events: events.data },
+    columns: columns.data ?? EMPTY_COLUMNS,
+  };
+}
+const EMPTY_COLUMNS: CustomColumn[] = [];
+
+/** `GET /api/search`, debounced by the caller; the previous answer stays up while the next loads. */
+export function useSearch(q: string) {
+  return useQuery({
+    queryKey: ['search', q],
+    queryFn: () => surfaces.search(q),
+    enabled: q.trim().length >= 2,
+    placeholderData: keepPreviousData,
+  });
+}
+
+/** The Ein-Pager's data; `unterseiten` undefined = the server's default (on where there are any). */
+export function usePrintData(pageId: ID | undefined, unterseiten: boolean | undefined) {
+  return useQuery({
+    queryKey: ['print', pageId, unterseiten ?? 'default'],
+    queryFn: () => surfaces.print(pageId!, unterseiten),
+    enabled: pageId !== undefined,
+  });
+}
+
+/** `useTaskColumns` with its state — for a view that must not render before the columns are in. */
+export function useTaskColumnsQuery() {
+  return useQuery({ queryKey: ['customColumns'], queryFn: () => api.customColumns.list() });
+}
+
+/** The Papierkorb, one entry per batch, newest first. */
+export function useTrash() {
+  return useQuery({ queryKey: ['deleted'], queryFn: api.trash.list });
+}
+
+/** The Archiv: tasks done longer ago than `ARCHIVE_AFTER_DAYS`, by deadline. */
+export function useArchive() {
+  return useQuery({ queryKey: ['tasks', 'archive'], queryFn: surfaces.archive });
+}
+
+export interface TransferRequest {
+  /** The season the content is in — every request runs there; the window's own for a dialog. */
+  source: ID;
+  whats: TransferWhat[];
+  to: TransferBody['to'] & { season: ID };
+  mode: 'move' | 'copy';
+  include?: Partial<TransferInclude>;
+  /** The toast's sentence, from what the server answered — async, to name what the target created. */
+  describe: (results: AcrossResult[]) => string | Promise<string>;
+  /** The undo entry's name: „Kopie nach Festival 2027". */
+  label: string;
+  /** Query-key prefixes of a moved page that may still be on screen — `useUndoableDelete`'s `gone`. */
+  gone?: readonly unknown[];
+  /**
+   * Runs before the requests, on the first run and on every redo: takes the user off a page that
+   * is about to leave, as a delete does. Returns the way back, taken when nothing left after all.
+   */
+  leave?: () => (() => void) | void;
+}
+
+/** What ran: `error` stopped it (what ran before stays, undoable); `sourceError` is a move now in both seasons. */
+export type TransferOutcome = TransferRun;
+
+/**
+ * Run transfers and make them one undoable step: a toast with „Rückgängig", and the same entry on
+ * the ⌘Z stack (`registerTransfer`). A run that stops partway keeps what went, undoable, and says
+ * so. The two-window drop is the second caller (`TransferPayload` → `planTransfers` → this).
+ */
+export function useTransferRunner(): (req: TransferRequest) => Promise<TransferOutcome> {
+  const { pushWithToast } = useUndo();
+  const toast = useToast();
+  const invalidate = useInvalidateAll();
+  const qc = useQueryClient();
+  return useCallback(
+    async (req: TransferRequest) => {
+      // A moved page is not asked for again: its 404 would toast „nicht aktualisiert".
+      const settle = () => (req.gone ? invalidateAllBut(qc, req.gone) : invalidate());
+      const requests = async (): Promise<TransferOutcome> => {
+        const results: AcrossResult[] = [];
+        for (const what of req.whats) {
+          try {
+            const r = await inSeason(req.source).transfer({ what, to: req.to, mode: req.mode, include: req.include });
+            results.push(r);
+            if (r.sourceError) return { results, sourceError: r.sourceError };
+          } catch (error) {
+            return { results, error };
+          }
+        }
+        return { results };
+      };
+      const runAll = async (): Promise<TransferOutcome> => {
+        const back = req.leave?.();
+        const out = await requests();
+        // Nothing went, or it is in both seasons: the page is still here.
+        if (back && (out.sourceError || out.results.length === 0)) back();
+        return out;
+      };
+      const out = await runAll();
+      await settle();
+      const tokens = tokensOf(out.results);
+      if (!tokens.length) return out;
+      const described = await req.describe(out.results);
+      registerTransfer(
+        {
+          label: req.label,
+          total: req.whats.length,
+          rerun: async () => {
+            const again = await runAll();
+            await settle();
+            return again;
+          },
+          undoToken: api.undoToken,
+          settle: invalidate,
+          onUndoFailed: (err) => toast.show({ message: errorMessage(err, 'Rückgängig ist nicht möglich.') }),
+          register: pushWithToast,
+        },
+        tokens,
+        out.error ? `${described} — ${partialNote(out.results.length, req.whats.length)}` : described,
+      );
+      return out;
+    },
+    [pushWithToast, toast, invalidate, qc],
+  );
+}
+
+const PAYLOAD_NOUN: Record<TransferPayload['kind'], [string, string]> = {
+  page: ['Seite', 'Seiten'],
+  bereich: ['Bereich', 'Bereiche'],
+  task: ['Aufgabe', 'Aufgaben'],
+  event: ['Termin', 'Termine'],
+  contact: ['Kontakt', 'Kontakte'],
+  link: ['Dokument', 'Dokumente'],
+};
+
+/**
+ * The two-window drop's whole transfer, without a dialog: a drag payload from another window, the
+ * place it was dropped, copy or move. Unbuilt UI's hook — nothing calls it yet.
+ */
+export function useTransferPayload(): (
+  payload: TransferPayload,
+  to: TransferRequest['to'],
+  mode: 'move' | 'copy',
+  include?: Partial<TransferInclude>,
+) => Promise<TransferOutcome> {
+  const run = useTransferRunner();
+  const { data: registry } = useSeasons();
+  return useCallback(
+    async (payload, to, mode, include) => {
+      const s = payload.source.season;
+      // Nested pages are only told apart with the source's tree.
+      const tree =
+        payload.kind === 'page' && payload.ids.length > 1
+          ? buildTree(await inSeason(s).tree(), await inSeason(s).types())
+          : undefined;
+      const whats = planTransfers(payload, tree);
+      const label = registry?.seasons.find((x) => x.id === to.season)?.label ?? 'die andere Saison';
+      const [one, many] = PAYLOAD_NOUN[payload.kind];
+      return run({
+        source: s,
+        whats,
+        to,
+        mode,
+        include,
+        label: `${mode === 'copy' ? 'Kopieren' : 'Verschieben'} nach ${label}`,
+        describe: (results) => `${results.length === 1 ? one : `${results.length} ${many}`} nach ${label} ${mode === 'copy' ? 'kopiert' : 'verschoben'}`,
+      });
+    },
+    [run, registry],
+  );
+}

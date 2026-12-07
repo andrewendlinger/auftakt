@@ -20,6 +20,7 @@ import {
   useUndoablePatch,
   resourceUndo,
 } from '../hooks';
+import { SeasonTransferButton } from './season/TransferDialog';
 
 /** Rolled-up rows past this collapse behind „alle N anzeigen". */
 const PREVIEW_ROWS = 8;
@@ -191,6 +192,7 @@ export function LinkList({
           <Btn variant="ghost" title="Bearbeiten" onClick={() => setEditing(l)}>
             <PencilIcon className="h-4 w-4" />
           </Btn>
+          <SeasonTransferButton size="md" target={{ kind: 'link', id: l.id, pageId: l.page_id, label: l.label }} />
           <Btn
             variant="danger"
             title="Löschen"
