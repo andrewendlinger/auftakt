@@ -1,10 +1,11 @@
-/** S–T · the keyboard contract and the search overlay */
+/** S, S2, T, T2 · the keyboard contract, the search overlay, and what the search finds */
 
 import { sleep } from '../../lib/wait.mjs';
-import { gone, open, ready, shown, until } from '../browser.mjs';
+import { clickIfThere, gone, open, ready, shown, tile, until } from '../browser.mjs';
 import { UI } from '../config.mjs';
 import { tabStop } from '../probes.mjs';
 import { check } from '../report.mjs';
+import { api } from '../stack.mjs';
 
 /** @param {import('../fixtures.mjs').Fixtures} fixtures */
 export async function runKeyboard(fixtures) {
@@ -22,9 +23,15 @@ export async function runKeyboard(fixtures) {
   // „the first field of the body" is 1 — which is the rule WP-42 states, and the ✕ keeps its place
   // in the natural order rather than being the first thing anyone lands on.
   console.log('\nS · Tastatur: Fokus setzen, halten, zurückgeben (WP-42)');
-  const k = await open(context, '/artist/1');
-  await k.getByRole('button', { name: '✎ Bearbeiten' }).first().click();
-  await k.getByRole('heading', { name: /bearbeiten$/ }).waitFor({ timeout: 8000 });
+  const k = await open(context, '/p/21');
+  /** The Kontakte tile's add button, marked so focus coming back to it is asked for by identity. */
+  const openContactDialog = async () => {
+    const opener = tile(k, 'kontakte').getByRole('button', { name: 'Kontakt', exact: true });
+    await opener.evaluate((el) => el.setAttribute('data-gate-opener', '')).catch(() => {});
+    await opener.click();
+    await k.getByRole('heading', { name: 'Neuer Kontakt' }).waitFor({ timeout: 8000 });
+  };
+  await openContactDialog();
 
   // Polled: the focus effect is passive, so a read taken as the heading appears can precede it.
   const opened = await until(() => tabStop(k), (v) => v.at >= 0, 5000);
@@ -64,22 +71,21 @@ export async function runKeyboard(fixtures) {
   await k.keyboard.press('Escape');
   const shut = await gone(k.locator('.fixed.inset-0'));
   check('Escape schließt den ungeänderten Dialog', shut, `${await k.locator('.fixed.inset-0').count()} Dialoge`);
-  // Identity, not a substring: focus dropped to `<body>` answers `document.activeElement` with the
-  // body, and *its* `textContent` is the whole page — „✎ Bearbeiten" included. A check that asks
-  // whether the text contains the button's label is therefore green on precisely the regression it
-  // guards, which is loose focus.
+  // Identity, not text: focus dropped to `<body>` answers `document.activeElement` with the body,
+  // and *its* `textContent` is the whole page — the opener's label included. A check that asks for
+  // the label is therefore green on precisely the regression it guards, which is loose focus.
   const handedBack = await until(
     () =>
       k.evaluate(() => {
         const el = document.activeElement;
-        return { tag: el?.tagName ?? 'BODY', text: (el?.textContent ?? '').trim() };
+        return { tag: el?.tagName ?? 'BODY', opener: !!el?.hasAttribute('data-gate-opener') };
       }),
-    (v) => v.tag === 'BUTTON' && v.text === '✎ Bearbeiten',
+    (v) => v.opener,
     5000,
   );
   check(
     '…und der Fokus kommt aus dem Dialog zurück auf den Knopf, der ihn geöffnet hat (WP-42)',
-    beforeClose.at >= 0 && handedBack.tag === 'BUTTON' && handedBack.text === '✎ Bearbeiten',
+    beforeClose.at >= 0 && handedBack.tag === 'BUTTON' && handedBack.opener,
     `${JSON.stringify(beforeClose)} → ${JSON.stringify(handedBack)}`,
   );
 
@@ -93,7 +99,11 @@ export async function runKeyboard(fixtures) {
   // end of the body — so `topDialog()` stops being the dialog the moment it opens. Everything
   // below therefore addresses the Modal as the *first* one.
   console.log('\nS2 · Das portalte Menü ist die Ausnahme (RTE-11)');
-  await k.getByRole('button', { name: '+ Termin' }).first().click();
+  // Page 21 has no Termine Bereich; page 1 does.
+  await k.goto(`${UI}/#/p/1`);
+  await k.reload();
+  await ready(k);
+  await tile(k, 'termine').getByRole('button', { name: 'Termin', exact: true }).click();
   await k.getByRole('heading', { name: 'Neuer Termin' }).waitFor({ timeout: 8000 });
   const eventDialog = k.locator('.fixed.inset-0').first();
   await eventDialog.locator('button[aria-haspopup="listbox"]').first().click();
@@ -138,7 +148,17 @@ export async function runKeyboard(fixtures) {
   );
   check('Escape schließt nur das Menü und gibt den Fokus an die Pille zurück', returnedToPill.haspopup === 'listbox' && returnedToPill.inCard, JSON.stringify(returnedToPill));
   // ✕ and „Abbrechen" are deliberate exits and never ask about changes — Escape here would.
-  await eventDialog.locator('button[title="Schließen"]').click();
+  //
+  // Hit-tested first: the dialog lives in its tile's DOM, and a tile that formed a stacking
+  // context put it under the sticky page bar — the ✕ was covered and the bar clickable.
+  const closeButton = eventDialog.locator('button[title="Schließen"]');
+  const onTop = await closeButton.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return { mine: !!top && (top === el || el.contains(top)), top: top ? `${top.tagName}${top.hasAttribute('data-page-bar') ? '[data-page-bar]' : ''}` : '' };
+  }).catch(() => ({ mine: false, top: 'kein ✕' }));
+  check('über dem ✕ des Dialogs liegt nichts — auch nicht die Leiste der Seite', onTop.mine, onTop.top);
+  await clickIfThere(closeButton);
   const eventShut = await gone(k.locator('.fixed.inset-0'));
   check('der Termin-Dialog lässt sich über ✕ schließen', eventShut, `${await k.locator('.fixed.inset-0').count()} Dialoge`);
 
@@ -152,6 +172,10 @@ export async function runKeyboard(fixtures) {
   // So nothing here reads `document.activeElement` to find the marked hit, and nothing presses
   // Enter on a hit: both are how a script asserts the opposite of the contract (WP-43).
   console.log('\nT · Die Suchüberlagerung (WP-43)');
+  // From a Künstler page, so the Projekt hit below is somewhere else to go.
+  await k.goto(`${UI}/#/p/21`);
+  await k.reload();
+  await ready(k);
   const field = k.locator('input[role="combobox"]');
   await k.keyboard.press('ControlOrMeta+k');
   const inField = await until(
@@ -214,13 +238,21 @@ export async function runKeyboard(fixtures) {
   );
   check('⌘F holt den Cursor zurück ins Feld', backInField);
   // Walked to, never counted: which groups this query returns is a fixture fact, and the group
-  // order decides how many ↓ a project hit is away.
-  const wantedHit = (await marker()).ids.find((id) => id.startsWith('gs-hit-p')) ?? '';
+  // order decides how many ↓ a project hit is away. A Projekttreffer is a hit in the group headed
+  // by the Projekt type's plural.
+  const groupHits = (plural) =>
+    k.evaluate((name) => {
+      const group = [...document.querySelectorAll('#gs-hits > div')].find((d) =>
+        (d.firstElementChild?.textContent ?? '').trim().endsWith(name),
+      );
+      return group ? [...group.querySelectorAll('[role="option"]')].map((o) => o.id) : [];
+    }, plural);
+  const wantedHit = (await groupHits('Projekte'))[0] ?? '';
   for (let i = 0; i < 12 && (await marker()).ad !== wantedHit; i++) await k.keyboard.press('ArrowDown');
   const onProject = await marker();
   check('der Marker lässt sich bis auf einen Projekttreffer laufen', !!wantedHit && onProject.ad === wantedHit, onProject.ad || 'kein Projekttreffer');
   await k.keyboard.press('Enter');
-  const wantedHash = `#/project/${wantedHit.replace('gs-hit-p', '')}`;
+  const wantedHash = `#/p/${wantedHit.replace('gs-hit-p', '')}`;
   const opening = await until(() => k.evaluate(() => location.hash), (h) => h === wantedHash, 8000);
   check('Enter im Feld öffnet den markierten Treffer', opening === wantedHash, `${opening} für ${wantedHit}`);
   check('…und leert die Suche', (await field.inputValue()) === '', await field.inputValue());
@@ -242,11 +274,10 @@ export async function runKeyboard(fixtures) {
   // The rule that makes the two shortcuts safe: over an open dialog they do nothing. A listener
   // that moved focus would tear the trap open from the outside and park the caret behind the
   // backdrop — the state `Modal`'s focus effect exists to prevent (WP-43).
-  await k.goto(`${UI}/#/artist/1`);
+  await k.goto(`${UI}/#/p/21`);
   await k.reload();
   await ready(k);
-  await k.getByRole('button', { name: '✎ Bearbeiten' }).first().click();
-  await k.getByRole('heading', { name: /bearbeiten$/ }).waitFor({ timeout: 8000 });
+  await openContactDialog();
   await k.keyboard.press('ControlOrMeta+f');
   await k.keyboard.press('ControlOrMeta+k');
   await sleep(400);
@@ -265,5 +296,95 @@ export async function runKeyboard(fixtures) {
     JSON.stringify(inert),
   );
   await k.keyboard.press('Escape');
+  await gone(k.locator('.fixed.inset-0'));
+
+  // ======================================================================== T2 · what the search finds
+  //
+  // Pages are grouped by their type — one group per type, headed by its symbol and plural, in the
+  // types' order — and the items after them in a fixed order; every hit opens its page. The
+  // expected groups are derived from the API's answer, so the case asserts the grouping rule
+  // rather than this demo's hit counts, and each query is chosen so the rule has work to do.
+  console.log('\nT2 · Was die Suche findet und wohin sie führt');
+  const pageTypes = await api('/types').then((v) =>
+    (Array.isArray(v) ? v : []).sort((a, b) => a.sort_order - b.sort_order || a.id - b.id),
+  );
+  const ITEM_GROUPS = [
+    ['tasks', 'Aufgaben'],
+    ['events', 'Termine'],
+    ['contacts', 'Kontakte'],
+    ['links', 'Links & Dokumente'],
+    ['texts', 'Notizen'],
+  ];
+  const answer = (q) => api(`/search?q=${encodeURIComponent(q)}`);
+  const expectedGroups = (r) => ({
+    pages: pageTypes.filter((t) => (r.pages ?? []).some((p) => p.type_id === t.id)).map((t) => `${t.icon ?? ''}${t.plural}`),
+    items: ITEM_GROUPS.filter(([key]) => (r[key] ?? []).length > 0).map(([, g]) => g),
+  });
+  const groupHeads = () =>
+    k.locator('#gs-hits > div > div:first-child').allTextContents().then((v) => v.map((x) => x.trim()));
+  /**
+   * Type a query and wait for the groups the API's answer calls for — never for a length or a
+   * single heading, which the previous query's list can satisfy before this one lands.
+   */
+  const searchFor = async (q) => {
+    const r = await answer(q);
+    const want = expectedGroups(r);
+    await k.keyboard.press('ControlOrMeta+k');
+    await field.fill(q);
+    const heads = await until(groupHeads, (h) => JSON.stringify(h) === JSON.stringify([...want.pages, ...want.items]), 8000);
+    return { r, want, heads };
+  };
+
+  const { want: saal, heads: saalHeads } = await searchFor('Saal');
+  check(
+    'je Seitentyp eine Gruppe, mit Symbol und Mehrzahl, in der Reihenfolge der Typen',
+    saal.pages.length >= 3 && JSON.stringify(saalHeads.slice(0, saal.pages.length)) === JSON.stringify(saal.pages),
+    `${saalHeads.join(' | ')} — erwartet ${saal.pages.join(' | ')}`,
+  );
+  check(
+    '…danach die Einträge in fester Reihenfolge',
+    saal.items.length >= 2 && JSON.stringify(saalHeads.slice(saal.pages.length)) === JSON.stringify(saal.items),
+    `${saalHeads.slice(saal.pages.length).join(' | ')} — erwartet ${saal.items.join(' | ')}`,
+  );
+  const { want: buehne, heads: buehneHeads } = await searchFor('Bühne');
+  check(
+    '…bis zu Kontakten und Notizen',
+    buehne.items.includes('Kontakte') && buehne.items.includes('Notizen') &&
+      JSON.stringify(buehneHeads) === JSON.stringify([...buehne.pages, ...buehne.items]),
+    buehneHeads.join(' | '),
+  );
+
+  // A Notiz is found by its text and opens the page it stands on.
+  const note = (await searchFor('Drehstrom')).r.texts?.[0];
+  const noteHits = await groupHits('Notizen');
+  check('ein Wort aus einer Notiz findet sie unter „Notizen“', !!note && noteHits[0] === `gs-hit-x${note.id}`, noteHits.join(' ') || 'kein Treffer');
+  await k.keyboard.press('Enter');
+  const onNotePage = await until(() => k.evaluate(() => location.hash), (h) => h === `#/p/${note?.page_id}`, 8000);
+  check('…und Enter öffnet die Seite, auf der sie steht', !!note && onNotePage === `#/p/${note.page_id}`, onNotePage);
+
+  // A page in the Papierkorb is not found — the list says so rather than staying shut.
+  const trashedName = 'Gestrichenes Nebenkonzert';
+  await k.keyboard.press('ControlOrMeta+k');
+  await field.fill(trashedName);
+  const none = await until(() => k.locator('#gs-hits').innerText().catch(() => ''), (t) => t.includes('Keine Treffer'), 8000);
+  check(
+    'eine Seite im Papierkorb hat keinen Treffer',
+    none.includes('Keine Treffer') && (await k.locator('#gs-hits [role="option"]').count()) === 0,
+    none.replace(/\n/g, ' '),
+  );
+  await k.keyboard.press('Escape');
+  await k.keyboard.press('Escape');
+
+  // A task deep in the tree opens its own page, not the page above it.
+  const deepTask = (await searchFor('Programmfolge festlegen')).r.tasks?.[0];
+  const taskHits = await groupHits('Aufgaben');
+  check('eine Aufgabe tief im Baum wird gefunden', !!deepTask && taskHits[0] === `gs-hit-t${deepTask.id}`, taskHits.join(' ') || 'kein Treffer');
+  await k.keyboard.press('Enter');
+  const onTaskPage = await until(() => k.evaluate(() => location.hash), (h) => h === `#/p/${deepTask?.page_id}`, 8000);
+  check(
+    '…und Enter öffnet ihre Seite',
+    !!deepTask && onTaskPage === `#/p/${deepTask.page_id}` && (await shown(k.locator(`[data-page="${deepTask.page_id}"]`))),
+    onTaskPage,
+  );
   await k.close();
 }
