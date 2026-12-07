@@ -1,0 +1,135 @@
+import type { ContentKind, ID, TransferWhat } from '../api/types';
+
+/**
+ * What a native (HTML5) drag carries — a page by its header icon, or an item row by its ⠿. Native
+ * because it is the one kind of drag that can leave the window: the payload is generic (what to
+ * transfer, in `api.transfer`'s own shape, plus where it came from), so a drop in another window
+ * pinned to another season can hand it to a cross-season transfer unchanged. Pure, no DOM.
+ *
+ * During `dragover` only the *types* of a DataTransfer are readable, never the data, so the facts
+ * a drop target judges by also travel as type names. Browsers lowercase type names, so the Bereich
+ * key — case-sensitive, from the server's `[A-Za-z0-9_-]` — is hex-encoded there.
+ */
+
+export const DRAG_MIME = 'application/x-auftakt-move';
+
+export type ItemKind = 'task' | 'event' | 'contact' | 'link';
+
+export const ITEM_OF_KIND: Record<ContentKind, ItemKind> = {
+  aufgaben: 'task',
+  termine: 'event',
+  kontakte: 'contact',
+  links: 'link',
+};
+
+export interface DragPayload {
+  v: 1;
+  what: TransferWhat;
+  /** The source window's season — a drop in a window on another season is a cross-season one. */
+  season: ID | null;
+  /** The page the thing lives on (a page: the page itself). */
+  page_id: ID;
+  /** The Bereich it shows in on that page; null when the source cannot say (a rolled-up row). */
+  bereich_key: string | null;
+  /** A subtask — it may leave its page, but not its task's Bereich on that page. */
+  sub?: boolean;
+  /** What the drag image and the drop hints call it. */
+  label: string;
+}
+
+/** What `dragover` can read: the payload's judging facts, decoded from the type names. */
+export interface Peek {
+  kind: TransferWhat['kind'];
+  season: ID | null;
+  page_id: ID;
+  bereich_key: string | null;
+  sub: boolean;
+}
+
+const hex = (s: string) => [...s].map((c) => c.charCodeAt(0).toString(16).padStart(2, '0')).join('');
+const unhex = (h: string) => (h.match(/../g) ?? []).map((b) => String.fromCharCode(parseInt(b, 16))).join('');
+
+/** The type names to set besides the payload itself (each with any value). */
+export function payloadTypes(p: DragPayload): string[] {
+  const out = [`${DRAG_MIME}-k-${p.what.kind}`, `${DRAG_MIME}-p-${p.page_id}`];
+  if (p.season !== null) out.push(`${DRAG_MIME}-s-${p.season}`);
+  if (p.bereich_key !== null) out.push(`${DRAG_MIME}-b-${hex(p.bereich_key)}`);
+  if (p.sub) out.push(`${DRAG_MIME}-sub`);
+  return out;
+}
+
+const KINDS = new Set<string>(['page', 'bereich', 'task', 'event', 'contact', 'link']);
+
+/** Decode the type names a `dragover` sees; null for a drag that is not one of ours. */
+export function peekTypes(types: readonly string[]): Peek | null {
+  if (!types.includes(DRAG_MIME)) return null;
+  const pick = (tag: string) => types.find((t) => t.startsWith(`${DRAG_MIME}-${tag}-`))?.slice(DRAG_MIME.length + tag.length + 2);
+  const kind = pick('k');
+  const page = Number(pick('p'));
+  if (!kind || !KINDS.has(kind) || !Number.isSafeInteger(page)) return null;
+  const season = pick('s');
+  const key = pick('b');
+  return {
+    kind: kind as Peek['kind'],
+    season: season === undefined ? null : Number(season),
+    page_id: page,
+    bereich_key: key === undefined ? null : unhex(key),
+    sub: types.includes(`${DRAG_MIME}-sub`),
+  };
+}
+
+/** The payload a `drop` reads back; null for anything malformed. */
+export function readPayload(raw: string): DragPayload | null {
+  try {
+    const p = JSON.parse(raw) as DragPayload;
+    return p && p.v === 1 && p.what && typeof p.page_id === 'number' ? p : null;
+  } catch {
+    return null;
+  }
+}
+
+export interface Verdict {
+  ok: boolean;
+  /** The hint beside the target: what a drop does, or why it does nothing. */
+  text: string;
+}
+
+/**
+ * A drop onto a page (a sidebar row, a breadcrumb, a subpage card): a page goes under it, an item
+ * onto it. Null for what this window does not handle — a drag from another season (M4-C's
+ * cross-season transfer) or a Bereich (the grid's own gesture).
+ */
+export function judgePageDrop(
+  peek: Peek,
+  target: { pageId: ID; season: ID | null },
+  isWithin: (id: ID, ancestor: ID) => boolean,
+): Verdict | null {
+  if (peek.season !== target.season || peek.kind === 'bereich') return null;
+  if (peek.kind === 'page') {
+    if (isWithin(target.pageId, peek.page_id)) return { ok: false, text: 'nicht in sich selbst' };
+    return { ok: true, text: 'hierunter verschieben' };
+  }
+  if (target.pageId === peek.page_id) return { ok: false, text: 'liegt schon hier' };
+  return { ok: true, text: 'hierher verschieben' };
+}
+
+/**
+ * A row dropped onto a content Bereich of the open page: from another Bereich of that page it
+ * changes lists, from another page it moves here, into this list. Null when the row is not this
+ * Bereich's business — another kind, another season, or its own list (where the ⠿ reorders).
+ */
+export function judgeBereichDrop(
+  peek: Peek,
+  target: { pageId: ID; key: string; kind: ContentKind; rollup: boolean; season: ID | null },
+  isWithin: (id: ID, ancestor: ID) => boolean,
+): Verdict | null {
+  if (peek.season !== target.season || peek.kind !== ITEM_OF_KIND[target.kind]) return null;
+  if (peek.page_id === target.pageId) {
+    if (peek.bereich_key === target.key) return null;
+    if (peek.sub) return { ok: false, text: 'Unteraufgabe — bleibt bei ihrer Aufgabe' };
+    return { ok: true, text: 'hierher verschieben' };
+  }
+  // A row from a page below, shown here by „inkl. Unterseiten": dropping it would move it up a page by accident.
+  if (target.rollup && isWithin(peek.page_id, target.pageId)) return { ok: false, text: 'wird hier schon gezeigt' };
+  return { ok: true, text: 'hierher verschieben' };
+}
