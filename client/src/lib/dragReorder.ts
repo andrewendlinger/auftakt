@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type DragEvent, type PointerEvent } from 'react';
 import { useErrorToast, useInvalidateAll } from '../hooks';
 import { arrayMoveTo } from './arrays';
+import { DRAG_ICON, writeDragPayload, type DragPayload } from './dragPayload';
 
 /** Whatever identifies one draggable item — a section key, or a row id. */
 type Key = string | number;
@@ -29,6 +30,11 @@ export interface DragReorderOptions<K extends Key> {
    * click-to-edit.
    */
   mode?: 'always' | 'armed';
+  /**
+   * What the item carries beyond this list — set, the same ⠿ drag also moves it onto another
+   * Bereich or a page in the sidebar (`components/page/dropTargets.ts`). Null: list-only.
+   */
+  payload?: (key: K) => DragPayload | null;
 }
 
 /**
@@ -41,6 +47,7 @@ export function useDragReorder<K extends Key>({
   canDrop,
   enabled = true,
   mode = 'always',
+  payload,
 }: DragReorderOptions<K>) {
   const report = useErrorToast();
   const [dragKey, setDragKey] = useState<K | null>(null);
@@ -114,6 +121,8 @@ export function useDragReorder<K extends Key>({
           e.stopPropagation();
           dragging.current = true;
           setDragKey(key);
+          const carried = payload?.(key);
+          if (carried) writeDragPayload(e.dataTransfer, carried, DRAG_ICON[carried.what.kind]);
           e.dataTransfer.effectAllowed = 'move';
           e.dataTransfer.setData(DRAG_MIME, String(key));
         },
@@ -172,11 +181,13 @@ export function useListReorder<T extends { id: number }>(
   items: T[],
   reorder: (ids: number[]) => Promise<unknown>,
   canDrop?: (from: number, to: number) => boolean,
+  payload?: (id: number) => DragPayload | null,
 ) {
   const invalidate = useInvalidateAll();
   return useDragReorder<number>({
     mode: 'armed',
     canDrop,
+    payload,
     onReorder: async (fromId, toId) => {
       const next = arrayMoveTo(
         items,

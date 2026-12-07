@@ -40,6 +40,9 @@ import {
 } from './lib/taskStats';
 import { useToast } from './components/Toast';
 import { useUndo } from './components/UndoProvider';
+import type { Page, PagePlace, TreePage } from './api/types';
+import type { ItemKind } from './lib/dragPayload';
+import { queueWrite } from './lib/pending';
 
 /**
  * Every hook in this file that hands back a *function* wraps it in `useCallback`.
@@ -986,6 +989,421 @@ export function resourceUndo(
   id: ID,
 ): Pick<UndoableDeleteArgs, 'remove' | 'restore'> {
   return { remove: () => res.remove(id), restore: () => res.restore(id) };
+}
+
+/* ---------- arrange and move (M4-B) ---------- */
+
+const ITEM_RES = { task: api.tasks, event: api.events, contact: api.contacts, link: api.links } as const;
+
+/** What one item resource offers a move — the four differ only in their row types. */
+type ItemRes = {
+  get: (id: ID) => Promise<{ id: ID; bereich_key: string | null }>;
+  update: (id: ID, data: { bereich_key?: string | null }) => Promise<unknown>;
+};
+
+/** Layout writes per page still waiting for their answer — the refetch waits for the last one. */
+const layoutsInFlight = new Map<string, number>();
+
+/**
+ * Publish a layout (or a template) to its caches, then send it through `queueWrite` so a burst of
+ * gestures reaches the server in the order they were made (WP-87, C2). The next gesture composes
+ * on the published value, so it never undoes the one still in flight. The refetch that replaces
+ * the optimistic value with the server's (NULL for „equals the template") runs after the *last*
+ * queued write only — an earlier one would put a pre-gesture layout back on screen mid-burst.
+ */
+async function sendQueued<T>(
+  key: readonly unknown[],
+  publish: () => void,
+  run: () => Promise<T>,
+  invalidate: () => Promise<void>,
+): Promise<T> {
+  const k = pendingKey(key);
+  publish();
+  layoutsInFlight.set(k, (layoutsInFlight.get(k) ?? 0) + 1);
+  try {
+    return await trackPending(k, queueWrite(k, run));
+  } finally {
+    const n = (layoutsInFlight.get(k) ?? 1) - 1;
+    if (n > 0) layoutsInFlight.set(k, n);
+    else {
+      layoutsInFlight.delete(k);
+      void invalidate();
+    }
+  }
+}
+
+const rawLayout = (layout: Bereich[] | string | null): string | null =>
+  layout === null || typeof layout === 'string' ? layout : JSON.stringify(layout);
+
+function publishPageLayout(qc: QueryClient, pageId: ID, layout: Bereich[] | string | null) {
+  const raw = rawLayout(layout);
+  qc.setQueryData<Page>(['page', pageId], (old) => (old ? { ...old, layout: raw } : old));
+  qc.setQueryData<TreePage[]>(['pages'], (old) => old?.map((p) => (p.id === pageId ? { ...p, layout: raw } : p)));
+}
+
+/**
+ * The write behind every arranging gesture on a page: its whole layout, one PATCH per gesture,
+ * undone by the layout before it. `null` hands the page back to its type's template („Auf
+ * Vorlage zurücksetzen"). The server refuses (409) a layout that would hide entries; the
+ * refusal is the toast, and the refetch puts the page back as it is.
+ */
+export function useLayoutWriter(): (pageId: ID, next: Bereich[] | null, label: string) => Promise<boolean> {
+  const qc = useQueryClient();
+  const { push } = useUndo();
+  const guard = useGuardedAction();
+  const invalidate = useInvalidateAll();
+  return useCallback(
+    async (pageId: ID, next: Bereich[] | null, label: string) => {
+      const before =
+        qc.getQueryData<Page>(['page', pageId])?.layout ??
+        qc.getQueryData<TreePage[]>(['pages'])?.find((p) => p.id === pageId)?.layout ??
+        null;
+      const send = (layout: Bereich[] | string | null) =>
+        sendQueued(
+          ['page', pageId],
+          () => publishPageLayout(qc, pageId, layout),
+          () => api.pages.update(pageId, { layout }),
+          invalidate,
+        );
+      const ok = await guard('Das Layout konnte nicht gespeichert werden.', () => send(next));
+      if (ok) push({ label, apply: () => send(next).then(() => undefined), revert: () => send(before).then(() => undefined) });
+      return ok;
+    },
+    [qc, push, guard, invalidate],
+  );
+}
+
+/**
+ * The same for a type's template, edited in Einstellungen › Typen. A template edit reaches every
+ * page that follows it, except those it would hide entries on: the server freezes them to an own
+ * layout first and names them (`frozen`). The undo puts the template back and hands those pages
+ * back to it — the old template is exactly what they were frozen to.
+ */
+export function useTemplateWriter(): (typeId: ID, next: Bereich[], label: string) => Promise<boolean> {
+  const qc = useQueryClient();
+  const { push } = useUndo();
+  const guard = useGuardedAction();
+  const toast = useToast();
+  const invalidate = useInvalidateAll();
+  return useCallback(
+    async (typeId: ID, next: Bereich[], label: string) => {
+      const before = qc.getQueryData<PageType[]>(['types'])?.find((t) => t.id === typeId)?.template ?? '[]';
+      const send = (template: Bereich[] | string) =>
+        sendQueued(
+          ['types', typeId],
+          () =>
+            qc.setQueryData<PageType[]>(['types'], (old) =>
+              old?.map((t) => (t.id === typeId ? { ...t, template: rawLayout(template) ?? '[]' } : t)),
+            ),
+          async () => ((await api.types.update(typeId, { template })) as PageType & { frozen?: ID[] }).frozen ?? [],
+          invalidate,
+        );
+      let frozen: ID[] = [];
+      const ok = await guard('Die Vorlage konnte nicht gespeichert werden.', async () => {
+        frozen = await send(next);
+      });
+      if (!ok) return false;
+      if (frozen.length) {
+        toast.show({
+          message: `${frozen.length === 1 ? 'Eine Seite behält' : `${frozen.length} Seiten behalten`} ihr bisheriges Layout — sonst wären dort Einträge verschwunden.`,
+        });
+      }
+      push({
+        label,
+        apply: async () => {
+          frozen = await send(next);
+        },
+        revert: async () => {
+          await send(before);
+          for (const id of frozen) await api.pages.update(id, { layout: null });
+          if (frozen.length) await invalidate();
+        },
+      });
+      return true;
+    },
+    [qc, push, guard, toast, invalidate],
+  );
+}
+
+/**
+ * Offer the undo of a journalled action — a transfer, a Bereich removal, a template adoption —
+ * on the stack and as a toast (TTU-13). Redo runs the action again and keeps its fresh token.
+ */
+export function useTokenUndo(): (args: { label: string; message: string; token: string; redo: () => Promise<string> }) => void {
+  const { pushWithToast } = useUndo();
+  const invalidate = useInvalidateAll();
+  return useCallback(
+    ({ label, message, token, redo }: { label: string; message: string; token: string; redo: () => Promise<string> }) => {
+      let current = token;
+      pushWithToast(
+        {
+          label,
+          revert: async () => {
+            try {
+              await api.undoToken(current);
+            } finally {
+              await invalidate();
+            }
+          },
+          apply: async () => {
+            try {
+              current = await redo();
+            } finally {
+              await invalidate();
+            }
+          },
+        },
+        message,
+      );
+    },
+    [pushWithToast, invalidate],
+  );
+}
+
+/** Re-nest or reorder a page in the tree; the undo posts the answer's `before` back. */
+export function useMovePage(): (id: ID, to: { parent_id: ID; index: number }, message: string) => Promise<boolean> {
+  const { pushWithToast } = useUndo();
+  const guard = useGuardedAction();
+  const invalidate = useInvalidateAll();
+  return useCallback(
+    async (id: ID, to: { parent_id: ID; index: number }, message: string) => {
+      let before: PagePlace | null = null;
+      const move = async (place: { parent_id: ID; index: number; refs?: PagePlace['refs'] }) => {
+        try {
+          return await api.pages.move(id, place);
+        } finally {
+          await invalidate();
+        }
+      };
+      const ok = await guard('Die Seite konnte nicht verschoben werden.', async () => {
+        before = (await move(to)).before;
+      });
+      if (!ok || !before) return false;
+      pushWithToast(
+        {
+          label: 'Verschieben der Seite',
+          apply: async () => {
+            before = (await move(to)).before;
+          },
+          revert: async () => {
+            if (before) await move(before);
+          },
+        },
+        message,
+      );
+      return true;
+    },
+    [pushWithToast, guard, invalidate],
+  );
+}
+
+/** „Auch zeigen unter …" and its removal — each the other's undo. */
+export function usePageRefs(): {
+  add: (pageId: ID, underId: ID, message: string) => Promise<boolean>;
+  remove: (pageId: ID, underId: ID, message: string) => Promise<boolean>;
+} {
+  const { pushWithToast } = useUndo();
+  const guard = useGuardedAction();
+  const invalidate = useInvalidateAll();
+  return useMemo(() => {
+    const add = async (pageId: ID, underId: ID) => {
+      try {
+        await api.pages.addRef(pageId, underId);
+      } finally {
+        await invalidate();
+      }
+    };
+    const remove = async (pageId: ID, underId: ID) => {
+      try {
+        await api.pages.removeRef(pageId, underId);
+      } finally {
+        await invalidate();
+      }
+    };
+    const run =
+      (forward: typeof add, back: typeof add, label: string, fallback: string) =>
+      async (pageId: ID, underId: ID, message: string) => {
+        if (!(await guard(fallback, () => forward(pageId, underId)))) return false;
+        pushWithToast({ label, apply: () => forward(pageId, underId), revert: () => back(pageId, underId) }, message);
+        return true;
+      };
+    return {
+      add: run(add, remove, 'Verweis', 'Der Verweis konnte nicht angelegt werden.'),
+      remove: run(remove, add, 'Entfernen des Verweises', 'Der Verweis konnte nicht entfernt werden.'),
+    };
+  }, [pushWithToast, guard, invalidate]);
+}
+
+/**
+ * Move an item row. Within its page it only changes Bereich — a PATCH of `bereich_key` (a task's
+ * subtasks follow server-side), undone by the key it had. To another page it is a transfer
+ * (`to.key` picks the list there, else the primary), undone by the journal token.
+ */
+export function useMoveItem(): (
+  what: { kind: ItemKind; id: ID },
+  fromPage: ID,
+  to: { page_id: ID; key?: string },
+  message: string,
+) => Promise<boolean> {
+  const { pushWithToast } = useUndo();
+  const guard = useGuardedAction();
+  const invalidate = useInvalidateAll();
+  const tokenUndo = useTokenUndo();
+  return useCallback(
+    async (what: { kind: ItemKind; id: ID }, fromPage: ID, to: { page_id: ID; key?: string }, message: string) => {
+      if (to.page_id === fromPage) {
+        const res = ITEM_RES[what.kind] as unknown as ItemRes;
+        let was: string | null = null;
+        const set = async (key: string | null) => {
+          try {
+            await res.update(what.id, { bereich_key: key });
+          } finally {
+            await invalidate();
+          }
+        };
+        const ok = await guard('Der Eintrag konnte nicht verschoben werden.', async () => {
+          was = (await res.get(what.id)).bereich_key;
+          await set(to.key ?? null);
+        });
+        if (ok) pushWithToast({ label: 'Verschieben', apply: () => set(to.key ?? null), revert: () => set(was) }, message);
+        return ok;
+      }
+      const transfer = async () => {
+        try {
+          return (await api.transfer({ what, to, mode: 'move' })).token;
+        } finally {
+          await invalidate();
+        }
+      };
+      let token = '';
+      const ok = await guard('Der Eintrag konnte nicht verschoben werden.', async () => {
+        token = await transfer();
+      });
+      if (ok) tokenUndo({ label: 'Verschieben', message, token, redo: transfer });
+      return ok;
+    },
+    [pushWithToast, guard, invalidate, tokenUndo],
+  );
+}
+
+/**
+ * Run a server-composed change to a page's layout (a Bereich removed or moved away) behind the
+ * layout writes already queued for that page, so a gesture still in flight cannot land after it
+ * and put the Bereich back. `optimistic` is published first, like a gesture.
+ */
+function inLayoutQueue<T>(qc: QueryClient, pageId: ID, optimistic: Bereich[] | undefined, run: () => Promise<T>): Promise<T> {
+  if (optimistic) publishPageLayout(qc, pageId, optimistic);
+  const k = pendingKey(['page', pageId]);
+  return trackPending(k, queueWrite(k, run));
+}
+
+/** Move a Bereich with its entries to another page, where it is appended as itself (no merge). */
+export function useMoveBereich(): (pageId: ID, key: string, toPage: ID, message: string, optimistic?: Bereich[]) => Promise<boolean> {
+  const qc = useQueryClient();
+  const guard = useGuardedAction();
+  const invalidate = useInvalidateAll();
+  const tokenUndo = useTokenUndo();
+  return useCallback(
+    async (pageId: ID, key: string, toPage: ID, message: string, optimistic?: Bereich[]) => {
+      const transfer = async (published?: Bereich[]) => {
+        try {
+          return await inLayoutQueue(qc, pageId, published, async () =>
+            (await api.transfer({ what: { kind: 'bereich', page_id: pageId, key }, to: { page_id: toPage }, mode: 'move' })).token,
+          );
+        } finally {
+          await invalidate();
+        }
+      };
+      let token = '';
+      const ok = await guard('Der Bereich konnte nicht verschoben werden.', async () => {
+        token = await transfer(optimistic);
+      });
+      if (ok) tokenUndo({ label: 'Verschieben des Bereichs', message, token, redo: () => transfer() });
+      return ok;
+    },
+    [qc, guard, invalidate, tokenUndo],
+  );
+}
+
+/** Remove a Bereich that holds entries — moved to `to` or trashed with it, one token (SPEC §1). */
+export function useRemoveBereich(): (
+  pageId: ID,
+  key: string,
+  body: { entries?: 'move' | 'delete'; to?: Record<string, string> },
+  message: string,
+  optimistic?: Bereich[],
+) => Promise<boolean> {
+  const qc = useQueryClient();
+  const guard = useGuardedAction();
+  const invalidate = useInvalidateAll();
+  const tokenUndo = useTokenUndo();
+  return useCallback(
+    async (
+      pageId: ID,
+      key: string,
+      body: { entries?: 'move' | 'delete'; to?: Record<string, string> },
+      message: string,
+      optimistic?: Bereich[],
+    ) => {
+      const remove = async (published?: Bereich[]) => {
+        try {
+          return await inLayoutQueue(qc, pageId, published, async () => (await api.pages.removeBereich(pageId, key, body)).token);
+        } finally {
+          await invalidate();
+        }
+      };
+      let token = '';
+      const ok = await guard('Der Bereich konnte nicht entfernt werden.', async () => {
+        token = await remove(optimistic);
+      });
+      if (ok) tokenUndo({ label: 'Entfernen des Bereichs', message, token, redo: () => remove() });
+      return ok;
+    },
+    [qc, guard, invalidate, tokenUndo],
+  );
+}
+
+/** „Als Vorlage für alle <Typ>": the page's layout becomes its type's template, one token. */
+export function useAdoptTemplate(): (typeId: ID, pageId: ID, message: string) => Promise<boolean> {
+  const guard = useGuardedAction();
+  const invalidate = useInvalidateAll();
+  const tokenUndo = useTokenUndo();
+  return useCallback(
+    async (typeId: ID, pageId: ID, message: string) => {
+      const adopt = async () => {
+        try {
+          return (await api.types.adopt(typeId, pageId)).token;
+        } finally {
+          await invalidate();
+        }
+      };
+      let token = '';
+      const ok = await guard('Die Vorlage konnte nicht übernommen werden.', async () => {
+        token = await adopt();
+      });
+      if (ok) tokenUndo({ label: 'Vorlage übernehmen', message, token, redo: adopt });
+      return ok;
+    },
+    [guard, invalidate, tokenUndo],
+  );
+}
+
+/**
+ * Entries per Bereich key on a page, read fresh from the server for the removal question —
+ * archived tasks included, which no list on the page shows (`holdingCounts` counts them).
+ */
+export async function fetchHoldings(pageId: ID): Promise<{
+  rows: { [K in ContentKind]: Array<{ bereich_key: string | null }> };
+  texts: Array<{ bereich_key: string; body: string | null }>;
+}> {
+  const [aufgaben, termine, kontakte, links, texts] = await Promise.all([
+    api.tasks.list({ page_id: pageId, scope: 'all' }),
+    api.events.list({ page_id: pageId }),
+    api.contacts.list({ page_id: pageId }),
+    api.links.list({ page_id: pageId }),
+    api.texts.list({ page_id: pageId }),
+  ]);
+  return { rows: { aufgaben, termine, kontakte, links }, texts };
 }
 
 export type { Settings };

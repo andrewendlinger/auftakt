@@ -4,7 +4,8 @@ import type { ContentKind, ID, TransferWhat } from '../api/types';
  * What a native (HTML5) drag carries — a page by its header icon, or an item row by its ⠿. Native
  * because it is the one kind of drag that can leave the window: the payload is generic (what to
  * transfer, in `api.transfer`'s own shape, plus where it came from), so a drop in another window
- * pinned to another season can hand it to a cross-season transfer unchanged. Pure, no DOM.
+ * pinned to another season can hand it to a cross-season transfer unchanged. Pure but for
+ * `writeDragPayload`, the one function that touches a DataTransfer.
  *
  * During `dragover` only the *types* of a DataTransfer are readable, never the data, so the facts
  * a drop target judges by also travel as type names. Browsers lowercase type names, so the Bereich
@@ -133,3 +134,41 @@ export function judgeBereichDrop(
   if (target.rollup && isWithin(peek.page_id, target.pageId)) return { ok: false, text: 'wird hier schon gezeigt' };
   return { ok: true, text: 'hierher verschieben' };
 }
+
+/** Fill the DataTransfer of a drag that starts here: the payload, its facts, a small chip as image. */
+export function writeDragPayload(dt: DataTransfer, p: DragPayload, icon: string): void {
+  dt.effectAllowed = 'move';
+  dt.setData(DRAG_MIME, JSON.stringify(p));
+  for (const t of payloadTypes(p)) dt.setData(t, '1');
+  // The row itself as the drag image is a table row torn out of its table; a chip reads better.
+  const chip = document.createElement('div');
+  chip.textContent = icon ? `${icon}  ${p.label}` : p.label;
+  Object.assign(chip.style, {
+    position: 'fixed',
+    top: '-1000px',
+    left: '-1000px',
+    padding: '6px 11px',
+    background: '#fff',
+    color: '#262626',
+    borderRadius: '10px',
+    font: '500 13px ui-sans-serif, system-ui, sans-serif',
+    boxShadow: '0 10px 30px -8px rgba(0,0,0,.35), 0 0 0 1px rgba(0,0,0,.08)',
+    whiteSpace: 'nowrap',
+    maxWidth: '320px',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+  });
+  document.body.appendChild(chip);
+  dt.setDragImage(chip, 16, 16);
+  window.setTimeout(() => chip.remove(), 0);
+}
+
+/** The glyph the drag chip leads with: a page's own emoji is passed in; items carry none. */
+export const DRAG_ICON: Record<TransferWhat['kind'], string> = {
+  page: '📄',
+  bereich: '',
+  task: '',
+  event: '',
+  contact: '',
+  link: '',
+};
