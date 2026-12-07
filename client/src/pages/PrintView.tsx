@@ -4,6 +4,7 @@ import {
   doneValueOf,
   type Bereich,
   type Contact,
+  type CustomColumn,
   type EventItem,
   type LinkItem,
   type PrintBereich,
@@ -24,7 +25,7 @@ import { groupByStatus, printCustomValue } from '../lib/printTasks';
 import { isValidId } from '../lib/routeParams';
 import { visibleColumns } from '../lib/taskColumns';
 import { duePhrase } from '../lib/taskStats';
-import { effectiveLayout, useCurrentSeasonId, usePrintData, useSeasons, useTaskColumns } from '../hooks';
+import { effectiveLayout, useCurrentSeasonId, usePrintData, useSeasons, useSettings, useTaskColumnsQuery } from '../hooks';
 
 /** `#/print/artist/:id` and `#/print/project/:id` from before the page tree: the converted page's sheet. */
 export function LegacyPrintRedirect({ kind }: { kind: 'artist' | 'project' }) {
@@ -56,20 +57,35 @@ export function PrintView() {
   const [unterseiten, setUnterseiten] = useState<boolean | undefined>(undefined);
   const { tree, ready } = useTreeIndex();
   const { data, isPending, isError, error, refetch } = usePrintData(valid ? pageId : undefined, unterseiten);
-  const columns = useTaskColumns();
-  const { data: registry } = useSeasons();
+  // What the sheet is set with, waited for like the data: without the columns every task would
+  // print as open under „Ohne Status", and the PDF is whatever is on screen when it is saved.
+  const columnsQ = useTaskColumnsQuery();
+  const settingsQ = useSettings();
+  const seasonsQ = useSeasons();
   const seasonId = useCurrentSeasonId();
-  const season = registry?.seasons.find((s) => s.id === seasonId)?.label ?? '';
+  const season = seasonsQ.data?.seasons.find((s) => s.id === seasonId)?.label ?? '';
+  const setupError = columnsQ.error ?? settingsQ.error ?? seasonsQ.error;
 
   if (!valid) return <NotFoundSheet />;
-  if (isError) {
+  if (isError || setupError) {
     return (
       <PrintFallback>
-        <LoadError error={error} notFound="Seite nicht gefunden" failed="Der Ein-Pager konnte nicht geladen werden." onRetry={() => void refetch()} />
+        <LoadError
+          error={isError ? error : setupError}
+          notFound="Seite nicht gefunden"
+          failed="Der Ein-Pager konnte nicht geladen werden."
+          onRetry={() => {
+            void refetch();
+            void columnsQ.refetch();
+            void settingsQ.refetch();
+            void seasonsQ.refetch();
+          }}
+        />
       </PrintFallback>
     );
   }
-  if (isPending || !ready) return <Spinner />;
+  if (isPending || !ready || !columnsQ.isSuccess || !settingsQ.isSuccess || !seasonsQ.isSuccess) return <Spinner />;
+  const columns = columnsQ.data;
   const top = data.sheets[0]?.page;
   const title = top ? [top.code, top.name].filter(Boolean).join(' ') : '';
 
@@ -113,7 +129,7 @@ function Sheet({
   tree: PageTree;
   sheet: SheetData;
   season: string;
-  columns: ReturnType<typeof useTaskColumns>;
+  columns: CustomColumn[];
   first: boolean;
 }) {
   const { page } = sheet;
@@ -154,7 +170,7 @@ function Sheet({
 
 interface Ctx {
   tree: PageTree;
-  columns: ReturnType<typeof useTaskColumns>;
+  columns: CustomColumn[];
   layout: Bereich[];
   pageId: number;
 }

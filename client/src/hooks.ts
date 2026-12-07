@@ -1071,6 +1071,11 @@ export function usePrintData(pageId: ID | undefined, unterseiten: boolean | unde
   });
 }
 
+/** `useTaskColumns` with its state — for a view that must not render before the columns are in. */
+export function useTaskColumnsQuery() {
+  return useQuery({ queryKey: ['customColumns'], queryFn: () => api.customColumns.list() });
+}
+
 /** The Papierkorb, one entry per batch, newest first. */
 export function useTrash() {
   return useQuery({ queryKey: ['deleted'], queryFn: api.trash.list });
