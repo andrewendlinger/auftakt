@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import ExcelJS from 'exceljs';
 import { getDb } from '../db';
-import { listTasks } from '../lib/queries';
+import { legacyListTasks as listTasks } from '../lib/queries';
 import { numParam as num, scopeParam } from '../lib/query';
 
 export const exportRouter = Router();

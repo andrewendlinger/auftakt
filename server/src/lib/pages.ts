@@ -1,0 +1,439 @@
+import {
+  KIND_META,
+  cloneLayout,
+  flatBereiche,
+  placementKey,
+  sameLayout,
+  validateLayout,
+  type Bereich,
+  type BereichKind,
+  type ContentKind,
+} from './bereiche';
+import { HttpError } from './query';
+import type { Database } from './sqlite';
+
+/**
+ * The page tree on the database side — liveness, scopes, and the layout writes every route goes
+ * through (SPEC §1). A soft delete stamps a whole subtree into one batch (C4), so a row with
+ * `deleted_at IS NULL` has a live page and live ancestors; nothing here joins upwards to check.
+ */
+
+/**
+ * Whether `?below=1` and „inkl. Unterseiten" also take the pages shown *also* under a page, with
+ * their subtrees. Still open with Andre (SPEC §9 R) — one switch, so the answer is one line.
+ */
+export const ROLLUP_FOLLOWS_REFS = true;
+
+export const ITEM_TABLES = ['tasks', 'events', 'contacts', 'links'] as const;
+export type ItemTable = (typeof ITEM_TABLES)[number];
+export const KIND_OF_TABLE: Record<ItemTable, ContentKind> = {
+  tasks: 'aufgaben',
+  events: 'termine',
+  contacts: 'kontakte',
+  links: 'links',
+};
+export const TABLE_OF_KIND: Record<ContentKind, ItemTable> = {
+  aufgaben: 'tasks',
+  termine: 'events',
+  kontakte: 'contacts',
+  links: 'links',
+};
+
+export function isItemTable(t: unknown): t is ItemTable {
+  return typeof t === 'string' && (ITEM_TABLES as readonly string[]).includes(t);
+}
+
+export interface PageRow {
+  id: number;
+  type_id: number;
+  parent_id: number | null;
+  sort_order: number;
+  name: string;
+  layout: string | null;
+  deleted_at: string | null;
+  del_batch: number | null;
+}
+
+export function getPage(db: Database, id: unknown): PageRow | undefined {
+  const n = Number(id);
+  if (!Number.isSafeInteger(n)) return undefined;
+  return db.prepare('SELECT * FROM pages WHERE id = ?').get(n) as PageRow | undefined;
+}
+
+/** A live page, or an HttpError with `status`. */
+export function livePage(db: Database, id: unknown, status = 404, message = 'Seite nicht gefunden'): PageRow {
+  const page = getPage(db, id);
+  if (!page || page.deleted_at) throw new HttpError(status, message);
+  return page;
+}
+
+export function rootPageId(db: Database): number {
+  return (db.prepare('SELECT id FROM pages WHERE parent_id IS NULL').get() as { id: number }).id;
+}
+
+/** Is page `a` the page `b`, or below it in the home tree? Guarded against a cycle in stored data. */
+export function isWithin(db: Database, a: number, b: number): boolean {
+  const parentOf = db.prepare('SELECT parent_id FROM pages WHERE id = ?');
+  const seen = new Set<number>();
+  let cur: number | null = a;
+  while (cur !== null && !seen.has(cur)) {
+    if (cur === b) return true;
+    seen.add(cur);
+    cur = (parentOf.get(cur) as { parent_id: number | null } | undefined)?.parent_id ?? null;
+  }
+  return false;
+}
+
+/** The page and its live descendants, parents before children. */
+export function liveSubtree(db: Database, id: number): number[] {
+  const children = db.prepare(
+    'SELECT id FROM pages WHERE parent_id = ? AND deleted_at IS NULL ORDER BY sort_order, id',
+  );
+  const out = [id];
+  const seen = new Set(out);
+  for (let i = 0; i < out.length; i++) {
+    for (const r of children.all(out[i]!) as Array<{ id: number }>) {
+      if (seen.has(r.id)) continue;
+      seen.add(r.id);
+      out.push(r.id);
+    }
+  }
+  return out;
+}
+
+/**
+ * What a roll-up spans: the page, its live subtree and — with ROLLUP_FOLLOWS_REFS — every live
+ * page referenced under any page in scope, with its subtree. References can loop (A under B, B
+ * under A; `canReference` allows it), so the walk is deduplicated by a visited set.
+ */
+export function rollupScope(db: Database, id: number): number[] {
+  const children = db.prepare('SELECT id FROM pages WHERE parent_id = ? AND deleted_at IS NULL ORDER BY sort_order, id');
+  const refs = db.prepare(
+    `SELECT r.page_id AS id FROM page_refs r JOIN pages p ON p.id = r.page_id
+      WHERE r.under_id = ? AND p.deleted_at IS NULL ORDER BY r.page_id`,
+  );
+  const out = [id];
+  const seen = new Set(out);
+  for (let i = 0; i < out.length; i++) {
+    const next = children.all(out[i]!) as Array<{ id: number }>;
+    if (ROLLUP_FOLLOWS_REFS) next.push(...(refs.all(out[i]!) as Array<{ id: number }>));
+    for (const r of next) {
+      if (seen.has(r.id)) continue;
+      seen.add(r.id);
+      out.push(r.id);
+    }
+  }
+  return out;
+}
+
+/** Why `pageId` cannot also be shown under `underId`, or null — the mockup's `canReference`. */
+export function refRefusal(db: Database, page: PageRow, underId: number): string | null {
+  if (page.parent_id === null) return 'Die Festivalseite steht schon über allem.';
+  if (underId === page.id || isWithin(db, underId, page.id)) return 'Eine Seite kann nicht unter sich selbst erscheinen.';
+  if (page.parent_id === underId) return 'Die Seite liegt schon hier.';
+  if (db.prepare('SELECT 1 FROM page_refs WHERE page_id = ? AND under_id = ?').get(page.id, underId)) {
+    return 'Die Seite wird hier schon gezeigt.';
+  }
+  return null;
+}
+
+/** Where a move puts a page — its old place comes back as `before`, so the same call undoes it. */
+export interface PagePlace {
+  parent_id: number;
+  index: number;
+  /** References the move dropped (one under the new parent would show the page twice); re-added on the way back. */
+  refs: number[];
+}
+
+/**
+ * Re-parent and reorder one page among its new siblings. The root is fixed, and a page never goes
+ * below itself. Siblings are renumbered 0..n-1 without touching `updated_at` (a position is not an
+ * edit, TTU-06); the page itself is stamped only when its parent changes.
+ */
+export function movePage(db: Database, pageId: number, parentId: number, index: number, refs: readonly number[] = []): PagePlace {
+  const page = livePage(db, pageId);
+  if (page.parent_id === null) throw new HttpError(409, 'Die Festivalseite steht über allem und lässt sich nicht verschieben.');
+  livePage(db, parentId, 400, 'Das Ziel gibt es nicht (mehr).');
+  if (isWithin(db, parentId, pageId)) throw new HttpError(409, 'Eine Seite lässt sich nicht unter sich selbst legen.');
+
+  const siblings = (parent: number): number[] =>
+    (db.prepare('SELECT id FROM pages WHERE parent_id = ? AND deleted_at IS NULL ORDER BY sort_order, id').all(parent) as Array<{ id: number }>)
+      .map((r) => r.id);
+  const renumber = db.prepare('UPDATE pages SET sort_order = ? WHERE id = ?');
+  const oldParent = page.parent_id;
+  const oldSiblings = siblings(oldParent);
+  const before: PagePlace = { parent_id: oldParent, index: Math.max(0, oldSiblings.indexOf(pageId)), refs: [] };
+
+  if (oldParent !== parentId) oldSiblings.filter((id) => id !== pageId).forEach((id, i) => renumber.run(i, id));
+  const next = siblings(parentId).filter((id) => id !== pageId);
+  next.splice(Math.max(0, Math.min(Number.isFinite(index) ? index : next.length, next.length)), 0, pageId);
+  next.forEach((id, i) => renumber.run(i, id));
+  if (oldParent !== parentId) {
+    db.prepare("UPDATE pages SET parent_id = ?, updated_at = datetime('now', 'localtime') WHERE id = ?").run(parentId, pageId);
+  }
+  if (db.prepare('DELETE FROM page_refs WHERE page_id = ? AND under_id = ?').run(pageId, parentId).changes > 0) {
+    before.refs.push(parentId);
+  }
+  const moved = getPage(db, pageId)!;
+  for (const under of refs) {
+    if (getPage(db, under)?.deleted_at === null && !refRefusal(db, moved, under)) {
+      db.prepare('INSERT OR IGNORE INTO page_refs (page_id, under_id) VALUES (?, ?)').run(pageId, under);
+    }
+  }
+  return before;
+}
+
+/* ---------- layouts ---------- */
+
+/** A stored layout or template; one that no longer validates reads as empty rather than throwing on every view. */
+export function parseLayout(raw: unknown): Bereich[] {
+  if (typeof raw !== 'string') return [];
+  try {
+    const r = validateLayout(JSON.parse(raw));
+    return r.ok ? r.layout : [];
+  } catch {
+    return [];
+  }
+}
+
+/** A layout from a request — an array or its JSON text — normalised, or a 400 naming the first problem. */
+export function requestLayout(raw: unknown): Bereich[] {
+  let value = raw;
+  if (typeof raw === 'string') {
+    try {
+      value = JSON.parse(raw);
+    } catch {
+      throw new HttpError(400, 'Layout ist kein gültiges JSON');
+    }
+  }
+  const r = validateLayout(value);
+  if (!r.ok) throw new HttpError(400, r.error);
+  return r.layout;
+}
+
+export function templateOf(db: Database, typeId: number): Bereich[] {
+  const row = db.prepare('SELECT template FROM page_types WHERE id = ?').get(typeId) as { template: string } | undefined;
+  return parseLayout(row?.template);
+}
+
+/** What the page shows: its own layout, else its type's template. */
+export function layoutOf(db: Database, page: Pick<PageRow, 'layout' | 'type_id'>): Bereich[] {
+  return page.layout !== null ? parseLayout(page.layout) : templateOf(db, page.type_id);
+}
+
+const count = (db: Database, sql: string, ...args: Array<string | number>): number =>
+  Number((db.prepare(sql).get(...args) as { n: number }).n);
+
+/**
+ * What `layout` would hide on this page, in German, or null: live items (archived tasks included)
+ * of a kind it has no Bereich for, or a text whose Notiz it lacks. A blank text shows nothing
+ * either way, so it does not count.
+ */
+export function hiddenBy(db: Database, pageId: number, layout: readonly Bereich[]): string | null {
+  const flat = flatBereiche(layout);
+  for (const table of ITEM_TABLES) {
+    const kind = KIND_OF_TABLE[table];
+    if (flat.some((b) => b.kind === kind)) continue;
+    const n = count(db, `SELECT COUNT(*) AS n FROM ${table} WHERE page_id = ? AND deleted_at IS NULL`, pageId);
+    if (n > 0) {
+      return `Auf der Seite liegen noch ${n} ${n === 1 ? 'Eintrag' : 'Einträge'} für „${KIND_META[kind].label}“ — ohne einen solchen Bereich wären sie nicht mehr zu sehen.`;
+    }
+  }
+  const notes = JSON.stringify(flat.filter((b) => b.kind === 'notiz').map((b) => b.key));
+  const texts = count(
+    db,
+    `SELECT COUNT(*) AS n FROM texts WHERE page_id = ? AND deleted_at IS NULL AND TRIM(COALESCE(body, '')) <> ''
+        AND bereich_key NOT IN (SELECT value FROM json_each(?))`,
+    pageId,
+    notes,
+  );
+  return texts > 0 ? 'Eine Notiz mit Text hätte keinen Bereich mehr.' : null;
+}
+
+/**
+ * The value `pages.layout` stores for `next` (null = follow the template). Refuses one that would
+ * hide content (409, SPEC §1), and stores NULL for one canonically equal to the template — so
+ * „Zurück zur Vorlage" and an edit that happens to restore it read the same (the mockup's
+ * `writeLayout`).
+ */
+export function storedLayout(db: Database, page: Pick<PageRow, 'id' | 'type_id'>, next: Bereich[] | null): string | null {
+  const template = templateOf(db, page.type_id);
+  const problem = hiddenBy(db, page.id, next ?? template);
+  if (problem) throw new HttpError(409, problem);
+  return next === null || sameLayout(next, template) ? null : JSON.stringify(next);
+}
+
+/** Write a page's layout through `storedLayout`; stamps the page only when the stored value moves. */
+export function writeLayout(db: Database, pageId: number, next: Bereich[] | null): string | null {
+  const page = getPage(db, pageId)!;
+  const stored = storedLayout(db, page, next);
+  if (stored !== page.layout) {
+    db.prepare("UPDATE pages SET layout = ?, updated_at = datetime('now', 'localtime') WHERE id = ?").run(stored, pageId);
+  }
+  return stored;
+}
+
+/**
+ * Keys a Bereich arriving on this page must not take: the layout's, and every key the page's rows
+ * still name, live or trashed — rows whose Bereich is gone sit in the primary, and an arrival
+ * under their old key would silently pull them in (or collide with a text on restore).
+ */
+function takenKeys(db: Database, pageId: number, layout: readonly Bereich[], opts: AppendOptions): Set<string> {
+  const out = new Set(flatBereiche(layout).map((b) => b.key));
+  if (opts.rowKeys === false) return out;
+  for (const t of ['texts', ...ITEM_TABLES]) {
+    const rows = db
+      .prepare(
+        `SELECT DISTINCT bereich_key AS k FROM ${t}
+          WHERE page_id = ? AND bereich_key IS NOT NULL AND (del_batch IS NULL OR del_batch <> ?)`,
+      )
+      .all(pageId, opts.exceptBatch ?? 0) as Array<{ k: string }>;
+    for (const r of rows) out.add(r.k);
+  }
+  return out;
+}
+
+export interface AppendOptions {
+  /** false: only the layout's keys are taken — for a Bereich made for rows that already name its key. */
+  rowKeys?: boolean;
+  /** Rows of this trash batch do not take their keys: they are the ones coming back with the Bereich. */
+  exceptBatch?: number;
+}
+
+function freeKey(base: string, taken: Set<string>): string {
+  if (!taken.has(base)) return base;
+  const stem = base.slice(0, 58);
+  for (let n = 2; ; n++) {
+    const k = `${stem}-${n}`;
+    if (!taken.has(k)) return k;
+  }
+}
+
+/**
+ * Put `b` at the end of a page's layout as a Bereich of its own — never merged into one of its
+ * kind. Its key, and its children's, is renamed when the page already uses it; `keys` maps the
+ * old keys to the placed ones, so the rows that travel with it can follow.
+ */
+export function appendBereich(
+  db: Database,
+  pageId: number,
+  b: Bereich,
+  opts: AppendOptions = {},
+): { placed: Bereich; keys: Map<string, string> } {
+  const page = getPage(db, pageId)!;
+  const layout = layoutOf(db, page);
+  const taken = takenKeys(db, pageId, layout, opts);
+  const keys = new Map<string, string>();
+  const placed = cloneLayout([b])[0]!;
+  for (const x of [placed, ...(placed.children ?? [])]) {
+    const k = freeKey(x.key, taken);
+    taken.add(k);
+    keys.set(x.key, k);
+    x.key = k;
+  }
+  placed.w = Math.min(12, Math.max(placed.w, KIND_META[placed.kind].minW));
+  placed.x = Math.max(0, Math.min(placed.x, 12 - placed.w));
+  placed.y = layout.reduce((m, x) => Math.max(m, x.y), -1) + 1;
+  writeLayout(db, pageId, [...layout, placed]);
+  return { placed, keys };
+}
+
+/** A fresh Bereich of `kind` at the page's end, unless it has one; returns what it added. */
+export function ensureBereich(db: Database, pageId: number, kind: BereichKind): Bereich | null {
+  const page = getPage(db, pageId)!;
+  if (flatBereiche(layoutOf(db, page)).some((b) => b.kind === kind)) return null;
+  return appendBereich(db, pageId, { key: kind, kind, x: 0, w: KIND_META[kind].w, y: 0 }).placed;
+}
+
+/**
+ * Give every live item and text on the page a Bereich again, appending what is missing — for rows
+ * that come back (a restore) onto a page that meanwhile lost their Bereich. A text keeps its key
+ * when it can; one whose key is now taken by another kind is re-keyed.
+ */
+export function ensureVisible(db: Database, pageId: number, titles: ReadonlyMap<string, string> = new Map()): Bereich[] {
+  const added: Bereich[] = [];
+  for (const table of ITEM_TABLES) {
+    if (!db.prepare(`SELECT 1 FROM ${table} WHERE page_id = ? AND deleted_at IS NULL LIMIT 1`).get(pageId)) continue;
+    const b = ensureBereich(db, pageId, KIND_OF_TABLE[table]);
+    if (b) added.push(b);
+  }
+  const texts = db
+    .prepare(`SELECT id, bereich_key FROM texts WHERE page_id = ? AND deleted_at IS NULL AND TRIM(COALESCE(body, '')) <> ''`)
+    .all(pageId) as Array<{ id: number; bereich_key: string }>;
+  for (const t of texts) {
+    const layout = layoutOf(db, getPage(db, pageId)!);
+    if (flatBereiche(layout).some((b) => b.kind === 'notiz' && b.key === t.bereich_key)) continue;
+    const title = titles.get(t.bereich_key);
+    const { placed } = appendBereich(
+      db,
+      pageId,
+      { key: t.bereich_key, kind: 'notiz', x: 0, w: KIND_META.notiz.w, y: 0, ...(title ? { title } : {}) },
+      { rowKeys: false },
+    );
+    if (placed.key !== t.bereich_key) {
+      db.prepare("UPDATE texts SET bereich_key = ?, updated_at = datetime('now', 'localtime') WHERE id = ?").run(placed.key, t.id);
+    }
+    added.push(placed);
+  }
+  return added;
+}
+
+/**
+ * The template rule (SPEC §1): a template edit never hides content. A live page following the
+ * template that would lose the last Bereich of a kind it holds items for, or a Notiz holding
+ * text, is frozen to an own layout equal to the template it was showing. Returns those pages.
+ */
+export function freezeFollowers(db: Database, typeId: number, before: Bereich[], after: Bereich[]): number[] {
+  const followers = db
+    .prepare('SELECT id FROM pages WHERE type_id = ? AND layout IS NULL AND deleted_at IS NULL ORDER BY id')
+    .all(typeId) as Array<{ id: number }>;
+  const freeze = db.prepare("UPDATE pages SET layout = ?, updated_at = datetime('now', 'localtime') WHERE id = ?");
+  const frozen: number[] = [];
+  for (const { id } of followers) {
+    if (!hiddenBy(db, id, after)) continue;
+    freeze.run(JSON.stringify(before), id);
+    frozen.push(id);
+  }
+  return frozen;
+}
+
+/** The rows a Bereich holds on its page, per part (a Gruppe's children are parts of it). */
+export interface Holding {
+  part: Bereich;
+  table: ItemTable | 'texts';
+  ids: number[];
+}
+
+/**
+ * The page's own live rows placed in `b` and its Gruppe children — what removing or transferring
+ * it concerns. Items go by placement (NULL and unknown keys sit in the primary); a Notiz holds its
+ * text row, blank or not.
+ */
+export function holdings(db: Database, pageId: number, layout: readonly Bereich[], b: Bereich): Holding[] {
+  const out: Holding[] = [];
+  for (const part of [b, ...(b.children ?? [])]) {
+    if (part.kind === 'notiz') {
+      const ids = (db
+        .prepare('SELECT id FROM texts WHERE page_id = ? AND bereich_key = ? AND deleted_at IS NULL')
+        .all(pageId, part.key) as Array<{ id: number }>).map((r) => r.id);
+      out.push({ part, table: 'texts', ids });
+      continue;
+    }
+    if (!(part.kind in TABLE_OF_KIND)) continue;
+    const table = TABLE_OF_KIND[part.kind as ContentKind];
+    const rows = db
+      .prepare(`SELECT id, bereich_key FROM ${table} WHERE page_id = ? AND deleted_at IS NULL ORDER BY id`)
+      .all(pageId) as Array<{ id: number; bereich_key: string | null }>;
+    const ids = rows.filter((r) => placementKey(layout, part.kind, r.bereich_key) === part.key).map((r) => r.id);
+    out.push({ part, table, ids });
+  }
+  return out;
+}
+
+/** Whether a holding shows anything: a Notiz only when its text is not blank. */
+export function holdsContent(db: Database, h: Holding): boolean {
+  if (h.table !== 'texts') return h.ids.length > 0;
+  return h.ids.some(
+    (id) => !!db.prepare("SELECT 1 FROM texts WHERE id = ? AND TRIM(COALESCE(body, '')) <> ''").get(id),
+  );
+}

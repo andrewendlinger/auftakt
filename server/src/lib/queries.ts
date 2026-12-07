@@ -2,6 +2,13 @@ import type { Database, SqlValue } from './sqlite';
 import { ARCHIVE_AFTER_DAYS, doneStatusValue } from '../db';
 import type { TaskOrder, TaskScope } from './query';
 
+/*
+ * Two generations side by side until M3-C. `listTasks` / `listEvents` / `listOnPages` read the
+ * page tree. Everything named `legacy…`, plus `parentJoins` / `parentLive` / `upcomingEvents`,
+ * still reads the v1 artist/project columns for the dashboard, search and export routes, which
+ * M3-C rewrites; they fail at runtime on a generation-2 file and go with that rewrite.
+ */
+
 /**
  * The parent joins for any table whose rows hang off a project and/or an artist.
  *
@@ -79,7 +86,7 @@ const TASK_ORDER_DUE =
 const archivedCond = (): string =>
   `(t.status = ? AND t.erledigt_am IS NOT NULL AND t.erledigt_am <= datetime('now', 'localtime', '-${ARCHIVE_AFTER_DAYS} days'))`;
 
-export interface TaskQuery {
+export interface LegacyTaskQuery {
   projectId?: unknown;
   artistId?: unknown;
   resolvedArtistId?: unknown;
@@ -88,7 +95,7 @@ export interface TaskQuery {
   order?: TaskOrder;
 }
 
-export function listTasks(db: Database, q: TaskQuery = {}): unknown[] {
+export function legacyListTasks(db: Database, q: LegacyTaskQuery = {}): unknown[] {
   const done = doneStatusValue(db);
   const where = ['t.deleted_at IS NULL', TASK_PARENT_LIVE];
   const params: SqlValue[] = [];
@@ -123,48 +130,9 @@ export function listTasks(db: Database, q: TaskQuery = {}): unknown[] {
   return db.prepare(`${TASK_SELECT} WHERE ${where.join(' AND ')} ${order}`).all(...params);
 }
 
-/** Same shape as TASK_SELECT, same soft-deleted-parent filter and for the same reason (SDL-03). */
-const EVENT_SELECT = `
-SELECT e.*,
-  COALESCE(e.artist_id, p.artist_id) AS resolved_artist_id,
-  a.name  AS artist_name,
-  a.color AS artist_color,
-  p.code  AS project_code,
-  p.name  AS project_name,
-  p.color AS project_color
-FROM events e${parentJoins('e')}
-`;
-
 const EVENT_PARENT_LIVE = parentLive('e');
 
 const EVENT_ORDER = 'ORDER BY e.start_at ASC, e.id ASC';
-
-export interface EventQuery {
-  projectId?: unknown;
-  artistId?: unknown;
-  resolvedArtistId?: unknown;
-  /** Season-level events only: no artist, no project (WP-47). */
-  season?: boolean;
-}
-
-export function listEvents(db: Database, q: EventQuery = {}): unknown[] {
-  const where = ['e.deleted_at IS NULL', EVENT_PARENT_LIVE];
-  const params: SqlValue[] = [];
-  if (q.season) where.push('e.artist_id IS NULL AND e.project_id IS NULL');
-  if (q.projectId != null) {
-    where.push('e.project_id = ?');
-    params.push(q.projectId as SqlValue);
-  }
-  if (q.artistId != null) {
-    where.push('e.artist_id = ?');
-    params.push(q.artistId as SqlValue);
-  }
-  if (q.resolvedArtistId != null) {
-    where.push('COALESCE(e.artist_id, p.artist_id) = ?');
-    params.push(q.resolvedArtistId as SqlValue);
-  }
-  return db.prepare(`${EVENT_SELECT} WHERE ${where.join(' AND ')} ${EVENT_ORDER}`).all(...params);
-}
 
 /**
  * Everything the dashboard may show: no date yet, or not over yet.
@@ -217,4 +185,62 @@ export function upcomingEvents(db: Database): unknown[] {
        ${EVENT_ORDER}`,
     )
     .all();
+}
+
+/* ---------- generation 2 ---------- */
+
+/** `page_id IN (…)` over a JSON array — one bound parameter however many pages a roll-up spans (DBW-02). */
+const ON_PAGES = (alias: string): string => `${alias}.page_id IN (SELECT value FROM json_each(?))`;
+
+export interface TaskQuery {
+  /** The pages whose tasks to list; absent = every live task of the season. */
+  pageIds?: readonly number[];
+  scope?: TaskScope;
+  /** 'table' (default) is the manual order the task table re-sorts; 'due' is by deadline. */
+  order?: TaskOrder;
+}
+
+/** Plain task rows — a roll-up names each row's page by `page_id`, which the client has in its tree. */
+export function listTasks(db: Database, q: TaskQuery = {}): unknown[] {
+  const done = doneStatusValue(db);
+  const where = ['t.deleted_at IS NULL'];
+  const params: SqlValue[] = [];
+  if (q.pageIds) {
+    where.push(ON_PAGES('t'));
+    params.push(JSON.stringify(q.pageIds));
+  }
+  // Exhaustive by construction: anything that is not exactly 'archive' or 'all' hides the archive (SDL-04).
+  const scope: TaskScope = q.scope === 'archive' || q.scope === 'all' ? q.scope : 'live';
+  if (scope === 'live') {
+    where.push(`NOT ${archivedCond()}`);
+    params.push(done);
+  } else if (scope === 'archive') {
+    where.push(archivedCond());
+    params.push(done);
+  }
+  params.push(done);
+  const order = q.order === 'due' ? TASK_ORDER_DUE : TASK_ORDER;
+  return db.prepare(`SELECT t.* FROM tasks t WHERE ${where.join(' AND ')} ${order}`).all(...params);
+}
+
+export function listEvents(db: Database, pageIds?: readonly number[]): unknown[] {
+  const where = ['e.deleted_at IS NULL'];
+  const params: SqlValue[] = [];
+  if (pageIds) {
+    where.push(ON_PAGES('e'));
+    params.push(JSON.stringify(pageIds));
+  }
+  return db.prepare(`SELECT e.* FROM events e WHERE ${where.join(' AND ')} ${EVENT_ORDER}`).all(...params);
+}
+
+/** Live rows of a page-owned table in their manual order. `table` is always a literal from a route. */
+export function listOnPages(db: Database, table: string, pageIds?: readonly number[]): unknown[] {
+  const where = ['r.deleted_at IS NULL'];
+  const params: SqlValue[] = [];
+  if (pageIds) {
+    where.push(ON_PAGES('r'));
+    params.push(JSON.stringify(pageIds));
+  }
+  const order = table === 'texts' ? 'r.page_id, r.id' : 'r.sort_order ASC, r.id ASC';
+  return db.prepare(`SELECT r.* FROM ${table} r WHERE ${where.join(' AND ')} ORDER BY ${order}`).all(...params);
 }

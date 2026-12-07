@@ -7,17 +7,17 @@ import { runWithSeason } from './seasonContext';
 import { HttpError } from './lib/query';
 import { constraintCode } from './lib/sqlite';
 import {
-  artistsRouter,
   contactsRouter,
   customColumnsRouter,
-  customSectionsRouter,
   eventsRouter,
   linksRouter,
-  projectsRouter,
   tasksRouter,
+  textsRouter,
 } from './routes/entities';
+import { pagesRouter, typesRouter } from './routes/pages';
+import { transferRouter } from './routes/transfer';
 import { dashboardRouter } from './routes/dashboard';
-import { deletedRouter } from './routes/deleted';
+import { deletedRouter, trashRouter } from './routes/deleted';
 import { searchRouter } from './routes/search';
 import { settingsRouter } from './routes/settings';
 import { exportRouter } from './routes/export';
@@ -156,15 +156,17 @@ app.use('/api', (req: Request, res: Response, next: NextFunction) => {
   runWithSeason(reg.seasons.find((s) => s.id === id)!, next);
 });
 
-app.use('/api/artists', artistsRouter);
-app.use('/api/projects', projectsRouter);
+app.use('/api/pages', pagesRouter);
+app.use('/api/types', typesRouter);
 app.use('/api/contacts', contactsRouter);
 app.use('/api/events', eventsRouter);
 app.use('/api/tasks', tasksRouter);
 app.use('/api/links', linksRouter);
+app.use('/api/texts', textsRouter);
 app.use('/api/custom-columns', customColumnsRouter);
-app.use('/api/custom-sections', customSectionsRouter);
+app.use('/api/transfer', transferRouter);
 app.use('/api/deleted', deletedRouter);
+app.use('/api/trash', trashRouter);
 app.use('/api/usage', usageRouter);
 app.use('/api/dashboard', dashboardRouter);
 app.use('/api/search', searchRouter);

@@ -20,17 +20,17 @@ export type BereichKind = (typeof BEREICH_KINDS)[number];
 export const CONTENT_KINDS = ['aufgaben', 'termine', 'kontakte', 'links'] as const;
 export type ContentKind = (typeof CONTENT_KINDS)[number];
 
-/** Label and narrowest width per kind — the mockup's `KINDS`. */
-export const KIND_META: Record<BereichKind, { label: string; minW: number }> = {
-  aufgaben: { label: 'Aufgaben', minW: 4 },
-  termine: { label: 'Termine', minW: 3 },
-  kontakte: { label: 'Kontakte', minW: 3 },
-  links: { label: 'Links & Dokumente', minW: 3 },
-  notiz: { label: 'Notiz', minW: 2 },
-  unterseiten: { label: 'Unterseiten', minW: 3 },
-  aufmerksamkeit: { label: 'Braucht Aufmerksamkeit', minW: 3 },
-  statistik: { label: 'Statistik', minW: 3 },
-  gruppe: { label: 'Gruppe', minW: 4 },
+/** Label, width a new Bereich gets, and narrowest width per kind — the mockup's `KINDS`. */
+export const KIND_META: Record<BereichKind, { label: string; w: number; minW: number }> = {
+  aufgaben: { label: 'Aufgaben', w: 8, minW: 4 },
+  termine: { label: 'Termine', w: 5, minW: 3 },
+  kontakte: { label: 'Kontakte', w: 4, minW: 3 },
+  links: { label: 'Links & Dokumente', w: 4, minW: 3 },
+  notiz: { label: 'Notiz', w: 4, minW: 2 },
+  unterseiten: { label: 'Unterseiten', w: 12, minW: 3 },
+  aufmerksamkeit: { label: 'Braucht Aufmerksamkeit', w: 6, minW: 3 },
+  statistik: { label: 'Statistik', w: 12, minW: 3 },
+  gruppe: { label: 'Gruppe', w: 6, minW: 4 },
 };
 
 export const GRID_COLUMNS = 12;
@@ -61,6 +61,11 @@ export interface Bereich {
 
 const isInt = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v);
 const KEY_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
+/** A string that can name a Bereich — what `bereich_key` columns accept. */
+export function isBereichKey(v: unknown): v is string {
+  return typeof v === 'string' && KEY_RE.test(v);
+}
 
 /**
  * Check a layout and return it normalised to the known fields, or the first problem in German.
@@ -151,6 +156,26 @@ export function flatBereiche(layout: readonly Bereich[]): Bereich[] {
     for (const c of readingOrder(b.children ?? [])) out.push(c);
   }
   return out;
+}
+
+/** A Bereich by key, top level or inside a Gruppe (`group` is then that Gruppe). */
+export function findBereich(layout: readonly Bereich[], key: string): { b: Bereich; group: Bereich | null } | undefined {
+  for (const b of layout) {
+    if (b.key === key) return { b, group: null };
+    for (const c of b.children ?? []) if (c.key === key) return { b: c, group: b };
+  }
+  return undefined;
+}
+
+/** A copy of the layout without the Bereich `key` (a Gruppe goes with its children). */
+export function withoutBereich(layout: readonly Bereich[], key: string): Bereich[] {
+  return cloneLayout(layout)
+    .filter((b) => b.key !== key)
+    .map((b) => (b.children ? { ...b, children: b.children.filter((c) => c.key !== key) } : b));
+}
+
+export function cloneLayout(layout: readonly Bereich[]): Bereich[] {
+  return JSON.parse(JSON.stringify(layout)) as Bereich[];
 }
 
 /** The primary Bereich of a kind: the first in reading order — where NULL and unknown keys land. */

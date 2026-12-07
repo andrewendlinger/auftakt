@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { doneStatusValue, getDb } from '../db';
-import { listTasks, upcomingEvents } from '../lib/queries';
+import { legacyListTasks as listTasks, upcomingEvents } from '../lib/queries';
 
 export const dashboardRouter = Router();
 
