@@ -1772,13 +1772,15 @@ export function purgeExpired(db: Database): void {
     .prepare(`SELECT datetime('now', 'localtime', ?) AS cutoff`)
     .get(`-${PURGE_AFTER_DAYS} days`) as { cutoff: string };
 
-  // table/child/fk all come from the hardcoded cascade graph, never from the client.
+  // table/child/fk all come from the hardcoded cascade graph, never from the client. A row in a
+  // batch that never expires (trash_batches.expires) is not the sweep's to take.
   const deletes = DELETE_ORDER.map((table) => {
     const guards = (CHILD_EDGES[table] ?? []).map(
       ([child, fk]) => ` AND NOT EXISTS (SELECT 1 FROM ${child} ch WHERE ch.${fk} = ${table}.id)`,
     );
     return db.prepare(
-      `DELETE FROM ${table} WHERE deleted_at IS NOT NULL AND deleted_at < ?${guards.join('')}`,
+      `DELETE FROM ${table} WHERE deleted_at IS NOT NULL AND deleted_at < ?${guards.join('')}` +
+        ` AND NOT EXISTS (SELECT 1 FROM trash_batches kb WHERE kb.id = ${table}.del_batch AND kb.expires = 0)`,
     );
   });
 
@@ -1786,7 +1788,7 @@ export function purgeExpired(db: Database): void {
   const batchRefs = ['pages', 'texts', 'tasks', 'events', 'contacts', 'links', 'custom_columns']
     .map((t) => ` AND NOT EXISTS (SELECT 1 FROM ${t} r WHERE r.del_batch = trash_batches.id)`)
     .join('');
-  const dropBatches = db.prepare(`DELETE FROM trash_batches WHERE at < ?${batchRefs}`);
+  const dropBatches = db.prepare(`DELETE FROM trash_batches WHERE expires = 1 AND at < ?${batchRefs}`);
 
   const tx = transaction(db, () => {
     for (let pass = 0; pass < MAX_PURGE_PASSES; pass++) {

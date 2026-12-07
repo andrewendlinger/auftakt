@@ -26,6 +26,9 @@ CREATE TABLE IF NOT EXISTS trash_batches (
   root_id    INTEGER NOT NULL,
   reason     TEXT NOT NULL DEFAULT 'delete' CHECK (reason IN ('delete', 'moved-out')),
   note       TEXT,
+  -- 0: never purged automatically, stays until deleted by hand. Only the conversion writes it, for
+  -- what generation 1 kept indefinitely (a trashed owner something live still pointed at).
+  expires    INTEGER NOT NULL DEFAULT 1 CHECK (expires IN (0, 1)),
   created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
 );

@@ -376,10 +376,10 @@ const p2 = page('project:2');
 check('the trashed project is its own batch root', !!p2?.del_batch && batch(p2.del_batch)?.root_table === 'pages' && batch(p2.del_batch)?.root_id === 2);
 check('its live children were re-stamped into its batch (tasks, subtask, contact, link, text, list link)',
   [['tasks', 20], ['tasks', 21], ['contacts', 20], ['links', 20], ['texts', 8], ['links', 21]].every(([t, id]) => batchOf(t, id)?.del_batch === p2?.del_batch && batchOf(t, id)?.deleted_at !== null));
-check('a batch that took in live rows starts a fresh window, so nothing purges on first open',
-  batch(p2?.del_batch)?.at !== OLD_TRASH && p2?.deleted_at === batch(p2?.del_batch)?.at);
-check('an already-trashed child keeps its own batch and date', batchOf('tasks', 22)?.del_batch !== p2?.del_batch && batchOf('tasks', 22)?.deleted_at === OLD_TRASH
-  && batch(batchOf('tasks', 22)?.del_batch)?.at === OLD_TRASH);
+check('a batch that took in live rows never expires and keeps its owner\'s date, which its rows take too',
+  batch(p2?.del_batch)?.expires === 0 && batch(p2?.del_batch)?.at === OLD_TRASH && p2?.deleted_at === OLD_TRASH && batchOf('tasks', 20)?.deleted_at === OLD_TRASH);
+check('an already-trashed child keeps its own batch and date, which expires', batchOf('tasks', 22)?.del_batch !== p2?.del_batch && batchOf('tasks', 22)?.deleted_at === OLD_TRASH
+  && batch(batchOf('tasks', 22)?.del_batch)?.at === OLD_TRASH && batch(batchOf('tasks', 22)?.del_batch)?.expires === 1);
 check('the orphan subtask joins its trashed parent\'s batch', batchOf('tasks', 14)?.del_batch === batchOf('tasks', 13)?.del_batch && batchOf('tasks', 14)?.deleted_at !== null);
 const listBatch = batch(batchOf('links', 13)?.del_batch);
 check('a trashed link list is a „bereich" batch carrying its Bereich, its live link re-stamped into it',
@@ -840,6 +840,29 @@ console.log('\n── 12. The import check');
   check('a convertible generation-1 file passes', db2.validateImportCandidate(good) === null);
   check('…untouched, the rehearsal ran on a copy', sameBytes(goodBefore, bytes(good)) && !existsSync(db2.preV2SnapshotPath(good)));
   check('the rehearsal leaves no temporary directory behind', probes() === leftBefore, `${probes()} vs ${leftBefore}`);
+}
+
+/* ---------- 13. nothing v1 kept expires ---------- */
+
+// v1's purge skipped a trashed row anything still pointed at, so it stayed until deleted by hand.
+// Converted, it must stay too, however much time passes.
+console.log('\n── 13. What v1 kept, stays');
+{
+  const file = freshFile('expiry.db');
+  const { db } = openV2(file);
+  // Sixty more days on every clock, then the sweep.
+  db.exec("UPDATE trash_batches SET at = datetime(at, '-60 days')");
+  for (const t of ['pages', 'texts', 'tasks', 'events', 'contacts', 'links', 'custom_columns']) {
+    db.exec(`UPDATE ${t} SET deleted_at = datetime(deleted_at, '-60 days') WHERE deleted_at IS NOT NULL`);
+  }
+  db2.purgeExpired(db);
+  const has = (t, id) => n(db, `SELECT COUNT(*) AS n FROM ${t} WHERE id = ?`, id) === 1;
+  const kept = [['pages', 2], ['tasks', 20], ['tasks', 21], ['contacts', 20], ['links', 20], ['texts', 8], ['links', 21], ['tasks', 13], ['tasks', 14]];
+  check('a trashed owner with live children, and the children, survive the sweep', kept.every(([t, id]) => has(t, id)),
+    json(kept.filter(([t, id]) => !has(t, id))));
+  check('…while trash nothing pointed at goes as before', !has('tasks', 22) && !has('links', 12));
+  check('…and the sweep leaves nothing dangling', rows(db, 'PRAGMA foreign_key_check').length === 0);
+  db.close();
 }
 
 rmSync(tmp, { recursive: true, force: true });

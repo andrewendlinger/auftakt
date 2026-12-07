@@ -72,7 +72,8 @@ export interface ConversionReport {
   dropped: Dropped;
   appendedBuiltins: number;
   restamped: Record<string, number>;
-  batches: { total: number; freshWindow: number };
+  /** `kept`: batches that never expire, because v1 would never have purged their root. */
+  batches: { total: number; kept: number };
   subtasks: { total: number; movedToParentPage: number; detached: number };
   homedToRoot: number;
   attachedLinks: number;
@@ -256,6 +257,7 @@ interface BatchRoot {
   note: string | null;
   absorbed: number;
   id: number;
+  expires: 0 | 1;
 }
 
 const str = (v: SqlValue | null | undefined): string | null => (v === null || v === undefined ? null : String(v));
@@ -496,7 +498,7 @@ function convert(db: Database, generationFound: number): { report: ConversionRep
     dropped: { hidden: 0, foreignCs: 0, deadCs: 0, fakten: 0, other: 0 },
     appendedBuiltins: 0,
     restamped: {},
-    batches: { total: 0, freshWindow: 0 },
+    batches: { total: 0, kept: 0 },
     subtasks: { total: items.tasks.filter((r) => r.parent_id !== null).length, movedToParentPage, detached },
     homedToRoot,
     attachedLinks,
@@ -585,7 +587,7 @@ function convert(db: Database, generationFound: number): { report: ConversionRep
   // ---- soft deletes → batches; live rows under a trashed owner join the owner's batch
   const roots = new Map<string, BatchRoot>();
   const addRoot = (ref: string, table: string, rootId_: number, at: string, note: string | null = null): void => {
-    roots.set(ref, { ref, table, rootId: rootId_, at, note, absorbed: 0, id: 0 });
+    roots.set(ref, { ref, table, rootId: rootId_, at, note, absorbed: 0, id: 0, expires: 1 });
   };
   for (const p of pages.values()) if (p.deletedAt) addRoot(`pages:${p.id}`, 'pages', p.id, p.deletedAt);
   for (const s of sections) {
@@ -641,25 +643,20 @@ function convert(db: Database, generationFound: number): { report: ConversionRep
     else ref = pageRef(pageOf.links.get(id)!);
     absorb('links', id, ref);
   }
-  // A batch that took in live rows gets a fresh 30 days: those rows were never in the Papierkorb
-  // before (the old purge parked their owner indefinitely), so its old date would purge them on
-  // the very first open.
+  // A batch that took in live rows never expires: v1's purge skipped a trashed row anything still
+  // referenced, so their owner stayed until deleted by hand — and so do they now. The rows join
+  // with the owner's date, the day they disappeared from view.
   const ordered = [...roots.values()].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : a.ref < b.ref ? -1 : 1));
   ordered.forEach((b, i) => {
     b.id = i + 1;
-    if (b.absorbed > 0) {
-      b.at = now;
-      report.batches.freshWindow++;
-    }
+    if (b.absorbed > 0) b.expires = 0;
   });
   report.batches.total = ordered.length;
+  report.batches.kept = ordered.filter((b) => b.expires === 0).length;
   const batchOfRoot = (ref: string): number | null => roots.get(ref)?.id ?? null;
-  /** A batch root's own date moves with its batch's fresh window, so one batch has one date. */
-  const rootDeletedAt = (ref: string, original: string | null): string | null =>
-    original !== null && (roots.get(ref)?.absorbed ?? 0) > 0 ? now : original;
   const restampOf = (table: string, id: number): { deletedAt: string; batch: number } | null => {
     const ref = restamp[table]?.get(id);
-    return ref ? { deletedAt: now, batch: roots.get(ref)!.id } : null;
+    return ref ? { deletedAt: roots.get(ref)!.at, batch: roots.get(ref)!.id } : null;
   };
   for (const [table, m] of Object.entries(restamp)) report.restamped[table] = m.size;
 
@@ -710,8 +707,10 @@ function convert(db: Database, generationFound: number): { report: ConversionRep
   const insert = (table: string, cols: readonly string[]) =>
     db.prepare(`INSERT INTO ${table} (${cols.join(', ')}) VALUES (${cols.map((c) => `@${c}`).join(', ')})`);
 
-  const insBatch = insert('trash_batches', ['id', 'at', 'root_table', 'root_id', 'reason', 'note', 'created_at', 'updated_at']);
-  for (const b of ordered) insBatch.run({ id: b.id, at: b.at, root_table: b.table, root_id: b.rootId, reason: 'delete', note: b.note, created_at: now, updated_at: now });
+  const insBatch = insert('trash_batches', ['id', 'at', 'root_table', 'root_id', 'reason', 'note', 'expires', 'created_at', 'updated_at']);
+  for (const b of ordered) {
+    insBatch.run({ id: b.id, at: b.at, root_table: b.table, root_id: b.rootId, reason: 'delete', note: b.note, expires: b.expires, created_at: now, updated_at: now });
+  }
 
   const typeId: Record<PageType, number> = { festival: 1, kuenstler: 2, projekt: 3 };
   const insType = insert('page_types', ['id', 'key', 'name', 'plural', 'icon', 'color', 'template', 'builtin', 'sort_order', 'created_at', 'updated_at']);
@@ -751,7 +750,7 @@ function convert(db: Database, generationFound: number): { report: ConversionRep
       origin: p.origin,
       created_at: s ? String(s.created_at) : now,
       updated_at: s ? String(s.updated_at) : now,
-      deleted_at: re ? re.deletedAt : rootDeletedAt(`pages:${p.id}`, p.deletedAt),
+      deleted_at: re ? re.deletedAt : p.deletedAt,
       del_batch: re ? re.batch : p.deletedAt ? batchOfRoot(`pages:${p.id}`) : null,
     });
   }
@@ -768,7 +767,7 @@ function convert(db: Database, generationFound: number): { report: ConversionRep
       body: str(s.value),
       created_at: String(s.created_at),
       updated_at: String(s.updated_at),
-      deleted_at: re ? re.deletedAt : rootDeletedAt(`texts:${id}`, str(s.deleted_at)),
+      deleted_at: re ? re.deletedAt : str(s.deleted_at),
       del_batch: re ? re.batch : s.deleted_at ? batchOfRoot(`texts:${id}`) : null,
     });
   }
@@ -784,7 +783,7 @@ function convert(db: Database, generationFound: number): { report: ConversionRep
       row.page_id = pageOf[t].get(id)!;
       row.bereich_key = keyOf[t].get(id) ?? null;
       if (t === 'tasks' && parentOf.has(id)) row.parent_id = parentOf.get(id) ?? null;
-      row.deleted_at = re ? re.deletedAt : rootDeletedAt(`${t}:${id}`, str(r.deleted_at));
+      row.deleted_at = re ? re.deletedAt : str(r.deleted_at);
       row.del_batch = re ? re.batch : r.deleted_at ? batchOfRoot(`${t}:${id}`) : null;
       ins.run(row);
     }
