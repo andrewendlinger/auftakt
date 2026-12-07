@@ -760,3 +760,18 @@ export async function dropPayload(page, target, payload, opts = {}) {
  * write with a toast. True once they are gone.
  */
 export const noToasts = (page, timeout = 10_000) => gone(page.locator('.fixed.bottom-4 > .pointer-events-auto'), timeout);
+
+/**
+ * Cmd+Z (or, with `redo`, Cmd+Shift+Z), and wait until that step has finished: the text of the
+ * toast it raised — „… rückgängig gemacht", or the refusal — or '' if none came. Waiting for the
+ * write's response is not enough: `UndoProvider` stays busy until the revert's promise settles and
+ * silently drops a press that arrives meanwhile, so the next of several presses goes nowhere. The
+ * toast is raised in the same tick the busy flag clears. Toasts already up are tagged first, so
+ * an earlier step's identical toast cannot answer for this one.
+ */
+export async function pressUndo(page, { redo = false, timeout = 8000 } = {}) {
+  const toasts = '.fixed.bottom-4 > .pointer-events-auto';
+  await page.locator(toasts).evaluateAll((els) => els.forEach((e) => e.setAttribute('data-gate-seen', '')));
+  await page.keyboard.press(redo ? 'Control+Shift+z' : 'Control+z');
+  return until(() => page.locator(`${toasts}:not([data-gate-seen])`).first().innerText({ timeout: 200 }).catch(() => ''), (s) => !!s, timeout);
+}

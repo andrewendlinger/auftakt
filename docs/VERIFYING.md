@@ -189,20 +189,20 @@ before it can be measured. A new trap belongs **here first** and in the gate sec
 the flows it drives, this file covers the app. Nothing below is retired by it — everything the gate does not drive is still
 verified by hand, and the gate itself is written from this list.
 
-- [v1 · re-point: the delete is in the page menu, and it navigates to the parent before the DELETE (Seitenbaum trap 20)] **How a page was *reached* changes what a delete on it does.** „Daten konnten nicht aktualisiert
-  werden. (not found)" after deleting an artist reproduces when the page was reached by a
-  client-side navigation (dashboard → artist card → „✎ Bearbeiten" → delete) and **not** when the
-  same page was opened with `page.goto('#/artist/4')`, which is how a script naturally writes it.
-  `navigate()` is a React Router transition, so the unmount races a DELETE that takes ~2 ms against
-  localhost, and the two routes in lose that race at different rates. A repro that only ever
-  `goto`s the page under test reports the bug fixed while a user hits it on the first click. Drive
-  the navigation the user drives — and read `useUndoableDelete`'s `gone` before assuming a stray
-  404 during a delete is a server bug.
-- [v1 · re-point to the page menu's delete] **`getByRole('button', { name: 'Löschen' })` is ambiguous on any page with tasks on it.** The
-  task table's row 🗑 carries `title="Löschen"`, so it takes the accessible name too — on a project
-  page that is four matches, and the one you want (the edit dialog's footer button, WP-34) is only
-  one of them. Scope to the dialog: every `Modal` is a `div.fixed.inset-0`, and the topmost is the
-  last of them. The same scoping is what makes „Löschen" reachable inside *two stacked* dialogs.
+- **How a page was *reached* changes what a delete on it does.** „Daten konnten nicht aktualisiert
+  werden. (not found)" after a delete reproduced when the page was reached by a client-side
+  navigation and **not** when it was opened with `page.goto(…)`, which is how a script naturally
+  writes it: `navigate()` is a React Router transition, and the unmount raced a DELETE that takes
+  ~2 ms against localhost. The page delete now leaves for the parent *before* it sends the DELETE
+  (Seitenbaum trap 20); case I still clicks its way in — sidebar row, then Unterseiten card — so a
+  regression of that order stays reachable. Read `useUndoableDelete`'s `gone` before assuming a
+  stray 404 during a delete is a server bug.
+- **`getByRole('button', { name: 'Löschen' })` is ambiguous on any page with items on it.** Every
+  row's 🗑 — task, contact, link, Termin — carries `title="Löschen"` and takes the accessible name.
+  A page's own delete is none of them: it is `[data-delete-page]` in the page bar (the ⋯ menu has
+  no delete), and its confirm's button is `[data-confirm-delete]` „In den Papierkorb". Inside a
+  dialog, scope to it: every `Modal` is a `div.fixed.inset-0`, and the topmost is the last of them.
+  The same scoping is what makes a button reachable inside *two stacked* dialogs.
 - **Toasts stack, and they hold for 6 s — which is longer than a script takes to do the next
   thing.** So `getByRole('button', { name: 'Rückgängig' }).first()` can be an *earlier* operation's
   undo still sitting on screen, and clicking it reverts the wrong row while every visible signal
@@ -623,6 +623,12 @@ verified by hand, and the gate itself is written from this list.
   a bare `div.fixed.inset-0` with no card in it, off `document.body`: while a pill menu is open
   `topDialog(page)` is *that layer*, so scope to `.first()` there. The count going 1 → 2 on
   opening a pill is the tell.
+- **A dialog opened in a tile can be found and still be under something.** It is rendered in the
+  tile's DOM (Seitenbaum trap 8), so a tile that forms a stacking context confines it there: with a
+  resting `z-index` on every tile, the sticky page bar (`z-30`) lay over the dialog's header and the
+  ✕ under it, and a click on the ✕ timed out as „intercepts pointer events". Hit-test the control
+  (`document.elementFromPoint` at its centre is the control or inside it) before clicking it, so
+  the failure reads as what it is.
 - **Do not wait for a dialog by its heading when the card behind it carries the same words.**
   „Feedback & Diagnose" is the card's `<h2>` and the dialog's `<h3>`, so
   `getByRole('heading', { name: 'Feedback & Diagnose' })` is a strict-mode violation that reads as
@@ -724,10 +730,11 @@ verified by hand, and the gate itself is written from this list.
   so a hardcoded rgb comparison never matches. For „this cell no longer overrides the row's grey"
   the honest assertion is the comparison itself: read `getComputedStyle` on the `<tr>` and
   require the cell's `color` to equal it.
-- [v1 · re-point: the search placeholder still contains „Aufgaben"] **`input[placeholder*="Aufgabe"]` matches the global search box, not the task composer** — the
-  search placeholder is „Suchen … (Künstler, Projekte, Aufgaben, Termine, Kontakte)" and it comes
-  first in the DOM, so `.first()` types into the header and the table never changes. Anchor it:
-  `input[placeholder^="Neue Aufgabe"]`, or `^="Neue allgemeine Aufgabe"` on the Übersicht.
+- **`input[placeholder*="Aufgabe"]` matches the global search box, not the task composer** — the
+  search placeholder is „Suchen … (Seiten, Aufgaben, Termine, Kontakte, Dokumente)" and it comes
+  first in the DOM, so `.first()` types into the header and the table never changes. Anchor it and
+  scope it to the Bereich — a page may hold more than one Aufgaben Bereich:
+  `tile(page, 'aufgaben').locator('input[placeholder^="Neue Aufgabe"]')`.
 - **The task title cell also carries the subtask counter** („Requisiten sichten\n0/3"), so an
   `innerText` comparison needs the first line only.
 - **A column header's `innerText` is neither the column's name nor only its name.** The header is
@@ -894,7 +901,7 @@ verified by hand, and the gate itself is written from this list.
   one" currently is. `check:browser` asserts the full label list before each „Speichern" for that
   reason: as an assertion it says „what was typed is in the draft and nothing else moved", and as a
   guard it is what stops the reseed above from turning a red check into a renamed demo category.
-- [v1 · delete] **The two „Zeitfenster" boxes must be *emptied*, not selected-over.** Their defect (PGS-04) was
+- **The „Zeitfenster" box must be *emptied*, not selected-over.** Its defect (PGS-04) was
   a clamp per keystroke: the empty field was written back as a 1 and the next digits appended, so
   clearing 14 and typing 60 stored 160. `ControlOrMeta+a` followed by typing never leaves the box
   empty and passes against exactly that — press Backspace first.
@@ -1915,7 +1922,7 @@ are not — they are `labels` in the window's own season `settings`, with a gene
 
 ## Print and PDF
 
-[v1 · update for v2] the sheets are `#/print/p/:id` (the legacy print URLs redirect there), and N5's Ein-Pager is new.
+The sheet is `#/print/p/:id`, one for every page (the legacy print URLs redirect there).
 
 - **`page.pdf()`'s default `printBackground: false` *is* the SHL-11 repro** — and a screenshot can
   never show that defect, because screenshots always paint backgrounds.
@@ -1927,31 +1934,30 @@ are not — they are `labels` in the window's own season `settings`, with a gene
 - **The project-code badge cannot tell the two states apart.** The sheet's header carries a
   `border-b-4` in the *same* accent colour, and a border prints under `economy` as happily as
   under `exact` — so that shade is in the PDF either way. Assert on a pure background instead: the
-  status-group pills on the project sheet (`.print-group-head span`) and the `ProjectStatusPill`.
-  Measured on `#/print/project/1`: 19 distinct fill colours with the fix, 18 without, and under
+  status-group pills on the sheet (`.print-group-head span`) and the `StatusPill`.
+  Measured: 19 distinct fill colours with the fix, 18 without, and under
   `economy` Chromium also *darkens* light text (`161,161,161` → `171,171,171`), which is another
   reason not to key on a text colour.
 - **…and the status pill paints the *same* shade as its group heading.** Both come from
-  `DEFAULT_STATUS_OPTIONS`, so on a project whose status is „In Progress" — demo project 1 —
+  `DEFAULT_STATUS_OPTIONS`, so on a page whose status is „In Progress" — demo page 1 —
   `#dbeafe` is on the sheet twice, once in the header and once as the group heading, and a
   document-wide „is this colour in the PDF" is satisfied by the pill while the heading prints
-  white on white. Print such a sheet from a **copied season with the project's `status` PATCHed to
+  white on white. Print such a sheet from a **cloned season with the page's `status` PATCHed to
   `null`**: each group colour is then painted exactly once, which pins the fill to the heading.
   `check:browser` does that rather than keying on the first group's colour, which is only
   accidentally unambiguous.
 - **An embedded image is not `/Subtype /Image`** — that matches **4** times on a sheet with no
-  picture at all, because Skia embeds colour emoji as bitmaps (📍 in the events, 🚐 in artist 1's
-  note). Nor is it `DCTDecode`, which pins the assertion to the fixture happening to be a JPEG.
+  picture at all, because Skia embeds colour emoji as bitmaps (📍 in the events, 🚐 in page 21's
+  notes). Nor is it `DCTDecode`, which pins the assertion to the fixture happening to be a JPEG.
   What identifies the real one is its *stored size*, and Skia writes the keys newline-separated:
   `/Subtype /Image\n/Width 260\n/Height 173` — take the numbers from the DOM
   (`img.naturalWidth/naturalHeight`) and require a `/X<n> Do` in a page's content stream beside
   it, or the picture is embedded but never drawn. **And wait for the bytes before printing**:
   `img.complete && img.naturalWidth > 0`, since `printToPDF` will happily snapshot a layout whose
   image has not arrived, which is a failure that comes and goes with runner load.
-- **No demo artist sets `artists.image`**, so `.print-page header img` on `#/print/artist/1` is
-  *not* the avatar — it is the two pictures inside artist 1's note (WP-37: one in a Zitat, one
-  wrapped in a link), which land inside `<header>` because `PrintHeader` renders the note as its
-  children. A check written against „the avatar" passes while the avatar `<img>` is deleted.
+- **`.print-page header img` on `#/print/p/21` is not an avatar** — it is the two pictures inside
+  page 21's notes (WP-37: one in a Zitat, one wrapped in a link), which land inside `<header>`
+  because `PrintHeader` renders the notes as its children.
 - **`page.pdf()` prints Letter unless told otherwise.** The print block's numbers are A4's — „A4
   inside the 14 mm @page margins leaves ~269 mm" is what `.prose-md img`'s 240 mm cap is derived
   from — and the customer prints A4, so a paging assertion taken at the default measures a page
@@ -1973,10 +1979,10 @@ are not — they are `labels` in the window's own season `settings`, with a gene
   did it land". Text is hex glyph ids against a subset font, and how many glyphs one `Tj` holds is
   a property of the font, so a `Tj` count is only ever comparable against another measurement of
   the *same* document.
-- **Neither sheet prints a done task**, so WP-58's strike is not assertable on paper at all —
-  `PrintArtist` and `PrintProject` both filter on the Status column's done value and say so in the
-  heading. That heading is CSS-uppercased like every other one („AUFGABEN (1 OFFEN)"), so match it
-  case-insensitively.
+- **A sheet prints no done task**, so WP-58's strike is not assertable on paper at all — an
+  Aufgaben Bereich filters on the Status column's done value and says so in its heading
+  („<Titel> (N offen)"). That heading is CSS-uppercased like every other one („AUFGABEN (1 OFFEN)"),
+  so match it case-insensitively.
 - The demo's project sheet only crosses a page boundary at a group header with a tuned fixture
   (55 „new" + 6 „active" tasks); neighbouring counts silently miss it. A sheet built from a
   **fresh** season — no description, no contacts, no events, and therefore no custom columns and
@@ -1993,10 +1999,21 @@ are not — they are `labels` in the window's own season `settings`, with a gene
   end* for two releases: the routes sit outside `Layout`, so there is no header, no Breadcrumbs and
   no season switcher on them, and the packaged app has no browser chrome and no „Zurück" in its
   menu either — the customer could leave the Ein-Pager only by quitting Auftakt (WP-71). Drive the
-  whole walk at least once: click „🖨 Ein-Pager (PDF)" on `#/project/1`, then the sheet's own
-  „Zurück", and assert the **URL on the other side** — the origin page, `#/project/1`, never
-  `#/`. The error sheet (`PrintFallback`) is the one that goes to the start page, deliberately, and
+  whole walk at least once: click the page bar's „🖨 Ein-Pager" (`[data-print-page]`) on `#/p/1`,
+  then the sheet's own „Zurück", and assert the **URL on the other side** — the origin page,
+  `#/p/1`, never `#/`. The error sheet (`PrintFallback`) is the one that goes to the start page, deliberately, and
   it is a different component.
+- **„mit Unterseiten" is on by default** (`[data-print-unterseiten]`, offered only on a page that
+  has any), so a Künstler's sheet is one `[data-print-sheet]` per page — itself, then its
+  Unterseiten in the sidebar's order — and `[data-print-sheets]` holds the count. Unchecking it
+  refetches the print data: wait for `[data-print-sheets="1"]` rather than counting at once.
+- **A sheet follows its page's layout in reading order** (y, then x), a Notiz and a Links Bereich
+  where they stand. An empty Notiz prints nothing, so a heading-per-Bereich comparison needs a page
+  whose Notizen are filled — page 21's „Reiseplanung". Read the headings (`[data-print-sheet] >
+  section > h2`) with `textContent`; they are CSS-uppercased.
+- **The sheet waits for the custom columns as well as for its own data** — without them every task
+  would print as open under „Ohne Status". Show it by holding `/api/custom-columns`, and assert the
+  absence only once `/api/print/:id` has answered; before that, „no sheet yet" is the data in flight.
 - **A control on the sheet cannot be found in the PDF by its own colour.** The save button is
   `bg-neutral-900` and the sheet's body text is `text-neutral-900`, so „is this shade in the bytes"
   is answered by every line of the handout. Mark it instead — set an inline `color` nothing else
@@ -2108,21 +2125,18 @@ lives on the root page 20. So „task 29 on `#/project/7`" is task 29 on `#/p/7`
   below leans on it. Since WP-78 there are two *long* lists as well (project 10 has 18 rows, project
   11 has 8), but those are contiguous and say nothing about the interleave; drive a reorder
   assertion on project 1 or artist 1.
-- [v1 · rewrite: the delete is in the page menu] **The record delete (WP-34) is inside „✎ Bearbeiten", not on the page header** — „Löschen" in the
-  dialog footer, then a nested confirm, then „In den Papierkorb". A script looking for a 🗑 next to
-  the print link finds nothing, against working code. Useful fixtures: project 2 („NQ2 ·
-  Schulworkshop") has exactly 3 tasks and nothing else, so its confirm reads „3 Aufgaben"; artist 3
-  („Kollektiv Halbton") reaches 2 projects, 1 contact, 14 tasks and 1 event, which is the case that
-  proves the count walks *through* projects rather than stopping at them.
-- [v1 · rewrite the confirm wording] **What that confirm actually says has changed, and the old sentences are gone.** It reads
-  „<Name>“ in den Papierkorb legen?", then „Mit dabei: 3 Aufgaben." (`cascadeText`, German list
-  punctuation — the last separator is „und", never a comma), then „Alles wiederherstellbar im
-  Archiv unter „Gelöschte Einträge“." „Gelöscht wird nur dieser Eintrag" and „verschwinden damit
-  aus allen Listen" were deliberately removed (they explained soft delete, which the user never
-  asked about) — a script keyed on either waits for markup that is no longer there.
-  The count is also **fetched when the confirm opens**, so „Wird geprüft, was mitgeht …" is what
-  is on screen first; read the dialog straight after its heading and the assertion lands on the
-  pending state.
+- **A page is deleted from the page bar's 🗑 (`[data-delete-page]`), not from the ⋯ menu** — it
+  opens „Seite „<Name>“ löschen" with `[data-confirm-delete]`. Useful fixtures: page 2 („NQ2 ·
+  Schulworkshop") has exactly 3 tasks and nothing else, so its confirm counts „3 Aufgaben"; Künstler
+  23 („Kollektiv Halbton") reaches 2 Unterseiten, 14 tasks, 1 Termin and 1 contact, which is the
+  case that proves the count walks *through* sub-pages rather than stopping at them. In the
+  Papierkorb, find page 2's batch by its title „NQ2 · Schulworkshop“: the demo's link 5 lies there
+  *on* that page and names it too.
+- **What that confirm says:** „Mit der Seite gehen <cascadeText> in den Papierkorb." (German list
+  punctuation — the last separator is „und", never a comma), then „Gleich danach lässt sich das mit
+  „Rückgängig“ zurückholen." The count is **fetched when the confirm opens**, so „Einen Moment …"
+  is on screen first and `[data-confirm-delete]` stays disabled until it lands; read the dialog
+  straight after its heading and the assertion lands on the pending state.
 
 - **The default `task_sort` is `[status]`, and a rule for a hidden column is inert.** A season
   created before WP-32 still *stores* `[status, priority, due]` and behaves identically — the
@@ -2304,9 +2318,8 @@ lives on the root page 20. So „task 29 on `#/project/7`" is task 29 on `#/p/7`
   „Saison-Termine" (`termine`, editable) and
   „Nächste Termine" (`events`, read-only roll-up) are different sections — asserting a created
   event into the roll-up or a roll-up row into the editable list fails against working code.
-- [v1 · rewrite: it navigates to `#/`] **A season contact's GlobalSearch hit navigates to `#/dashboard`** („Greta Simoneit" on the
-  demo) — asserting an artist or project URL there fails against working code (WP-47 rows have
-  no parent to land on).
+- **A root-page item's search hit navigates to `#/`** (the contact „Greta Simoneit" on the demo):
+  the root page is `#/`, never `#/p/20`, so asserting a `#/p/:id` there fails against working code.
 - **The landing page's three seasons are a three-way fixture, and 2027 is the one that
   discriminates.** „Demofest 2026" is active and populated; **„Demofest 2027"** was copied from it
   *without tasks*, so it shows the same 4 Künstler and 8 Projekte with **0 Offene Aufgaben**, and it
@@ -2331,13 +2344,15 @@ lives on the root page 20. So „task 29 on `#/project/7`" is task 29 on `#/p/7`
 - [v1 · rewrite: `[data-template-menu]`, Seitenbaum trap 8] **The layout menu is a portal at `[role="menu"]`, not a child of the toolbar.** Its rows are
   `[role="menuitem"]`; the heading and status line are its first two `div`s. It closes on Escape
   (capture-phase, from `useAnchoredPopover`) and on a click on the `.fixed.inset-0` backdrop.
-- [v1 · rewrite: type names] **`Layout · Künstler` is composed from a renameable label** (`dash.artists`, the Übersicht's
-  section title — it was `artist.kicker` until the two ids were joined). A check that the
-  heading is right should rename it via `PATCH /api/settings {"labels":[…]}` and reload — that is
-  the case the non-fused wording exists for, and a hardcoded assertion passes against both.
-- [v1 · rewrite: `[data-kicker]`] **The artist page's kicker has no `[data-label]` and no ✎.** It renders `dash.artists` as plain
-  text, so `[data-label="dash.artists"]` matches on the Übersicht only, and a script that hovers the
-  kicker waiting for a pencil waits for ever. Rename it on the Übersicht, or by `PATCH`.
+- **„Künstler" is the Künstler type's name and plural**, renamed on `#/einstellungen/typen`
+  (`[data-type-tab="kuenstler"]`, then `[data-type-field="name"|"plural"]`, which write on Enter or
+  blur). The name reaches the page kicker and the sidebar's type counter (`[data-type-counts]`); the
+  plural reaches an untitled Unterseiten Bereich filtered to the type („Alle <Mehrzahl>" on the
+  root) and the search group. Rename the two to different words, or a place reading the wrong one
+  passes. The season cards on `#/saisons` label their counts with fixed words and do not follow.
+- **The page kicker (`[data-kicker]`) has no ✎ and no `[data-label]`.** It renders the type's name
+  and then the code badge, so read its first text node — and read `textContent`, since it is
+  CSS-uppercased. Rename the type on „Seitentypen", or by `PATCH /api/types/:id`.
 - [v1 · rewrite: Bereich removal (BE)] **An *empty* custom widget's 🗑 deletes straight away** — `nonEmptyKeys` is what routes it to the
   „Bereich löschen" dialog, so a script that waits for „In den Papierkorb" after binning a fresh
   widget times out against working code.
@@ -2568,11 +2583,9 @@ lives on the root page 20. So „task 29 on `#/project/7`" is task 29 on `#/p/7`
 - **A write straight to `/api/custom-columns` does not refetch the client's column list**, and a
   synthetic `window.focus` event does not either. Toggle through the app's own ⚙ Spalten manager
   when the case depends on the table re-rendering with the new column set.
-- [v1 · rewrite] **There are two `type="number"` inputs, one per „Zeitfenster", and since WP-54 they share a
-  tab.** Both are under `#/einstellungen/aufgaben`: „Braucht Aufmerksamkeit" on the
-  „Aufgaben-Übersicht" card, „Termine in der Übersicht" (the „Danach" divider) on the card below
-  it, which moved there out of `#/einstellungen/kategorien`. Scoping to the card is now required
-  rather than merely tidy — a bare `input[type="number"]` is ambiguous, and so is „Speichern".
+- **One `type="number"` input is left on `#/einstellungen/aufgaben`**: „Braucht Aufmerksamkeit" on
+  the „Aufgaben-Übersicht" card. The second Zeitfenster („Termine in der Übersicht",
+  `event_window_days`) is gone. Scope to the card anyway — „Speichern" is on more than one.
 - **`paletteFor('Deadline')` is `#fee2e2`, the same colour `LEGACY_EVENT_COLORS` holds for it**, so
   „Deadline" cannot distinguish the two code paths. „Termin" can (legacy `#e2e8f0` vs palette
   `#dcfce7`).
@@ -2757,6 +2770,14 @@ still by hand.
   reports it, and 7 px *inside* a 624 px one, where the sweep has nothing to say while the row
   still overhangs its card (600 px) by 17. „Does the row end inside its card" bites at both widths
   and is the honest question anyway — the card is where the content is cut off.
+- **Sweep each narrow window twice — with the sidebar and without it.** The sidebar is 288 px of a
+  610 px window, so the two are different layouts: beside it the main column is 322 px (one grid
+  column), without it the whole window (six). Hide it with its own toggle (`[data-sidebar-toggle]`):
+  the state is per window, so it survives every `reload()` that follows. Two things only one state
+  shows: the sort editor's `<select>` re-measure needs the room the sidebar takes (beside it the
+  select is capped by its row from the first layout, so assert only that it is filled), and a
+  Papierkorb row's two buttons are wider than the row beside the sidebar — the list's rounded
+  `overflow-hidden` cut them off until the row learnt to wrap.
 - **The season switcher's menu is `div.absolute.left-0.w-64`** — address it by its shape, not its
   layer. It moved off `z-40` onto the shared `POPOVER_LAYER` (`z-[55]`) with #175, so a selector
   keyed on the z-value silently matches nothing after that change; `.left-0.w-64` is the menu and
