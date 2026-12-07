@@ -245,7 +245,7 @@ try {
   check('erledigt_am lands on the local calendar day (SDL-07)', done.erledigt_am.slice(0, 10) === localDay(), done.erledigt_am);
   check('the .xlsx "Erledigt am" slice agrees', done.erledigt_am.slice(0, 10) === localDay());
 
-  // The other way into the done status: retiring a category reassigns its tasks in one UPDATE,
+  // The other way into the done status: retiring a status reassigns its tasks in one UPDATE,
   // which stamps erledigt_am in SQL rather than through localStamp(). Compared to the wall clock,
   // not the day, so a UTC stamp is red in both zones rather than only in the one off the UTC day.
   const openValue = JSON.parse(status.options).find((o) => !o.done)?.value;
