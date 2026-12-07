@@ -247,10 +247,17 @@ export async function runMoves(fixtures) {
   const renest = nextWrite('POST', /^\/api\/pages\/23\/move$/);
   const into22 = await pointerDrag(mv, treeRow(mv, 23), treeRow(mv, 22), { during: label });
   await renest;
+  const parent23 = await parentOf(23);
+  // The move's answer comes before the tree's refetch has re-rendered the row: wait for the screen.
+  const depth23 = await until(
+    () => treeRow(mv, 23).getAttribute('data-depth', { timeout: 500 }).catch(() => null),
+    (d) => d === '2',
+    8000,
+  );
   check(
     'a tree row dropped on another row’s middle goes in, as the label said',
-    /→ in „Ana Belém Trio“/.test(into22.during ?? '') && (await parentOf(23)) === 22 && (await treeRow(mv, 23).getAttribute('data-depth')) === '2',
-    into22.during,
+    /→ in „Ana Belém Trio“/.test(into22.during ?? '') && parent23 === 22 && depth23 === '2',
+    `${into22.during} · parent ${parent23}, depth ${depth23}`,
   );
   await undoToast(/liegt jetzt unter/);
   check('…and Rückgängig puts it back', (await until(() => parentOf(23), (p) => p === 20, 8000)) === 20);
