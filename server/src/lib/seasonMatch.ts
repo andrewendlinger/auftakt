@@ -140,6 +140,22 @@ export class SeasonMatcher {
     return live.find((x) => !claimed.has(x.key) && fold(x.name) === fold(t.name));
   }
 
+  /**
+   * Map every type the carried pages use before any layout or template is written: a type created
+   * on the way may take a fresh key (`typeId`), and a filter written before it would keep the dead
+   * one. Templates of the types created here are written last, against the settled map.
+   */
+  settleTypes(srcIds: Iterable<number>): void {
+    const before = this.createdTypes.length;
+    for (const id of srcIds) this.typeId(id);
+    const template = this.dst.prepare('UPDATE page_types SET template = ? WHERE id = ?');
+    for (const [srcId, id] of this.types) {
+      if (!this.createdTypes.includes(id, before)) continue;
+      const t = this.src.prepare('SELECT template FROM page_types WHERE id = ?').get(srcId) as { template: string };
+      template.run(this.layout(t.template) ?? '[]', id);
+    }
+  }
+
   /** The target's id for a source page type; created from the source, template included, when missing. */
   typeId(srcId: number): number {
     const known = this.types.get(srcId);
@@ -168,18 +184,18 @@ export class SeasonMatcher {
     return id;
   }
 
-  /** The target's key for a source type key, creating nothing; a key no type there answers to stays. */
-  typeKey(srcKey: string): string {
+  /** The target's live key for a source type key, creating nothing; null where no live type there answers. */
+  typeKey(srcKey: string): string | null {
     const known = this.keys.get(srcKey);
     if (known !== undefined) return known;
     const t = this.src.prepare('SELECT * FROM page_types WHERE key = ?').get(srcKey) as unknown as TypeRow | undefined;
-    const hit = t && this.matchType(t);
-    return hit ? hit.key : srcKey;
+    return (t && this.matchType(t)?.key) ?? null;
   }
 
   /**
-   * A stored layout or template with its Unterseiten type filters pointed at the target's keys.
-   * Read tolerantly: whatever does not parse travels as it is, like any other text.
+   * A stored layout or template with its Unterseiten type filters pointed at the target's keys; a
+   * key no live target type answers to is dropped. Read tolerantly: whatever does not parse
+   * travels as it is, like any other text.
    */
   layout(raw: string | null): string | null {
     if (raw === null) return null;
@@ -189,7 +205,7 @@ export class SeasonMatcher {
       const b = { ...(v as Record<string, unknown>) };
       const config = b.config as { typeFilter?: unknown } | undefined;
       if (config && Array.isArray(config.typeFilter)) {
-        b.config = { ...config, typeFilter: config.typeFilter.map((k) => (typeof k === 'string' ? this.typeKey(k) : k)) };
+        b.config = { ...config, typeFilter: config.typeFilter.flatMap((k) => (typeof k === 'string' ? (this.typeKey(k) ?? []) : [])) };
       }
       if (Array.isArray(b.children)) b.children = b.children.map(walk);
       return b;
@@ -341,15 +357,7 @@ export class SeasonMatcher {
    * as they are. Not `saison`, `backup_dir` or `first_run_done` — they belong to the season.
    */
   copySetup(): void {
-    for (const t of this.srcTypes().filter((x) => !x.deleted_at)) {
-      const hit = this.matchType(t);
-      if (!hit) {
-        this.typeId(t.id);
-        continue;
-      }
-      this.types.set(t.id, hit.id);
-      this.keys.set(t.key, hit.key);
-    }
+    this.settleTypes(this.srcTypes().filter((x) => !x.deleted_at).map((t) => t.id));
     for (const t of this.srcTypes().filter((x) => !x.deleted_at)) {
       const id = this.types.get(t.id)!;
       if (this.createdTypes.includes(id)) continue;

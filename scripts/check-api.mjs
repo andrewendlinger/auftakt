@@ -2145,6 +2145,36 @@ try {
     check('a type nothing uses any more goes with the undo, and its list with it', !(await ok('GET', '/types', undefined, UH)).some((t) => t.key === kiosk.key) && !(await rootLists(kiosk.key)));
   }
 
+  // ------------------------------------------- cross-season type filters (M3-C1 review)
+  // Unterseiten lists name types by key. Across seasons a key can be dead in the target — held by
+  // a type in its Papierkorb, so the arriving type gets a fresh one — or name a type that never
+  // comes along. Every carried page's type is settled before any layout or template is written,
+  // and a key no live target type answers to is dropped.
+  console.log('\n== type filters follow the target’s live types across seasons (M3-C1 review)');
+  {
+    const club = await ok('POST', '/types', { name: 'Club3', plural: 'Club3s', color: '#be123c' });
+    const W = await ok('POST', '/seasons', { label: 'Filter-Ziel', setup_from: 1 });
+    const WH = { 'x-auftakt-season': String(W.id) };
+    const wClub = (await ok('GET', '/types', undefined, WH)).find((t) => t.key === club.key);
+    await ok('DELETE', `/types/${wClub.id}`, undefined, WH);
+    const saal = await ok('POST', '/types', { name: 'Saal3', plural: 'Saal3s', color: '#4d7c0f' });
+    const lists = (...keys) => [{ key: 'clubs', kind: 'unterseiten', x: 0, w: 12, y: 0, title: 'Clubs', config: { typeFilter: keys } }];
+    const halle = await ok('POST', '/types', { name: 'Halle3', plural: 'Halle3s', color: '#1d4ed8', template: lists(club.key, saal.key) });
+    const v = await ok('POST', '/pages', { type_id: halle.id, parent_id: ROOT, name: 'Filter-V' });
+    await ok('PATCH', `/pages/${v.id}`, { layout: [...lists(club.key), { key: 'notiz1', kind: 'notiz', x: 0, w: 12, y: 1 }] });
+    await ok('POST', '/pages', { type_id: club.id, parent_id: v.id, name: 'Filter-C' });
+
+    const copied = await ok('POST', '/transfer', { what: { kind: 'page', id: v.id }, to: { season: W.id }, mode: 'copy' });
+    const wTypes = await ok('GET', '/types', undefined, WH);
+    const fresh = wTypes.find((t) => t.name === 'Club3' && t.deleted_at === null);
+    check('a type whose key a trashed target type holds arrives under a fresh key', !!fresh && fresh.key !== club.key, JSON.stringify(fresh));
+    const filterOf = (layout) => JSON.parse(layout).find((b) => b.kind === 'unterseiten')?.config?.typeFilter;
+    const vThere = await ok('GET', `/pages/${copied.id}`, undefined, WH);
+    check('the copied page’s own list follows its subpage to that key', JSON.stringify(filterOf(vThere.layout)) === JSON.stringify([fresh?.key]), String(vThere.layout));
+    const halleThere = wTypes.find((t) => t.key === halle.key);
+    check('a created type’s template does too, and drops a type that never came along', JSON.stringify(filterOf(halleThere?.template ?? '[]')) === JSON.stringify([fresh?.key]), String(halleThere?.template));
+  }
+
   // ----------------------------------------------------------- per-window season routing
   // A window pins its season and sends it with every request (X-Auftakt-Season, or ?season=);
   // no header means the registry default. Each assertion is one leg of that contract.

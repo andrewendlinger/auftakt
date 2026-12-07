@@ -189,6 +189,7 @@ function carryPages(
   const map = new Map<number, number>();
   const parentOf = m.src.prepare('SELECT parent_id FROM pages WHERE id = ?');
   const last = m.dst.prepare('SELECT COALESCE(MAX(sort_order) + 1, 0) AS n FROM pages WHERE parent_id = ? AND deleted_at IS NULL');
+  m.settleTypes(ids.map((id) => Number(srcRow(m.src, 'pages', id)!.type_id)));
   for (const old of ids) {
     const row = srcRow(m.src, 'pages', old)!;
     let anc = row.parent_id as number | null;
