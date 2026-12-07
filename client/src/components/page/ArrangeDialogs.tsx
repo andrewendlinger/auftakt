@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import type { Bereich, BereichKind, ID, PageType, TreePage } from '../../api/types';
 import { CATALOG, KIND_SIZE, type Held } from '../../lib/arrange';
 import { bereichTitle, KIND_META } from '../../lib/bereiche';
+import { useSeasonTerm } from '../../hooks';
 import { POPOVER_LAYER } from '../../lib/popover';
 import { pageColor, pageIcon, pathTo, type PageTree } from '../../lib/pageTree';
 import { Modal } from '../fields';
@@ -17,6 +18,7 @@ import {
   NoteIcon,
   UsersIcon,
 } from '../icons';
+import { openTransfer, useHasOtherSeasons, type TransferTarget } from '../season/TransferDialog';
 import { Btn } from '../ui';
 import { CodeBadge, Toggle, TypeIcon } from './atoms';
 
@@ -116,6 +118,30 @@ export function MenuSeparator() {
   return <div className="my-1 border-t border-neutral-100" />;
 }
 
+/**
+ * „Kopieren / Verschieben nach Saison …" under a page's, a Bereich's or a row's „Verschieben
+ * nach …" — the transfer dialog. Nothing while this is the only season.
+ */
+export function SeasonEntries({ target, onPicked }: { target: TransferTarget | null; onPicked: () => void }) {
+  const term = useSeasonTerm();
+  if (!useHasOtherSeasons() || !target) return null;
+  const open = (mode: 'copy' | 'move') => {
+    onPicked();
+    openTransfer(target, mode);
+  };
+  return (
+    <>
+      <MenuSeparator />
+      <MenuItem tag="copy-season" hint="Wohin dort, und was mitkommt" onClick={() => open('copy')}>
+        Kopieren nach {term.singular} …
+      </MenuItem>
+      <MenuItem tag="move-season" onClick={() => open('move')}>
+        Verschieben nach {term.singular} …
+      </MenuItem>
+    </>
+  );
+}
+
 /* ---------- „+ Bereich" ---------- */
 
 /** The line icon for a Bereich kind. */
@@ -208,6 +234,7 @@ export function BereichSettings({
   anchor,
   onPatch,
   onMoveTo,
+  season,
   onRemove,
   onClose,
 }: {
@@ -217,6 +244,8 @@ export function BereichSettings({
   onPatch: (patch: Partial<Omit<Bereich, 'key' | 'kind'>>, label: string) => void;
   /** Absent in the type editor — a template's Bereich has nowhere to go. */
   onMoveTo?: () => void;
+  /** What „nach Saison …" sends; null for a template and for a Bereich that holds no rows. */
+  season?: TransferTarget | null;
   onRemove: () => void;
   onClose: () => void;
 }) {
@@ -294,6 +323,7 @@ export function BereichSettings({
           Verschieben nach …
         </MenuItem>
       )}
+      <SeasonEntries target={season ?? null} onPicked={onClose} />
       <MenuItem tag="remove" danger onClick={onRemove}>
         Entfernen
       </MenuItem>

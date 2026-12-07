@@ -8,8 +8,7 @@ import { pickArtistColor } from '../../lib/colors';
 import { cascadeText } from '../../lib/deletedTypes';
 import { POPOVER_LAYER, useAnchoredPopover } from '../../lib/popover';
 import type { PageTree } from '../../lib/pageTree';
-import { useGuardedAction, useInvalidateAll, useSeasonTerm, useUndoableDelete } from '../../hooks';
-import { openTransfer, useHasOtherSeasons } from '../season/TransferDialog';
+import { useGuardedAction, useInvalidateAll, useUndoableDelete } from '../../hooks';
 import { Modal } from '../fields';
 import { Btn } from '../ui';
 import { pageHref, TypeIcon } from './atoms';
@@ -155,9 +154,9 @@ export function DeletePageDialog({ tree, page, onClose }: { tree: PageTree; page
   );
 }
 
-/* ---------- the page's own tools: Ein-Pager, Excel, „nach Saison …" (M4-C) ---------- */
+/* ---------- the page's own tools: Ein-Pager, Excel (M4-C) ---------- */
 
-export interface MenuEntry {
+interface MenuEntry {
   key: string;
   label: string;
   onSelect: () => void;
@@ -165,7 +164,7 @@ export interface MenuEntry {
   divided?: boolean;
 }
 
-/** A button that opens a short list of entries — the page bar's ⋯ and Excel's two scopes. */
+/** A button that opens a short list of entries — Excel's two scopes. */
 function MenuButton({
   label,
   title,
@@ -224,14 +223,12 @@ function MenuButton({
 }
 
 /**
- * The page bar's tools: the Ein-Pager, the Excel export (with „inkl. Unterseiten" where there are
- * any) and a ⋯ menu whose entries are a list, so arranging can add its own.
+ * The page bar's tools: the Ein-Pager and the Excel export (with „inkl. Unterseiten" where there
+ * are any). „nach Saison …" is in the page's ⋯ (`PageMenu`), beside „Verschieben nach …".
  */
 export function PageTools({ tree, page }: { tree: PageTree; page: TreePage }) {
   const navigate = useNavigate();
   const guard = useGuardedAction();
-  const term = useSeasonTerm();
-  const others = useHasOtherSeasons();
   const [busy, setBusy] = useState(false);
   const hasSub = (tree.children.get(page.id)?.length ?? 0) > 0;
 
@@ -248,14 +245,6 @@ export function PageTools({ tree, page }: { tree: PageTree; page: TreePage }) {
       setBusy(false);
     }
   };
-
-  const more: MenuEntry[] =
-    others && page.parent_id !== null
-      ? [
-          { key: 'copy-season', label: `Kopieren nach ${term.singular}…`, onSelect: () => openTransfer({ kind: 'page', id: page.id }, 'copy') },
-          { key: 'move-season', label: `Verschieben nach ${term.singular}…`, onSelect: () => openTransfer({ kind: 'page', id: page.id }, 'move') },
-        ]
-      : [];
 
   return (
     <>
@@ -277,7 +266,6 @@ export function PageTools({ tree, page }: { tree: PageTree; page: TreePage }) {
           {busy ? 'Export …' : '⬇ Excel'}
         </Btn>
       )}
-      {more.length > 0 && <MenuButton data-page-more title="Weitere Aktionen" label="⋯" entries={more} />}
     </>
   );
 }

@@ -1,3 +1,4 @@
+import { useState, type MouseEvent } from 'react';
 import type { ID, TreePage } from '../../api/types';
 import { effectiveLayout, useMoveBereich, useMoveItem, useMovePage, usePageRefs } from '../../hooks';
 import { sameList, withoutKey } from '../../lib/arrange';
@@ -5,8 +6,11 @@ import { KIND_OF_ITEM } from '../../lib/dragPayload';
 import { bereichTitle, flatBereiche } from '../../lib/bereiche';
 import type { PageTree } from '../../lib/pageTree';
 import { appendIndex, isNoMove, moveRefusal, refRefusal } from '../../lib/treeMoves';
-import type { ItemMoveRequest } from './arrangeCtx';
-import { MenuItem, MenuSeparator, PagePicker, Panel, type SubTarget } from './ArrangeDialogs';
+import { MoveIcon } from '../icons';
+import { useHasOtherSeasons } from '../season/TransferDialog';
+import { Btn, IconButton } from '../ui';
+import { useItemMove, type ItemMoveRequest } from './arrangeCtx';
+import { MenuItem, MenuSeparator, PagePicker, Panel, SeasonEntries, type SubTarget } from './ArrangeDialogs';
 import { useGoToPage } from './atoms';
 
 /** Every move the drags make, as a picker — the keyboard and menu path (SPEC: no gesture-only action). */
@@ -163,6 +167,7 @@ export function PageMenu({
       <MenuItem tag="also-under" disabled={isRoot} hint="Ein Verweis — die Seite bleibt, wo sie ist" onClick={() => pick({ kind: 'also-under', pageId })}>
         Auch zeigen unter …
       </MenuItem>
+      <SeasonEntries target={isRoot ? null : { kind: 'page', id: pageId }} onPicked={onClose} />
     </Panel>
   );
 }
@@ -212,5 +217,52 @@ export function RefMenu({
         Verweis entfernen
       </MenuItem>
     </Panel>
+  );
+}
+
+/**
+ * A row's one move affordance: „Verschieben nach …" (the picker, on a page view) and „nach
+ * Saison …". With only one of them there is no menu — the button is that action, or nothing.
+ */
+export function RowMoveButton({ req, dense }: { req: ItemMoveRequest; dense?: boolean }) {
+  const itemMove = useItemMove();
+  const others = useHasOtherSeasons();
+  const [anchor, setAnchor] = useState<DOMRect | null>(null);
+  if (!itemMove && !others) return null;
+  const close = () => setAnchor(null);
+  const title = others ? 'Verschieben …' : 'Verschieben nach …';
+  const onClick = (e: MouseEvent<HTMLButtonElement>) =>
+    others ? setAnchor(e.currentTarget.getBoundingClientRect()) : itemMove?.(req);
+  const icon = <MoveIcon className="h-4 w-4" />;
+  return (
+    <>
+      {dense ? (
+        <IconButton size="sm" title={title} aria-label={title} aria-haspopup={others ? 'menu' : undefined} data-move-row onClick={onClick}>
+          {icon}
+        </IconButton>
+      ) : (
+        <Btn variant="ghost" title={title} aria-label={title} aria-haspopup={others ? 'menu' : undefined} data-move-row onClick={onClick}>
+          {icon}
+        </Btn>
+      )}
+      {anchor && (
+        <Panel anchor={anchor} align="right" onClose={close} label="row-move" width={250}>
+          <div className="truncate px-2.5 pb-1 pt-1.5 text-xs font-medium text-neutral-500">{req.label}</div>
+          {itemMove && (
+            <MenuItem
+              tag="move-to"
+              hint="Auf eine andere Seite oder in eine andere Liste"
+              onClick={() => {
+                close();
+                itemMove(req);
+              }}
+            >
+              Verschieben nach …
+            </MenuItem>
+          )}
+          <SeasonEntries target={{ kind: req.what.kind, id: req.what.id, pageId: req.page_id, label: req.label }} onPicked={close} />
+        </Panel>
+      )}
+    </>
   );
 }

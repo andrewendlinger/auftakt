@@ -10,13 +10,12 @@ import { linkify } from '../lib/linkify';
 import { withAlpha } from '../lib/colors';
 import { InlineNotes } from './InlineNotes';
 import { ColorSwatchPicker } from './ColorSwatchPicker';
-import { MoveIcon, PencilIcon, TrashIcon } from './icons';
+import { PencilIcon, TrashIcon } from './icons';
 import { useCurrentSeasonId, useInvalidateAll, useUndoableDelete, useUndoablePatch, resourceUndo } from '../hooks';
-import { useItemMove } from './page/arrangeCtx';
 
 /** Rolled-up rows past this collapse behind „alle N anzeigen". */
 const PREVIEW_ROWS = 8;
-import { SeasonTransferButton } from './season/TransferDialog';
+import { RowMoveButton } from './page/MovePickers';
 
 const FIELDS: FieldDef[] = [
   { name: 'name', label: 'Name', required: true },
@@ -82,7 +81,6 @@ export function ContactList({
   // Only the Bereich's own rows: a renumber of rolled-up rows would reorder another page's list.
   // No `canDrop`: unlike links, contacts are not rendered in groups, so every pairing is legal.
   const season = useCurrentSeasonId() ?? null;
-  const itemMove = useItemMove();
   const byId = new Map(contacts.map((c) => [c.id, c]));
   const drag = useListReorder(contacts, api.contacts.reorder, undefined, (id) => {
     const c = byId.get(id);
@@ -137,22 +135,10 @@ export function ContactList({
               </div>
               <div className={HOVER_ACTIONS}>
                 <ColorSwatchPicker value={c.color} onChange={(color) => setColor(c, color)} />
-                {itemMove && (
-                  <Btn
-                    variant="ghost"
-                    title="Verschieben nach …"
-                    data-move-row
-                    onClick={() =>
-                      itemMove({ what: { kind: 'contact', id: c.id }, page_id: c.page_id, bereich_key: target.bereich_key, label: c.name })
-                    }
-                  >
-                    <MoveIcon className="h-4 w-4" />
-                  </Btn>
-                )}
+                <RowMoveButton req={{ what: { kind: 'contact', id: c.id }, page_id: c.page_id, bereich_key: target.bereich_key, label: c.name }} />
                 <Btn variant="ghost" title="Bearbeiten" onClick={() => setEditing(c)}>
                   <PencilIcon className="h-4 w-4" />
                 </Btn>
-                <SeasonTransferButton size="md" target={{ kind: 'contact', id: c.id, pageId: c.page_id, label: c.name }} />
                 <Btn
                   variant="danger"
                   title="Löschen"

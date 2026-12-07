@@ -26,6 +26,7 @@ import { ColorSwatchPicker } from '../ColorSwatchPicker';
 import { InlineInput } from '../InlineInput';
 import { InlineNotes } from '../InlineNotes';
 import { PillSelect } from '../PillSelect';
+import { TRANSFERABLE_BEREICHE } from '../season/TransferDialog';
 import { Btn, LoadError, Spinner } from '../ui';
 import { EditCtx, ItemMoveCtx, type ItemMoveRequest } from './arrangeCtx';
 import { AdoptTemplateDialog, MenuItem, MenuSeparator, Panel, RemoveBereichDialog } from './ArrangeDialogs';
@@ -108,6 +109,10 @@ export function PageView({
     commit: (next, label) => void write(pageId, next, label),
     remove: (key) => void startRemove(key),
     moveTo: (key) => setPick({ kind: 'move-bereich', pageId, key }),
+    season: (b) =>
+      TRANSFERABLE_BEREICHE.includes(b.kind)
+        ? { kind: 'bereich', pageId, key: b.key, title: bereichTitle(b, types), bereichKind: b.kind }
+        : null,
   });
   const { editing, setEditing } = arranger;
   // A narrow window derives its columns from the 12 stored ones; arranging needs the real grid.

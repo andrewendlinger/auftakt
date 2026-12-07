@@ -17,7 +17,7 @@ import {
   type TransferOutcome,
 } from '../../hooks';
 import { Modal } from '../fields';
-import { Btn, IconButton, Spinner } from '../ui';
+import { Btn, Spinner } from '../ui';
 import { pageHref, TypeIcon } from '../page/atoms';
 import { Check, DialogSection, Notice, PageTreePicker } from './parts';
 
@@ -76,34 +76,6 @@ export function TransferHost() {
 export function useHasOtherSeasons(): boolean {
   const { data } = useSeasons();
   return (data?.seasons.length ?? 0) > 1;
-}
-
-/** The row button of a task, Termin, contact or link. */
-export function SeasonTransferButton({ target, size = 'sm' }: { target: TransferTarget; size?: 'sm' | 'md' }) {
-  const term = useSeasonTerm();
-  if (!useHasOtherSeasons()) return null;
-  return (
-    <IconButton
-      size={size}
-      title={`In andere ${term.singular} kopieren oder verschieben…`}
-      aria-label={`In andere ${term.singular} kopieren oder verschieben`}
-      data-season-transfer
-      onClick={() => openTransfer(target)}
-    >
-      <SeasonIcon className="h-4 w-4" />
-    </IconButton>
-  );
-}
-
-/** A calendar sheet with an arrow out — „into another season". */
-export function SeasonIcon({ className = 'h-4 w-4' }: { className?: string }) {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden>
-      <path d="M12 21H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v5" />
-      <path d="M4 10h16M8 3v4M16 3v4" />
-      <path d="M15 18h6M18 15l3 3-3 3" />
-    </svg>
-  );
 }
 
 /** The page in `dst` named like `pageId` in `src` and of its type — where an item or Bereich most likely belongs. */
@@ -455,24 +427,4 @@ async function createdNames(season: ID, typeIds: readonly ID[], columnIds: reado
     // The transfer stands either way; the toast just says less.
     return '';
   }
-}
-
-/** The Bereich header's „nach Saison …", shown on hover — only for a Bereich that holds rows. */
-export function BereichTransferButton({ pageId, b, title }: { pageId: ID | null; b: { key: string; kind: BereichKind }; title: string }) {
-  const term = useSeasonTerm();
-  const others = useHasOtherSeasons();
-  if (pageId === null || !others || !TRANSFERABLE_BEREICHE.includes(b.kind)) return null;
-  return (
-    <IconButton
-      size="sm"
-      title={`Bereich in andere ${term.singular} kopieren oder verschieben…`}
-      aria-label={`Bereich „${title}“ in andere ${term.singular} kopieren oder verschieben`}
-      data-bereich-transfer={b.key}
-      // Zero-width until wanted, not just invisible: a narrow Bereich's title needs the room.
-      className="w-0! overflow-hidden opacity-0 group-hover/frame:w-7! group-hover/frame:opacity-100 focus-visible:w-7! focus-visible:opacity-100"
-      onClick={() => openTransfer({ kind: 'bereich', pageId, key: b.key, title, bereichKind: b.kind })}
-    >
-      <SeasonIcon className="h-4 w-4" />
-    </IconButton>
-  );
 }

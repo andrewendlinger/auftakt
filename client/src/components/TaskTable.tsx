@@ -35,8 +35,8 @@ import { Markdown } from './Markdown';
 import { caretPointIn, RichTextEditor, type CaretPoint } from './RichTextEditor';
 import { ColorSwatchPicker } from './ColorSwatchPicker';
 import { CHILD_BAND, TREE, TreeGutterCell, spineColorFor } from './TaskTreeGutter';
-import { MoveIcon, PlusIcon, TrashIcon } from './icons';
-import { useItemMove } from './page/arrangeCtx';
+import { PlusIcon, TrashIcon } from './icons';
+import type { ItemMoveRequest } from './page/arrangeCtx';
 import { PillSelect } from './PillSelect';
 import { InlineInput } from './InlineInput';
 import { EmptyState, Btn, DragHandle, IconButton } from './ui';
@@ -52,7 +52,7 @@ import {
   useUndoablePatch,
   resourceUndo,
 } from '../hooks';
-import { SeasonTransferButton } from './season/TransferDialog';
+import { RowMoveButton } from './page/MovePickers';
 
 /** Shared modern inline-edit input style (soft border, focus ring). */
 const INLINE_INPUT =
@@ -156,8 +156,8 @@ interface TaskTableApi {
   startSubtask: (id: number) => void;
   /** A marker after the title — the page chip of a row rolled up from another page. */
   titleAside?: (task: Task) => ReactNode;
-  /** „Verschieben nach …" — absent outside a page view. */
-  requestMove?: (task: Task) => void;
+  /** What a row's move button moves: the row, in the list it shows in here. */
+  moveRequest: (task: Task) => ItemMoveRequest;
 }
 
 const TaskTableCtx = createContext<TaskTableApi | null>(null);
@@ -295,7 +295,6 @@ export function TaskTable({
   const undoablePatch = useUndoablePatch();
   const sortRules = useTaskSortRules();
   const season = useCurrentSeasonId() ?? null;
-  const itemMove = useItemMove();
   const [sort, setSort] = useState<SortState>(null);
   // Effective ordering: a header click (`sort`) is a temporary single-key override; otherwise
   // follow the configured automatic hierarchy from Settings (empty → leave server order).
@@ -576,17 +575,13 @@ export function TaskTable({
     toggleExpand,
     startSubtask,
     titleAside,
-    requestMove:
-      itemMove && target
-        ? (t) =>
-            itemMove({
-              what: { kind: 'task', id: t.id },
-              page_id: t.page_id,
-              bereich_key: t.page_id === target.page_id ? target.bereich_key : t.bereich_key,
-              label: t.title,
-              sub: t.parent_id !== null,
-            })
-        : undefined,
+    moveRequest: (t) => ({
+      what: { kind: 'task', id: t.id },
+      page_id: t.page_id,
+      bereich_key: target && t.page_id === target.page_id ? target.bereich_key : t.bereich_key,
+      label: t.title,
+      sub: t.parent_id !== null,
+    }),
   };
 
   // The rendered rows: the sorted tree flattened depth-first, minus whatever is folded away.
@@ -936,16 +931,11 @@ function ActionsCell({ row }: TaskCellProps) {
           <PlusIcon className="h-4 w-4" />
         </IconButton>
       )}
-      {api.requestMove && (
-        <IconButton size="sm" title="Verschieben nach …" aria-label="Verschieben nach …" data-move-row onClick={() => api.requestMove?.(task)}>
-          <MoveIcon className="h-4 w-4" />
-        </IconButton>
-      )}
+      <RowMoveButton dense req={api.moveRequest(task)} />
       <ColorSwatchPicker
         value={task.color}
         onChange={(color) => api.commit(task, { color }, 'Farbänderung')}
       />
-      <SeasonTransferButton target={{ kind: 'task', id: task.id, pageId: task.page_id, label: task.title }} />
       <IconButton variant="danger" size="sm" title="Löschen" onClick={() => api.requestDelete(task)}>
         <TrashIcon className="h-4 w-4" />
       </IconButton>

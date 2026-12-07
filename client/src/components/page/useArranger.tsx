@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Bereich, BereichKind, PageType } from '../../api/types';
+import type { TransferTarget } from '../season/TransferDialog';
 import { addToGroup, addTop, findKey, freeColumn, freshKey, KIND_SIZE, layoutKeys, newBereich, patchBereich, rerank } from '../../lib/arrange';
 import { topModalDepth } from '../fields';
 import type { EditCtxValue } from './arrangeCtx';
@@ -18,6 +19,7 @@ export function useArranger({
   commit,
   remove,
   moveTo,
+  season,
 }: {
   layout: Bereich[];
   types: readonly PageType[];
@@ -25,6 +27,8 @@ export function useArranger({
   remove: (key: string) => void;
   /** A page's Bereich onto another page; absent for a template. */
   moveTo?: (key: string) => void;
+  /** What a page's Bereich sends to another season; absent for a template. */
+  season?: (b: Bereich) => TransferTarget | null;
 }): {
   editing: boolean;
   setEditing: (v: boolean) => void;
@@ -116,6 +120,7 @@ export function useArranger({
                 }
               : undefined
           }
+          season={season?.(open)}
           onRemove={() => {
             setSettings(null);
             remove(open.key);

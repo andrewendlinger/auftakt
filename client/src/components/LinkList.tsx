@@ -10,8 +10,7 @@ import type { ItemTarget } from './EventEditor';
 import { withAlpha } from '../lib/colors';
 import { normalizeUrl } from '../lib/url';
 import { ColorSwatchPicker } from './ColorSwatchPicker';
-import { MoveIcon, PencilIcon, TrashIcon } from './icons';
-import { useItemMove } from './page/arrangeCtx';
+import { PencilIcon, TrashIcon } from './icons';
 import {
   useCurrentSeasonId,
   useInvalidateAll,
@@ -20,7 +19,7 @@ import {
   useUndoablePatch,
   resourceUndo,
 } from '../hooks';
-import { SeasonTransferButton } from './season/TransferDialog';
+import { RowMoveButton } from './page/MovePickers';
 
 /** Rolled-up rows past this collapse behind „alle N anzeigen". */
 const PREVIEW_ROWS = 8;
@@ -117,7 +116,6 @@ export function LinkList({
   // why that leaves the other groups where they are.
   const byId = new Map(links.map((l) => [l.id, l]));
   const season = useCurrentSeasonId() ?? null;
-  const itemMove = useItemMove();
   const drag = useListReorder(
     links,
     api.links.reorder,
@@ -179,20 +177,10 @@ export function LinkList({
       actions={
         <>
           <ColorSwatchPicker value={l.color} onChange={(color) => setColor(l, color)} />
-          {itemMove && (
-            <Btn
-              variant="ghost"
-              title="Verschieben nach …"
-              data-move-row
-              onClick={() => itemMove({ what: { kind: 'link', id: l.id }, page_id: l.page_id, bereich_key: target.bereich_key, label: l.label })}
-            >
-              <MoveIcon className="h-4 w-4" />
-            </Btn>
-          )}
+          <RowMoveButton req={{ what: { kind: 'link', id: l.id }, page_id: l.page_id, bereich_key: target.bereich_key, label: l.label }} />
           <Btn variant="ghost" title="Bearbeiten" onClick={() => setEditing(l)}>
             <PencilIcon className="h-4 w-4" />
           </Btn>
-          <SeasonTransferButton size="md" target={{ kind: 'link', id: l.id, pageId: l.page_id, label: l.label }} />
           <Btn
             variant="danger"
             title="Löschen"

@@ -7,12 +7,11 @@ import { contrastText } from '../lib/colors';
 import { formatEventWhen, parseLocal, weekdayShort } from '../lib/dates';
 import { useFitCount } from '../lib/fitCount';
 import { Markdown } from './Markdown';
-import { CopyIcon, MoveIcon, PencilIcon, TrashIcon } from './icons';
+import { CopyIcon, PencilIcon, TrashIcon } from './icons';
 import { useCurrentSeasonId, useErrorToast, useInvalidateAll, useUndoableDelete, resourceUndo } from '../hooks';
 import { useDragReorder } from '../lib/dragReorder';
-import { useItemMove } from './page/arrangeCtx';
 import { useUndo } from './UndoProvider';
-import { SeasonTransferButton } from './season/TransferDialog';
+import { RowMoveButton } from './page/MovePickers';
 
 /** Rows past this collapse behind „alle N anzeigen" — a roll-up over a whole festival is long. */
 const PREVIEW_ROWS = 8;
@@ -74,7 +73,6 @@ export function EventList({
   const fit = useFitCount<HTMLUListElement>(PREVIEW_ROWS, cappable && !expanded);
   const shown = rows.slice(0, fit.limit);
   const season = useCurrentSeasonId() ?? null;
-  const itemMove = useItemMove();
   const byId = new Map(events.map((e) => [e.id, e]));
   // Termine sort by date, so the ⠿ only carries a row away — onto another Bereich or a page.
   const drag = useDragReorder<number>({
@@ -151,16 +149,7 @@ export function EventList({
         </div>
         {mine && (
           <div className={HOVER_ACTIONS}>
-            {itemMove && (
-              <Btn
-                variant="ghost"
-                title="Verschieben nach …"
-                data-move-row
-                onClick={() => itemMove({ what: { kind: 'event', id: ev.id }, page_id: ev.page_id, bereich_key: target.bereich_key, label: ev.title })}
-              >
-                <MoveIcon className="h-4 w-4" />
-              </Btn>
-            )}
+            <RowMoveButton req={{ what: { kind: 'event', id: ev.id }, page_id: ev.page_id, bereich_key: target.bereich_key, label: ev.title }} />
             <Btn variant="ghost" title="Bearbeiten" onClick={() => setEditing(mine)}>
               <PencilIcon className="h-4 w-4" />
             </Btn>
@@ -198,7 +187,6 @@ export function EventList({
             >
               <CopyIcon className="h-4 w-4" />
             </Btn>
-            <SeasonTransferButton size="md" target={{ kind: 'event', id: ev.id, pageId: ev.page_id, label: ev.title }} />
             <Btn
               variant="danger"
               title="Löschen"
