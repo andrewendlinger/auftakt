@@ -2046,6 +2046,56 @@ try {
     const missing = await req('POST', '/transfer', { what: { kind: 'task', id: done.id }, to: { season: T.id, page_id: 99_999 }, mode: 'copy' });
     check('a target page the other season does not have is refused', missing.status === 400, String(missing.status));
 
+    // 5. The read side over what crossed: the target's reading order, its roll-ups, print and
+    // export, and the source's Papierkorb. Reading order is `treeIndex().walk`, which the print
+    // sheets follow page for page.
+    const walkOf = async (id, headers) => (await ok('GET', `/print/${id}?unterseiten=1`, undefined, headers)).sheets.map((sh) => `${sh.depth}:${sh.page.name}`);
+    const lese1 = await artistPage('Lese-1');
+    const lese1a = await projectPage(lese1.id, 'Lese-1a');
+    const lese2 = await artistPage('Lese-2');
+    const lese2a = await projectPage(lese2.id, 'Lese-2a');
+    const reading = await ok('POST', '/seasons', { label: 'Lese-Saison', pages_from: { season: 1, page_ids: [lese2a.id, lese2.id, lese1a.id] } });
+    const R = { 'x-auftakt-season': String(reading.id) };
+    const readingRoot = (await ok('GET', '/pages', undefined, R)).find((p) => p.parent_id === null);
+    const readingWalk = (await walkOf(readingRoot.id, R)).slice(1);
+    check('Neue Saison keeps the reading order of the picked pages, re-homed ones included', JSON.stringify(readingWalk) === JSON.stringify(['1:Lese-1a', '1:Lese-2', '2:Lese-2a']), readingWalk.join(', '));
+
+    const wander = await artistPage('Wander-Künstler');
+    const w1 = await projectPage(wander.id, 'Wander-1');
+    const w2 = await projectPage(wander.id, 'Wander-2');
+    const w1Task = await ok('POST', '/tasks', { page_id: w1.id, title: 'Wander-Aufgabe', status: 'active', due_date: '2026-09-23', custom_values: { [budget.id]: 'hoch' } });
+    const wanderMove = await ok('POST', '/transfer', { what: { kind: 'page', id: wander.id }, to: { season: T.id, page_id: tRoot.id, index: 0 }, mode: 'move' });
+    const targetWalk = await walkOf(tRoot.id, H);
+    check('a page moved in at index 0 leads the target’s reading order, its subtree in order', JSON.stringify(targetWalk.slice(1, 4)) === JSON.stringify(['1:Wander-Künstler', '2:Wander-1', '2:Wander-2']), targetWalk.join(', '));
+    const rolled = await ok('GET', `/tasks?page_id=${wanderMove.id}&below=1`, undefined, H);
+    check('…and its tasks are in the moved page’s roll-up there', rolled.some((t) => t.title === 'Wander-Aufgabe'), JSON.stringify(rolled.map((t) => t.title)));
+    const tail = await ok('POST', '/transfer', { what: { kind: 'page', id: lese1.id }, to: { season: T.id, page_id: tRoot.id }, mode: 'copy' });
+    const tailWalk = (await walkOf(tRoot.id, H)).filter((x) => x.startsWith('1:'));
+    check('a page copied in without an index lands last among the target’s pages', tailWalk.at(-1) === '1:Lese-1' && tail.id > 0, tailWalk.join(', '));
+
+    const [exportHead, ...exportRows] = await sheetOf(`?season=${T.id}&page_id=${wanderMove.id}&below=1`);
+    const exported = exportRows.find((r) => r[0] === 'Wander-Aufgabe');
+    const col = (name) => exportHead.indexOf(name);
+    check('the target’s export carries a moved task with its page path', !!exported && exported[col('Act')] === 'Wander-Künstler' && exported[col('Projekt')] === 'Wander-1', `${exportHead.join(', ')} | ${exported?.join(', ')}`);
+    check('…and its custom value in the target’s column', !!exported && exported[col('Budget')] === 'hoch', exported?.join(', '));
+    const clubAgain = await ok('POST', '/pages', { type_id: club.id, parent_id: ROOT, name: 'Export-Club' });
+    await ok('POST', '/transfer', { what: { kind: 'page', id: clubAgain.id }, to: { season: T.id }, mode: 'move' });
+    const clubHead = (await sheetOf(`?season=${T.id}`))[0];
+    check('a type created by a transfer is a page column of the target’s export', clubHead.includes('Club'), clubHead.join(', '));
+
+    const listed = (await ok('GET', '/deleted')).find((b) => b.reason === 'moved-out' && b.root.table === 'pages' && b.root.id === wander.id);
+    check('the Papierkorb names a moved-out page by its name and type', listed?.root.label === 'Wander-Künstler' && listed?.root.page_type === 'kuenstler' && listed?.counts.page === 3 && listed?.counts.task === 1, JSON.stringify(listed));
+    check('…and its note the season it went to', listed?.note?.moved_to?.label === 'Transfer-Zielsaison' && listed?.purge_at !== null, JSON.stringify(listed?.note));
+    const bereichListed = (await ok('GET', '/deleted')).find((b) => b.id === bereichBatch?.id);
+    check('a moved-out Bereich is listed with its page', bereichListed?.root.table === 'bereich' && bereichListed?.root.page?.id === project.id, JSON.stringify(bereichListed?.root));
+    // Restoring a moved-out batch by hand is allowed: the content is then in both seasons — a
+    // duplicate, never a loss.
+    const restored = await req('POST', `/trash/${listed?.id}/restore`);
+    check('a moved-out batch restores from the Papierkorb', restored.status === 200 && (await ok('GET', `/tasks/${w1Task.id}`)).deleted_at === null, `${restored.status} ${JSON.stringify(restored.body)}`);
+    check('…and the target keeps its copy', (await ok('GET', '/pages', undefined, H)).some((p) => p.id === wanderMove.id));
+    const afterRestore = await req('POST', `/transfer/${wanderMove.token}/undo`);
+    check('…after which the move’s undo is refused (409)', afterRestore.status === 409, String(afterRestore.status));
+
     const tdb = openDb(targetFile, { readonly: true });
     check('no foreign key dangles in the target season', tdb.prepare('PRAGMA foreign_key_check').all().length === 0);
     tdb.close();

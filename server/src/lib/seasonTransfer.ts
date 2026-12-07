@@ -11,7 +11,7 @@ import {
   holdings,
   layoutOf,
   livePage,
-  liveSubtree,
+  treeIndex,
   writeLayout,
   type ItemTable,
 } from './pages';
@@ -158,11 +158,25 @@ function notizTitles(db: Database, pageId: number): Map<string, string> {
   return out;
 }
 
+/** The live home subtree in reading order: depth-first, siblings in their order. */
+function readingOrder(db: Database, id: number): number[] {
+  const tree = treeIndex(db);
+  const out: number[] = [];
+  const visit = (p: number): void => {
+    out.push(p);
+    for (const c of tree.children(p)) visit(c);
+  };
+  visit(id);
+  return out;
+}
+
 /**
  * Pages into the target: each under the copy of its nearest carried ancestor, else under `topId`
  * — a page picked without its parent lands directly there („→ direkt unter dem Festival"). `ids`
- * come parents first. References only where both ends came. A copy takes texts, contacts, links
- * and open tasks as `include` says and never Termine; a move takes every live row on them.
+ * come in reading order (`readingOrder`): a page under its own parent's copy keeps its sort order,
+ * a re-homed one is appended, so the target reads in the source's order. References only where
+ * both ends came. A copy takes texts, contacts, links and open tasks as `include` says and never
+ * Termine; a move takes every live row on them.
  */
 function carryPages(
   m: SeasonMatcher,
@@ -180,7 +194,7 @@ function carryPages(
     let anc = row.parent_id as number | null;
     while (anc !== null && !map.has(anc)) anc = (parentOf.get(anc) as { parent_id: number | null } | undefined)?.parent_id ?? null;
     const parent = anc === null ? topId : map.get(anc)!;
-    const sort = anc === null ? (last.get(topId) as { n: number }).n : Number(row.sort_order);
+    const sort = anc !== null && anc === row.parent_id ? Number(row.sort_order) : (last.get(parent) as { n: number }).n;
     const neu = carry(m, 'pages', row, { parent_id: parent, sort_order: sort, ...(copy && !include.texts ? { notes: null } : {}) }, !copy);
     journal?.created('pages', neu);
     map.set(old, neu);
@@ -303,7 +317,7 @@ export function transferAcross(src: Database, srcSeason: Season, what: What, to:
     let source: { table: string; id: number; note: Record<string, unknown> };
 
     if (what.kind === 'page') {
-      const ids = copy && !include.subpages ? [what.id] : liveSubtree(src, what.id);
+      const ids = copy && !include.subpages ? [what.id] : readingOrder(src, what.id);
       const r = carryPages(m, journal, ids, targetId, copy, include);
       if (to.index !== null) placeAt(dst, r.map.get(what.id)!, targetId, to.index);
       carried = r.carried;
@@ -408,7 +422,7 @@ export function copySeasonData(targetId: number, opts: SeasonCopyOptions): { pag
   if (!opts.pagesFrom) return { pages: 0, created_types: [] };
   const src = seasonDb(needSeason(opts.pagesFrom.season));
   const picked = new Set(opts.pagesFrom.pageIds);
-  const ids = liveSubtree(src, rootOf(src)).filter((id) => picked.has(id) && id !== rootOf(src));
+  const ids = readingOrder(src, rootOf(src)).filter((id) => picked.has(id) && id !== rootOf(src));
   const m = new SeasonMatcher(src, dst);
   const include = opts.pagesFrom.include;
   transaction(dst, () => carryPages(m, null, ids, rootOf(dst), true, include))();
