@@ -894,6 +894,8 @@ function verify(db: Database, expect: Expect): void {
     'SELECT COUNT(*) AS n FROM tasks c JOIN tasks p ON p.id = c.parent_id WHERE c.page_id <> p.page_id OR c.bereich_key IS NOT p.bereich_key',
   );
   if (subtaskOff) fail.push(`${subtaskOff} Unteraufgaben nicht auf der Seite ihrer Aufgabe`);
+  const tooDeep = n('SELECT COUNT(*) AS n FROM tasks c JOIN tasks p ON p.id = c.parent_id WHERE p.parent_id IS NOT NULL');
+  if (tooDeep) fail.push(`${tooDeep} Unteraufgaben tiefer als eine Ebene`);
   const unbatched =
     ['pages', 'texts', ...ITEM_TABLES].reduce((s, t) => s + n(`SELECT COUNT(*) AS n FROM ${t} WHERE deleted_at IS NOT NULL AND del_batch IS NULL`), 0) +
     n("SELECT COUNT(*) AS n FROM custom_columns WHERE deleted_at IS NOT NULL AND kind = 'custom' AND del_batch IS NULL");

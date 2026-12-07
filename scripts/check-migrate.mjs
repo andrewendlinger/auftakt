@@ -993,6 +993,55 @@ console.log('\n── 15. The Projekt text slot');
   db.close();
 }
 
+/* ---------- 16. deep subtask trees ---------- */
+
+// The v1 chain lifts every task deeper than one level to its tree's root (SRV-11); generation 2
+// holds two levels. A three- and a four-level tree, the third level of the latter trashed, the
+// levels on different owners.
+console.log('\n── 16. Deep subtask trees');
+{
+  const file = freshFile('deep.db');
+  {
+    const raw = lib.openDb(file);
+    raw.exec(`
+      INSERT INTO tasks (id, artist_id, project_id, title, custom_values, parent_id, deleted_at) VALUES
+        (40, NULL, 1, 'Ebene 1', '{}', NULL, NULL),
+        (41, NULL, 1, 'Ebene 2', '{}', 40, NULL),
+        (42, NULL, 3, 'Ebene 3', '{}', 41, '${OLD_TRASH}'),
+        (43, 2, NULL, 'Ebene 4', '{}', 42, NULL),
+        (50, 1, NULL, 'Baum 2', '{}', NULL, NULL),
+        (51, 1, NULL, 'Ebene 2', '{}', 50, NULL),
+        (52, NULL, 5, 'Ebene 3', '{}', 51, NULL);
+    `);
+    raw.close();
+  }
+  /** @type {any} */
+  let opened = null;
+  try {
+    opened = openV2(file);
+  } catch (e) {
+    check('a season with deep subtask trees converts', false, e.message);
+  }
+  if (opened) {
+    const { db } = opened;
+    const task = (id) => one(db, 'SELECT * FROM tasks WHERE id = ?', id);
+    const ids = [40, 41, 42, 43, 50, 51, 52];
+    check('nothing lost: every row there, the trashed one trashed, the rest live',
+      ids.every((id) => task(id)) && ids.filter((id) => task(id).deleted_at !== null).join() === '42', json(ids.map((id) => task(id)?.deleted_at ?? null)));
+    check('exactly two levels: no subtask of a subtask', n(db, 'SELECT COUNT(*) AS n FROM tasks c JOIN tasks p ON p.id = c.parent_id WHERE p.parent_id IS NOT NULL') === 0);
+    check('every deeper task hangs off its tree\'s root', json([41, 42, 43, 51, 52].map((id) => task(id).parent_id)) === json([40, 40, 40, 50, 50]),
+      json([41, 42, 43, 51, 52].map((id) => task(id).parent_id)));
+    const anna = one(db, "SELECT id FROM pages WHERE origin = 'artist:1'").id;
+    check('…on its root\'s page and Bereich key',
+      [41, 42, 43].every((id) => task(id).page_id === 1) && [51, 52].every((id) => task(id).page_id === anna)
+        && [41, 42, 43, 51, 52].every((id) => task(id).bereich_key === task(task(id).parent_id).bereich_key));
+    const b = one(db, 'SELECT * FROM trash_batches WHERE id = ?', task(42).del_batch);
+    check('the trashed middle level is its own batch; the level below it, live in v1, stays live',
+      b?.root_table === 'tasks' && b?.root_id === 42 && task(42).deleted_at === OLD_TRASH && task(43).deleted_at === null && task(43).del_batch === null);
+    db.close();
+  }
+}
+
 rmSync(tmp, { recursive: true, force: true });
 console.log(`\n${count.failures ? `✗ ${count.failures} von ${count.checks} Prüfungen fehlgeschlagen` : `✓ alle ${count.checks} Prüfungen ok`}`);
 process.exit(count.failures ? 1 : 0);
