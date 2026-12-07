@@ -102,8 +102,9 @@ export function Toggle({
       className="inline-flex shrink-0 items-center gap-1.5 rounded-full py-0.5 pl-0.5 pr-1.5 text-[11px] font-medium text-neutral-500 transition hover:bg-neutral-100 hover:text-neutral-800"
     >
       <span className={`relative inline-block h-3.5 w-6 rounded-full transition ${on ? 'bg-neutral-800' : 'bg-neutral-300'}`}>
+        {/* `left` only: `transition-all` also transitions `visibility` when the boot unhides #root (check:boot B). */}
         <span
-          className={`absolute top-0.5 h-2.5 w-2.5 rounded-full bg-white shadow transition-all ${on ? 'left-3' : 'left-0.5'}`}
+          className={`absolute top-0.5 h-2.5 w-2.5 rounded-full bg-white shadow transition-[left] ${on ? 'left-3' : 'left-0.5'}`}
         />
       </span>
       {label}
