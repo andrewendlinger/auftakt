@@ -5,8 +5,9 @@
  * There are two kinds of entry. Most are **fixtures the prologue built**: the seasons each area
  * works in, taken before anything has written so that no area starts from another's leftovers,
  * and the two browser handles. A handful are **helpers one area built and a later one reuses** —
- * handed over explicitly, with an `Object.assign` at the foot of the file that owns them, and the
- * only backwards-facing coupling between the scenario files.
+ * handed over explicitly, with an `Object.assign` right after the helper's definition in the file
+ * that owns it — so a case that throws further down still hands it over — and the only
+ * backwards-facing coupling between the scenario files.
  *
  * A *clone* is the demo season as seeded, ids and all — including its Papierkorb, its archive and
  * its orphan subtask, which a v1 copy left behind (docs/VERIFYING.md, „A fixture season is a
