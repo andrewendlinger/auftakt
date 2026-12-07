@@ -83,6 +83,23 @@ adopt(
   }),
 );
 
+/** Live pages below the root: the root exists in every season, so it proves nothing. */
+const CONTENT = 'parent_id IS NOT NULL AND deleted_at IS NULL';
+
+/**
+ * Hang one Künstler page under a season's root, on disk — the page routes come with M3-B.
+ * @param {string} file
+ * @param {string} name
+ */
+function plantPage(file, name) {
+  const db = openDb(file);
+  db.prepare(
+    `INSERT INTO pages (type_id, parent_id, name)
+     VALUES ((SELECT id FROM page_types WHERE key = 'kuenstler'), (SELECT id FROM pages WHERE parent_id IS NULL), ?)`,
+  ).run(name);
+  db.close();
+}
+
 /** Count rows in a snapshot on disk — the whole point is that copies are not empty. */
 function rows(path, table, where = '') {
   const db = openDb(path, { readonly: true });
@@ -100,15 +117,14 @@ await waitUntil(() => fetch(api('health')).then((r) => r.ok), {
 });
 console.log('\nBackup & Import\n');
 
-// --- fixtures: two seasons, both with data, the active one written via the API ---
+// --- fixtures: two seasons, both with data, the active one's last write via the API ---
 await post('backup/dir', { dir: backupDir });
-await post('artists', { name: 'Aktive Saison Künstlerin' });
+plantPage(join(dataDir, 'auftakt.db'), 'Aktive Saison Künstlerin');
+// Through the server's own connection, so it sits in the WAL when the backup runs.
+const MARKER = [{ value: 'wal', label: 'Aktive Saison', color: '#e2e8f0' }];
+await request(api('settings'), { method: 'PATCH', body: { link_categories: MARKER } });
 const second = (await post('seasons', { label: 'Zweite Saison' })).body;
-{
-  const db = openDb(join(dataDir, second.file));
-  db.prepare('INSERT INTO artists (name) VALUES (?)').run('Zweite Saison Künstler');
-  db.close();
-}
+plantPage(join(dataDir, second.file), 'Zweite Saison Künstler');
 
 // A hand-installed announcement (WP-63): it lives only in `seasons.json`, written by no route, so
 // its survival in backups is asserted here. Written directly, the way the real one is.
@@ -128,8 +144,12 @@ check('restore point holds seasons.json', existsSync(join(point, 'seasons.json')
 const seasons = /** @type {any} */ (await (await fetch(api('seasons'))).json()).seasons;
 check('restore point holds every season', seasons.every((s) => existsSync(join(point, s.file))), `${seasons.length} Saisons`);
 for (const s of seasons) {
-  const n = rows(join(point, s.file), 'artists');
-  check(`  ${s.file} contains rows (WAL captured)`, n > 0, `${n} artists`);
+  const n = rows(join(point, s.file), 'pages', CONTENT);
+  check(`  ${s.file} contains rows`, n > 0, `${n} pages`);
+}
+{
+  const n = rows(join(point, 'auftakt.db'), 'settings', `key = 'link_categories' AND value = '${JSON.stringify(MARKER)}'`);
+  check('  the active season\'s last API write is in its copy (WAL captured)', n === 1, `${n}`);
 }
 
 // The registry copy must be the registry, not just a file of that name: the landing content,
@@ -264,12 +284,12 @@ const foreign = join(workDir, 'foreign.db');
 const foreignCheck = await post('backup/import/check', { path: foreign });
 check('a non-Auftakt SQLite file is rejected', foreignCheck.body.ok === false, foreignCheck.body.error);
 
-const before = rows(join(dataDir, seasons.find((s) => s.id === 1).file), 'artists');
+const before = rows(join(dataDir, seasons.find((s) => s.id === 1).file), 'pages', CONTENT);
 const rejected = await post('backup/import', { path: foreign });
 check('rejected import returns an error', rejected.status === 400, rejected.body.error);
 check(
   'rejected import leaves the database untouched',
-  rows(join(dataDir, seasons.find((s) => s.id === 1).file), 'artists') === before,
+  rows(join(dataDir, seasons.find((s) => s.id === 1).file), 'pages', CONTENT) === before,
 );
 
 // --- [2a] a real import replaces the data instead of corrupting it ---
@@ -285,15 +305,25 @@ const incoming = join(workDir, 'incoming.db');
     .map((r) => r.sql)
     .join(';\n');
   db.exec(schema);
-  const ins = db.prepare('INSERT INTO artists (name, notes) VALUES (?, ?)');
+  // The page types and the root come from the live season; the 2000 pages hang under that root.
+  db.prepare('ATTACH DATABASE ? AS live').run(join(dataDir, seasons[0].file));
+  db.exec('INSERT INTO page_types SELECT * FROM live.page_types; INSERT INTO pages SELECT * FROM live.pages WHERE parent_id IS NULL;');
+  db.exec('DETACH DATABASE live');
+  const ins = db.prepare(
+    `INSERT INTO pages (type_id, parent_id, name, notes)
+     VALUES ((SELECT id FROM page_types WHERE key = 'kuenstler'), (SELECT id FROM pages WHERE parent_id IS NULL), ?, ?)`,
+  );
   // One transaction, not 2000 commits with an fsync each: on a slow CI disk those took 6.5 s.
   db.exec('BEGIN');
   for (let i = 0; i < 2000; i++) ins.run(`Importiert ${i}`, 'x'.repeat(300));
   db.exec('COMMIT');
-  // One long-expired soft-deleted row (see [2c]); marked rather than added, so 2000 still holds.
-  db.prepare(`UPDATE artists SET deleted_at = datetime('now', 'localtime', '-60 days') WHERE name = ?`).run(
-    'Importiert 0',
-  );
+  // One long-expired page in the trash (see [2c]); marked rather than added, so 2000 still holds.
+  const batch = db.prepare(
+    `INSERT INTO trash_batches (at, root_table, root_id) VALUES (datetime('now', 'localtime', '-60 days'), 'pages', 0)`,
+  ).run().lastInsertRowid;
+  db.prepare(
+    `UPDATE pages SET deleted_at = datetime('now', 'localtime', '-60 days'), del_batch = ? WHERE name = ?`,
+  ).run(batch, 'Importiert 0');
   db.close();
 }
 
@@ -302,8 +332,8 @@ check('import succeeds', imported.status === 200, imported.body.error ?? '');
 check('pre-import backup was written', existsSync(imported.body.backup ?? ''), imported.body.backup);
 check(
   'pre-import backup is NOT empty (the old bug)',
-  existsSync(imported.body.backup) && rows(imported.body.backup, 'artists') === before,
-  existsSync(imported.body.backup ?? '') ? `${rows(imported.body.backup, 'artists')} artists` : 'fehlt',
+  existsSync(imported.body.backup) && rows(imported.body.backup, 'pages', CONTENT) === before,
+  existsSync(imported.body.backup ?? '') ? `${rows(imported.body.backup, 'pages', CONTENT)} pages` : 'fehlt',
 );
 
 const activePath = join(dataDir, seasons.find((s) => s.id === 1).file);
@@ -314,10 +344,10 @@ check('no stale -shm survives the import', !existsSync(`${activePath}-shm`));
 try {
   const db = openDb(activePath);
   const integrity = pragma(db, 'integrity_check')[0].integrity_check;
-  const n = db.prepare('SELECT COUNT(*) AS n FROM artists').get().n;
+  const n = db.prepare('SELECT COUNT(*) AS n FROM pages WHERE parent_id IS NOT NULL').get().n;
   db.close();
   check('reopens cleanly after import', integrity === 'ok', integrity);
-  check('reopened database holds the IMPORTED rows', n === 2000, `${n} artists`);
+  check('reopened database holds the IMPORTED rows', n === 2000, `${n} pages`);
 } catch (err) {
   check('reopens cleanly after import', false, err.message);
 }
@@ -353,11 +383,11 @@ check(
 // getDb() purges expired trash on a season's first request-context open (PR50-07), and the import
 // evicts the pooled handle — so the next request purged the rows a user imports an old backup to
 // recover. skipPurgeOnOpen disarms exactly that one open.
-await fetch(api('artists')); // the first request-context open of the imported file
+await fetch(api('settings')); // the first request-context open of the imported file
 check(
   'an import survives the first request with its trash intact',
-  rows(activePath, 'artists', 'deleted_at IS NOT NULL') === 1,
-  `${rows(activePath, 'artists', 'deleted_at IS NOT NULL')} im Papierkorb`,
+  rows(activePath, 'pages', 'deleted_at IS NOT NULL') === 1,
+  `${rows(activePath, 'pages', 'deleted_at IS NOT NULL')} im Papierkorb`,
 );
 
 // --- [2b] a failing copy must not destroy the live database (DBW-04) ---
@@ -373,7 +403,7 @@ if (process.platform === 'win32' || process.getuid?.() === 0) {
   // Likewise the announcement state (WP-63), or an import would replay every dismissed one.
   const feed = /** @type {any} */ (await (await fetch(api('announcements'))).json());
   check('an import leaves the announcement state alone', feed.version === '0.0.1', String(feed.version));
-  const intact = rows(activePath, 'artists');
+  const intact = rows(activePath, 'pages');
   chmodSync(dataDir, 0o500);
   let failed;
   try {
@@ -382,8 +412,8 @@ if (process.platform === 'win32' || process.getuid?.() === 0) {
     chmodSync(dataDir, 0o700);
   }
   check('a failing copy reports an error', failed.status === 400, failed.body.error);
-  const after = rows(activePath, 'artists');
-  check('a failing copy leaves the database intact', after === intact, `${after} artists`);
+  const after = rows(activePath, 'pages');
+  check('a failing copy leaves the database intact', after === intact, `${after} pages`);
   check('a failing copy leaves no staged file behind', !existsSync(`${activePath}.import-tmp`));
   try {
     const db = openDb(activePath);
@@ -413,8 +443,8 @@ if (process.platform === 'win32' || process.getuid?.() === 0) {
   );
   check(
     '…and holds the data it is supposed to rescue',
-    existsSync(rescued.body.backup ?? '') && rows(rescued.body.backup, 'artists') > 0,
-    existsSync(rescued.body.backup ?? '') ? `${rows(rescued.body.backup, 'artists')} artists` : 'fehlt',
+    existsSync(rescued.body.backup ?? '') && rows(rescued.body.backup, 'pages', CONTENT) > 0,
+    existsSync(rescued.body.backup ?? '') ? `${rows(rescued.body.backup, 'pages', CONTENT)} pages` : 'fehlt',
   );
   await post('backup/dir', { dir: backupDir }); // back to the real folder for what follows
 }
