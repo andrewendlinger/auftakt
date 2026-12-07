@@ -41,8 +41,17 @@ const here = dirname(fileURLToPath(import.meta.url));
  *
  * Safe as a plain statement despite ESM hoisting: db.ts reads AUFTAKT_DATA_DIR inside
  * dataDir(), never at import time.
+ *
+ * `AUFTAKT_DEMO_SLOT=<port>` builds `.demo-<port>` beside it instead — the browser gate's built
+ * mode, so runs on different ports never delete each other's data. Digits only, so the slot can
+ * name nothing but a sibling of `.demo`.
  */
-const DEMO_DIR = resolve(here, '../../.demo');
+const SLOT = process.env.AUFTAKT_DEMO_SLOT;
+if (SLOT !== undefined && !/^\d{2,5}$/.test(SLOT)) {
+  console.error(`AUFTAKT_DEMO_SLOT muss eine Portnummer sein, nicht „${SLOT}“`);
+  process.exit(1);
+}
+const DEMO_DIR = resolve(here, '../..', SLOT ? `.demo-${SLOT}` : '.demo');
 process.env.AUFTAKT_DATA_DIR = DEMO_DIR;
 
 /**
@@ -606,11 +615,10 @@ const TASKS: DemoTask[] = [
   { id: 9, project_id: 3, parent_id: 7, title: 'Anreise mit Management abstimmen', status: 'new' },
   { id: 10, project_id: 3, title: 'Setlist final freigeben', status: 'active', due_date: days(15) },
 
-  // Orphan: parent is soft-deleted, so the child must render flat with no connector.
-  // The pair survives indefinitely: once the parent crosses PURGE_AFTER_DAYS, purgeExpired()
-  // skips it precisely because this live child still references it (SDL-01). Only the archive
-  // page's "Endgültig löschen" — which counts and warns first — takes both.
-  { id: 11, project_id: 5, title: 'Gelöschter Elterntask', status: 'active', deleted_at: stamp(-2) },
+  // Orphan (F1): the parent is trashed alone and past PURGE_AFTER_DAYS, the child stays live and
+  // renders flat. purgeExpired() parks the parent because the child still references it (SDL-01),
+  // so its batch never expires; only „Endgültig löschen" takes both.
+  { id: 11, project_id: 5, title: 'Gelöschter Elterntask', status: 'active' },
   { id: 12, project_id: 5, parent_id: 11, title: 'Verwaiste Unteraufgabe', status: 'active' },
 
   { id: 13, project_id: 5, title: 'Sensorik im Foyer testen', status: 'active', priority: 'hoch', due_date: days(3) },
@@ -754,9 +762,9 @@ const TASKS: DemoTask[] = [
   { id: 122, project_id: 10, parent_id: 120, title: 'Anzeigenspiegel schließen', status: 'active', comment: 'Eine halbe Seite ist noch frei.' },
 
   // -18 d is the oldest completion in the new block ON PURPOSE, and also a boundary: the archive
-  // cutoff is 30 d, and the browser gate pins exactly 5 archived rows (case AH). A freshly built
+  // cutoff is 30 d, and the browser gate pins exactly 6 archived rows (case AH). A freshly built
   // .demo keeps these out of the Archiv with 12 days of margin — a stale .demo left sitting for
-  // ~12+ days grows a sixth archived row and reds that pin. The gate rebuilds .demo every run,
+  // ~12+ days grows a seventh archived row and reds that pin. The gate rebuilds .demo every run,
   // so this only bites hand-kept demo directories.
   { id: 123, project_id: 10, title: 'Ticketvorverkauf starten', status: 'done', erledigt_am: stamp(-18), comment: 'Läuft seit drei Wochen über das Haus.' },
   { id: 124, project_id: 10, parent_id: 123, title: 'Preisstufen im System anlegen', status: 'done', erledigt_am: stamp(-18), comment: 'Ermäßigung ist hinterlegt.' },
@@ -1130,9 +1138,11 @@ const OWN_LAYOUTS: Record<number, Bereich[]> = {
     { key: 'cs16', kind: 'notiz', x: 0, w: 8, title: 'Ideensammlung' },
     { key: 'cs17', kind: 'links', x: 8, w: 4, title: 'Material' },
   ]),
-  // The Akademie lists its teachers — Künstler below a Projekt.
+  // The Akademie lists its teachers — Künstler below a Projekt — and rolls up every Termin below
+  // it (F6), which takes in Jonas Wehrmann's subtree through the reference, once.
   [AKADEMIE]: extend(defaultTemplate('projekt'), [
     { key: 'dozierende', kind: 'unterseiten', x: 0, w: 12, title: 'Dozierende', config: { typeFilter: ['kuenstler'] } },
+    { key: 'alle-termine', kind: 'termine', x: 0, w: 12, title: 'Alle Termine der Akademie', config: { rollup: true } },
   ]),
 };
 
@@ -1154,6 +1164,8 @@ const V2_TASKS: DemoTask[] = [
   { id: 162, project_id: LENA, title: 'Unterrichtsplan schicken', status: 'active', due_date: days(3) },
   { id: 163, project_id: ABSCHLUSS, title: 'Programmfolge festlegen', status: 'new' },
   { id: 164, project_id: GROSSER_SAAL, title: 'Flügel stimmen lassen', status: 'active', due_date: days(13) },
+  // F5: the one archived row four levels down, so the Archiv's page chip has a path to show.
+  { id: 58, project_id: ABSCHLUSS, title: 'Saal für die Generalprobe reserviert', status: 'done', erledigt_am: stamp(ARCHIVED - 2) },
 ];
 const V2_EVENTS = [
   { id: 20, page: AKADEMIE, type: 'Termin', title: 'Akademie-Eröffnung', start_at: days(18), end_at: null, all_day: 1, location: 'Kammermusiksaal' },
@@ -1165,6 +1177,33 @@ const V2_TEXTS = [
   { id: 30, page: GROSSER_SAAL, key: 'anfahrt', body: 'Zufahrt über den Hof, **Ladezone** hinter dem Bühneneingang.' },
   { id: 31, page: GROSSER_SAAL, key: 'buehne', body: 'Drehstrom 63 A bühnenrechts, zwei Hubpodien.' },
 ];
+
+/*
+ * Papierkorb states only a past action leaves behind (the browser gate's F1–F4, docs/VERIFYING.md
+ * „Fixture facts"). Inserted live, then trashed in `seedFestival` — one batch per user action.
+ */
+/** F4: a Künstler with one Projekt and what hangs off both, trashed as one batch. */
+const DUO = 29;
+const GARTENKONZERT = 14;
+const TRASHED_PAGES = [
+  { id: DUO, type: 'kuenstler', parent: ROOT_ID, name: 'Duo Morgenrot', color: '#e11d48' },
+  { id: GARTENKONZERT, type: 'projekt', parent: DUO, name: 'Gartenkonzert', code: 'DM1', status: 'Not Started' },
+];
+const TRASHED_TASKS: DemoTask[] = [
+  // The tree batch (F1's counterpart): a parent and its subtask, trashed together inside the window.
+  { id: 54, project_id: 6, title: 'Afterparty-Bar planen', status: 'active' },
+  { id: 55, project_id: 6, parent_id: 54, title: 'Barpersonal anfragen', status: 'new' },
+  { id: 56, project_id: GARTENKONZERT, title: 'Bühne im Schlossgarten abnehmen', status: 'active' },
+  { id: 57, project_id: GARTENKONZERT, title: 'Regenvariante klären', status: 'new' },
+];
+const TRASHED_CONTACTS = [
+  // F2: moved to Demofest 2027 — `seedNextSeason` puts its copy on project 1's page there.
+  { id: 41, page: 1, role: 'Lichtdesign', name: 'Jarno Vahle', email: 'jarno@example.org', phone: null },
+  { id: 42, page: DUO, role: 'Management', name: 'Mira Lindholm', email: 'mira@example.org', phone: '+49 151 0000040' },
+];
+const TRASHED_EVENTS = [{ id: 22, page: GARTENKONZERT, type: 'Auftritt', title: 'Gartenkonzert', start_at: at(20, '17:00'), end_at: null, all_day: 0, location: 'Schlossgarten' }];
+// F3: trashed a day before page 9's own batch, so its restore waits for the page.
+const TRASHED_LINKS = [{ id: 61, page: 9, label: 'Absage an die Agentur', url: 'https://example.org/absage.pdf' }];
 
 /* ---------- insert ---------- */
 
@@ -1184,11 +1223,17 @@ function insert(db: Database, table: string, row: Row): number {
 }
 
 /** One user action's trash: the batch row, and every row it took along. */
-function trash(db: Database, at: string, root: { table: string; id: number; note?: unknown }, rows: Array<[string, number]>): void {
+function trash(
+  db: Database,
+  at: string,
+  root: { table: string; id: number; note?: unknown; reason?: 'delete' | 'moved-out' },
+  rows: Array<[string, number]>,
+): void {
   const batch = insert(db, 'trash_batches', {
     at,
     root_table: root.table,
     root_id: root.id,
+    reason: root.reason ?? 'delete',
     note: root.note === undefined ? null : JSON.stringify(root.note),
   });
   for (const [table, id] of rows) {
@@ -1393,16 +1438,52 @@ function seedFestival(db: Database): void {
   });
   V2_LINKS.forEach((l, i) => insert(db, 'links', { id: l.id, page_id: l.page, label: l.label, url: l.url, sort_order: i }));
 
+  TRASHED_PAGES.forEach((p, i) =>
+    insert(db, 'pages', {
+      id: p.id,
+      type_id: typeId(p.type),
+      parent_id: p.parent,
+      sort_order: p.parent === ROOT_ID ? ARTISTS.length + V2_PAGES.length + i : 0,
+      name: p.name,
+      code: p.code ?? null,
+      status: p.status ?? null,
+      color: p.color ?? null,
+    }),
+  );
+  TRASHED_TASKS.forEach((t, i) =>
+    insert(db, 'tasks', { id: t.id, page_id: t.project_id!, parent_id: t.parent_id ?? null, title: t.title, status: t.status ?? 'active', sort_order: 200 + i }),
+  );
+  TRASHED_CONTACTS.forEach((c, i) =>
+    insert(db, 'contacts', { id: c.id, page_id: c.page, role: c.role, name: c.name, email: c.email, phone: c.phone, sort_order: 100 + i }),
+  );
+  TRASHED_EVENTS.forEach((e, i) =>
+    insert(db, 'events', { id: e.id, page_id: e.page, type: e.type, title: e.title, start_at: e.start_at, end_at: e.end_at, all_day: e.all_day, location: e.location, sort_order: 100 + i }),
+  );
+  TRASHED_LINKS.forEach((l, i) => insert(db, 'links', { id: l.id, page_id: l.page, label: l.label, url: l.url, sort_order: 100 + i }));
+
   pinAll(db);
 
   // The Papierkorb: one batch per user action, each carrying everything it took along.
   trash(db, stamp(-5), { table: 'contacts', id: 6 }, [['contacts', 6]]);
   trash(db, stamp(-8), { table: 'events', id: 9 }, [['events', 9]]);
   trash(db, stamp(-1), { table: 'links', id: 5 }, [['links', 5]]);
+  // F1: the parent alone, past the purge window — the live orphan 12 parks it for good.
+  trash(db, stamp(-(PURGE_AFTER_DAYS + 3)), { table: 'tasks', id: 11 }, [['tasks', 11]]);
   // A deleted task takes its subtask with it — the child comes back with the parent.
-  trash(db, stamp(-2), { table: 'tasks', id: 11 }, [['tasks', 11], ['tasks', 12]]);
+  trash(db, stamp(-2), { table: 'tasks', id: 54 }, [['tasks', 54], ['tasks', 55]]);
+  // F3 before its page: the link went on its own, a day before the project took the rest.
+  trash(db, stamp(-5), { table: 'links', id: 61 }, [['links', 61]]);
   // A deleted project and the task that was still open on it.
   trash(db, stamp(-4), { table: 'pages', id: 9 }, [['pages', 9], ['tasks', 52]]);
+  // F4: a Künstler deleted with its Projekt and everything on both.
+  trash(db, stamp(-7), { table: 'pages', id: DUO }, [
+    ['pages', DUO],
+    ['pages', GARTENKONZERT],
+    ['tasks', 56],
+    ['tasks', 57],
+    ['contacts', 42],
+    ['events', 22],
+  ]);
   // A removed link list: the Bereich lives on in the batch note, its link in the batch.
   trash(db, stamp(-6), { table: 'bereich', id: 1, note: { bereich: { key: 'cs5', kind: 'links', title: 'Alte Sammlung' } } }, [['links', 12]]);
   // Two days before the purge takes it — the countdown's last branch.
@@ -1417,12 +1498,12 @@ function seedFestival(db: Database): void {
 /**
  * The next season, built directly (the row-by-row season copy is retired with generation 1):
  * the same Künstler and Projekte without their tasks, on their templates, plus the events of
- * projects and season.
+ * projects and season. Returns the page F2's moved contact arrived on.
  */
-function seedNextSeason(file: string): void {
+function seedNextSeason(file: string): number {
   const db = openDb(file);
   try {
-    transaction(db, () => {
+    return transaction(db, () => {
       const root = (db.prepare('SELECT id FROM pages WHERE parent_id IS NULL').get() as { id: number }).id;
       const typeId = (key: string): number =>
         (db.prepare('SELECT id FROM page_types WHERE key = ?').get(key) as { id: number }).id;
@@ -1447,8 +1528,12 @@ function seedNextSeason(file: string): void {
         const page = e.project_id != null ? pages.get(e.project_id) : root;
         insert(db, 'events', { page_id: page ?? root, type: e.type, title: e.title, start_at: e.start_at, end_at: e.end_at, all_day: e.all_day, location: e.location, sort_order: i });
       });
+      const moved = TRASHED_CONTACTS[0]!;
+      const arrived = pages.get(moved.page)!;
+      insert(db, 'contacts', { page_id: arrived, role: moved.role, name: moved.name, email: moved.email, phone: moved.phone, sort_order: 0 });
       pinAll(db);
       writeSettings(db, [['link_categories', JSON.stringify(LINK_CATEGORIES)]]);
+      return arrived;
     })();
   } finally {
     db.close();
@@ -1470,8 +1555,18 @@ function main(): void {
   // empty one. Season 1 stays active.
   const next = createSeason('Demofest 2027');
   const nextFile = seasonFiles().find((s) => s.file === next.file)!.path;
-  seedNextSeason(nextFile);
+  const arrived = seedNextSeason(nextFile);
   createSeason('Demofest 2028 (in Planung)');
+  // F2: the source half of a cross-season move, its note naming where the contact went.
+  const moved = TRASHED_CONTACTS[0]!;
+  transaction(db, () =>
+    trash(
+      db,
+      stamp(-3),
+      { table: 'contacts', id: moved.id, reason: 'moved-out', note: { moved_to: { season: next.id, label: next.label, page_id: arrived } } },
+      [['contacts', moved.id]],
+    ),
+  )();
 
   // Landing-card overrides on 2027 only, so both the override and the auto text render.
   updateSeason(next.id, { subtitle: 'Planung startet im Herbst', period: 'Juni – Juli 2027' });
