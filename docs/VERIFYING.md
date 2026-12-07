@@ -629,6 +629,11 @@ verified by hand, and the gate itself is written from this list.
   ✕ under it, and a click on the ✕ timed out as „intercepts pointer events". Hit-test the control
   (`document.elementFromPoint` at its centre is the control or inside it) before clicking it, so
   the failure reads as what it is.
+- **A row's ✎/🗑/swatch take no click until the row is hovered.** They sit in `HOVER_ACTIONS`, an
+  overlay that is `pointer-events-none` until `group-hover`, and Playwright hit-tests *before* it
+  moves the mouse — so `click()` on a Termin's „Bearbeiten" times out as „<span> intercepts pointer
+  events" (the label under it) against working code, and `force` would click the label instead.
+  Hover the row first: `rowAction(row, selector)` in `browser.mjs`.
 - **Do not wait for a dialog by its heading when the card behind it carries the same words.**
   „Feedback & Diagnose" is the card's `<h2>` and the dialog's `<h3>`, so
   `getByRole('heading', { name: 'Feedback & Diagnose' })` is a strict-mode violation that reads as

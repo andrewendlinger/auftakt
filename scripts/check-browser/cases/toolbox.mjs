@@ -4,7 +4,7 @@
  */
 
 import { sleep } from '../../lib/wait.mjs';
-import { LINE_END, clickIfThere, gone, gotoPage, open, pin, ready, scrollSettled, shown, until, windowContext } from '../browser.mjs';
+import { LINE_END, clickIfThere, gone, gotoPage, open, pin, ready, rowAction, scrollSettled, shown, until, windowContext } from '../browser.mjs';
 import { handedOver } from '../fixtures.mjs';
 import { check } from '../report.mjs';
 import { api, scoped, send } from '../stack.mjs';
@@ -602,11 +602,7 @@ export async function runToolbox(fixtures) {
     await pin(c, toolbox.id, '/p/1'); // a Künstler page has no Termine of its own any more
     // Scope to the Bereich: contact and link rows carry a `[title="Bearbeiten"]` too, so an
     // unscoped selector picks whichever card comes first.
-    // Hovered first: a row's actions are `pointer-events-none` until `group-hover`, and a click's
-    // hit test runs before it moves the mouse.
-    const event = c.locator('[data-bereich="termine"] li').first();
-    await event.hover().catch(() => {});
-    await clickIfThere(event.locator('[title="Bearbeiten"]'));
+    await rowAction(c.locator('[data-bereich="termine"] li'), '[title="Bearbeiten"]');
     // The dialog's Notizen is a mounted `RichTextEditor` (it is in the tab order), so the click
     // only places the caret — there is no reader to open first.
     const noteOpen = await shown(c.locator('.rte-content'), 8000);

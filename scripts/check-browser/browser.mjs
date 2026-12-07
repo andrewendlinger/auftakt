@@ -272,6 +272,17 @@ export const clickIfThere = (locator, timeout = 5000, opts = {}) =>
     });
 
 /**
+ * Click one of a row's hover actions (✎, 🗑, the swatch, ⇄). They sit in `HOVER_ACTIONS`, which is
+ * `pointer-events-none` until the row is hovered, and a click's hit test runs before it moves the
+ * mouse — so a plain click times out as „… intercepts pointer events" against working code. Hovers
+ * `row` first, then clicks `selector` inside it. Reports like `clickIfThere`.
+ */
+export async function rowAction(row, selector, timeout = 5000) {
+  await row.first().hover({ timeout }).catch(() => {});
+  return clickIfThere(row.first().locator(selector), timeout);
+}
+
+/**
  * Poll `read()` until `ok` accepts the answer, then hand the last value back — the *caller* still
  * makes the assertion, so a run that never reaches the expected state fails with the value that
  * was really there instead of with a bare timeout.
