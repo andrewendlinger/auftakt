@@ -38,7 +38,8 @@ announcementsRouter.get('/', (_req, res) => {
 /**
  * „I have seen this." A POST, because it records an event: the *day* is stamped here from
  * `localDay()`, never trusted from the client, or yesterday could make a yearly announcement
- * repeat. `version` (changelog card) and `id` (dated card) are independent; neither is a no-op.
+ * repeat. `version` (changelog card) and `id` (dated card) are independent; a body with neither is a no-op,
+ * not an error.
  *
  * **The id is matched against what is stored, and the stored spelling is written** — the marker
  * is keyed by id, so a body's id must not become a caller-chosen property name. An unknown id is
