@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { ARCHIVE_AFTER_DAYS, doneStatusValue, getDb, seasonById } from '../db';
-import { KIND_META, findBereich, flatBereiche, withoutBereich, type BereichKind } from '../lib/bereiche';
+import { KIND_META, findBereich, flatBereiche, primaryKey, withoutBereich, type BereichKind } from '../lib/bereiche';
 import { copyRow, firstOpenStatus, leadingSortOrder, subtaskIds } from '../lib/items';
 import { Journal, undoJournal } from '../lib/journal';
 import {
@@ -131,9 +131,9 @@ function freshTask(db: Database, pageId: number): Record<string, string | number
 
 /**
  * One item to another page. It lands in `toKey` when that is a Bereich of its kind there, else
- * in the primary (key NULL), and a page without one gets a Bereich. A task takes its subtasks
- * (any state) and leads its new list; a subtask moved alone becomes a task of its own. A copy
- * keeps the status and gets fresh ids.
+ * in the primary — stored by its key, never NULL — and a page without one gets a Bereich. A task
+ * takes its subtasks (any state) and leads its new list; a subtask moved alone becomes a task of
+ * its own. A copy keeps the status and gets fresh ids.
  */
 function transferItem(db: Database, journal: Journal, table: ItemTable, id: number, pageId: number, toKey: string | null, copy: boolean): Within {
   const row = db.prepare(`SELECT * FROM ${table} WHERE id = ? AND deleted_at IS NULL`).get(id) as
@@ -144,7 +144,7 @@ function transferItem(db: Database, journal: Journal, table: ItemTable, id: numb
   const kind = KIND_OF_TABLE[table];
   const created = ensureOn(db, journal, pageId, kind);
   const layout = layoutOf(db, livePage(db, pageId));
-  const key = toKey && flatBereiche(layout).some((b) => b.key === toKey && b.kind === kind) ? toKey : null;
+  const key = toKey && flatBereiche(layout).some((b) => b.key === toKey && b.kind === kind) ? toKey : primaryKey(layout, kind);
   const lead: Record<string, number> = table === 'tasks' ? { sort_order: leadingSortOrder(db, pageId) } : {};
 
   if (copy) {

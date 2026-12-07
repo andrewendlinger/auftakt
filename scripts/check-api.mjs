@@ -1555,6 +1555,40 @@ try {
     check('…a page made since the adoption too', await showsLinks(later.id));
   }
 
+  // A template edit is journalled as an adoption is: one token puts the template back and lets the
+  // pages it froze follow again — all of it, or nothing once a frozen page was arranged since.
+  console.log('\n== a template edit answers an undo token: template and freezes together, or nothing');
+  {
+    const bereich = (key, kind, x, w, y) => ({ key, kind, x, w, y });
+    const start = [bereich('aufgaben', 'aufgaben', 0, 8, 0), bereich('kontakte', 'kontakte', 8, 4, 0)];
+    const type = await ok('POST', '/types', { name: 'Podium', plural: 'Podien', color: '#884422', template: start });
+    const podium = (name) => ok('POST', '/pages', { type_id: type.id, parent_id: ROOT, name });
+    const held = await podium('Podium mit Kontakt');
+    const bare = await podium('Podium leer');
+    await ok('POST', '/contacts', { page_id: held.id, name: 'hält den Bereich' });
+    const template = async () => (await ok('GET', `/types/${type.id}`)).template;
+    const original = await template();
+    const layoutOf = async (id) => (await ok('GET', `/pages/${id}`)).layout;
+
+    const edit = await ok('PATCH', `/types/${type.id}`, { template: [start[0]] });
+    check('a template edit answers the frozen pages and a token', JSON.stringify(edit.frozen) === JSON.stringify([held.id]) && /^[0-9a-f]{32}$/.test(edit.token ?? ''), JSON.stringify([edit.frozen, edit.token]));
+    const undone = await req('POST', `/transfer/${edit.token}/undo`);
+    check('its token undoes it', undone.status === 200, `${undone.status} ${JSON.stringify(undone.body)}`);
+    check('…the template is back', (await template()) === original);
+    check('…and the page it froze follows again, the other one still does', (await layoutOf(held.id)) === null && (await layoutOf(bare.id)) === null);
+    const reused = await req('POST', `/transfer/${edit.token}/undo`);
+    check('a template token undoes once', reused.status === 404, String(reused.status));
+
+    const again = await ok('PATCH', `/types/${type.id}`, { template: [start[0]] });
+    const edited = await template();
+    const frozen = JSON.parse(await layoutOf(held.id));
+    await ok('PATCH', `/pages/${held.id}`, { layout: frozen.map((b) => (b.key === 'aufgaben' ? { ...b, w: 7 } : b)) });
+    const arranged = await layoutOf(held.id);
+    const refused = await req('POST', `/transfer/${again.token}/undo`);
+    check('an undo after a frozen page was arranged is refused', refused.status === 409, String(refused.status));
+    check('…as a whole: template and arrangement stay', (await template()) === edited && (await layoutOf(held.id)) === arranged);
+  }
+
   // ------------------------------------------------------------- bereich_key placement (SPEC §1)
   console.log('\n== bereich_key: subtasks follow, PATCH moves between Bereiche (SPEC §1)');
   {
@@ -1563,9 +1597,11 @@ try {
     const layout = [...template, { key: 'a2', kind: 'aufgaben', x: 0, w: 8, y: 9, title: 'Zweite Liste' }];
     await ok('PATCH', `/pages/${page.id}`, { layout });
     const task = await ok('POST', '/tasks', { title: 'Eltern', page_id: page.id });
-    check('a new task is placed by NULL — the primary Bereich', task.bereich_key === null, String(task.bereich_key));
+    check('a new task without a key is stored under the primary Bereich, never NULL', task.bereich_key === 'aufgaben', String(task.bereich_key));
+    const nulled = await ok('POST', '/contacts', { page_id: page.id, name: 'Schlüssel null', bereich_key: null });
+    check('…as is an item sent with key null', nulled.bereich_key === 'kontakte', String(nulled.bereich_key));
     const sub = await ok('POST', '/tasks', { title: 'Kind', parent_id: task.id, bereich_key: 'a2' });
-    check("a subtask takes its parent's Bereich, whatever it asks for", sub.bereich_key === null, String(sub.bereich_key));
+    check("a subtask takes its parent's Bereich, whatever it asks for", sub.bereich_key === 'aufgaben', String(sub.bereich_key));
     const trashedSub = await ok('POST', '/tasks', { title: 'Kind im Papierkorb', parent_id: task.id });
     await ok('DELETE', `/tasks/${trashedSub.id}`);
 
@@ -1589,6 +1625,47 @@ try {
     check('a promoted subtask may change its Bereich in the same PATCH', promoted.parent_id === null && promoted.bereich_key === 'aufgaben', JSON.stringify([promoted.parent_id, promoted.bereich_key]));
     const demoted = await ok('PATCH', `/tasks/${sub.id}`, { parent_id: task.id });
     check("a task made a subtask takes its parent's key", demoted.bereich_key === 'gibt-es-nicht', String(demoted.bereich_key));
+    const cleared = await ok('PATCH', `/tasks/${task.id}`, { bereich_key: null });
+    check('a key PATCHed to null is stored as the primary', cleared.bereich_key === 'aufgaben', String(cleared.bereich_key));
+    check('…and its subtasks follow', (await ok('GET', `/tasks/${sub.id}`)).bereich_key === 'aufgaben');
+  }
+
+  // Moving a list never moves what is in it: an entry of the primary is stored by its key, so a
+  // list moved above it — on the page, or added at the top of a template — does not take it over.
+  console.log('\n== moving a list never moves its entries: keys are stored, never NULL');
+  {
+    const page = await artistPage('Zwei Linklisten');
+    const template = JSON.parse((await ok('GET', `/types/${TYPE.kuenstler}`)).template);
+    const first = template.find((b) => b.kind === 'links');
+    await ok('PATCH', `/pages/${page.id}`, { layout: [...template, { key: 'l2', kind: 'links', x: 0, w: 6, y: 50, title: 'Zweite' }] });
+    const inPrimary = await ok('POST', '/links', { page_id: page.id, label: 'erste Liste', url: 'https://e.org/1' });
+    const inSecond = await ok('POST', '/links', { page_id: page.id, label: 'zweite Liste', url: 'https://e.org/2', bereich_key: 'l2' });
+    const swapped = [
+      ...template.map((b) => (b.key === first.key ? { ...b, y: 50 } : b)),
+      { key: 'l2', kind: 'links', x: first.x, w: first.w, y: first.y, title: 'Zweite' },
+    ];
+    const after = JSON.parse((await ok('PATCH', `/pages/${page.id}`, { layout: swapped })).layout);
+    const flat = after.flatMap((b) => [b, ...(b.children ?? [])]).sort((a, b) => a.y - b.y || a.x - b.x);
+    check('the second list now reads first', flat.find((b) => b.kind === 'links')?.key === 'l2', JSON.stringify(flat.map((b) => b.key)));
+    const keyOf = async (id) => (await ok('GET', `/links/${id}`)).bereich_key;
+    check('…and every link stays in its own list', (await keyOf(inPrimary.id)) === first.key && (await keyOf(inSecond.id)) === 'l2',
+      JSON.stringify([await keyOf(inPrimary.id), await keyOf(inSecond.id)]));
+
+    const base = [{ key: 'aufgaben', kind: 'aufgaben', x: 0, w: 8, y: 0 }, { key: 'kontakte', kind: 'kontakte', x: 8, w: 4, y: 0 }];
+    const type = await ok('POST', '/types', { name: 'Oben', plural: 'Obens', color: '#225588', template: base });
+    const followers = [];
+    for (const name of ['Oben-1', 'Oben-2']) {
+      const p = await ok('POST', '/pages', { type_id: type.id, parent_id: ROOT, name });
+      followers.push({ page: p, task: await ok('POST', '/tasks', { title: `auf ${name}`, page_id: p.id }) });
+    }
+    const top = [{ key: 'neu', kind: 'aufgaben', x: 0, w: 12, y: 0, title: 'Neu oben' }, ...base.map((b) => ({ ...b, y: b.y + 1 }))];
+    const edited = await ok('PATCH', `/types/${type.id}`, { template: top });
+    check('a new Aufgaben at the top of a template freezes nobody', edited.frozen.length === 0, JSON.stringify(edited.frozen));
+    let stayed = true;
+    for (const f of followers) {
+      stayed &&= (await ok('GET', `/pages/${f.page.id}`)).layout === null && (await ok('GET', `/tasks/${f.task.id}`)).bereich_key === 'aufgaben';
+    }
+    check("…and every follower's tasks stay in the list they were in", stayed);
   }
 
   // ---------------------------------------------------- removing a Bereich with entries (SPEC §1)
@@ -1646,7 +1723,7 @@ try {
     const event = await ok('POST', '/events', { page_id: src.id, type: 'Termin', title: 'reist' });
     const moved = await ok('POST', '/transfer', { what: { kind: 'event', id: event.id }, to: { page_id: dst.id }, mode: 'move' });
     const there = await ok('GET', `/events/${event.id}`);
-    check('an item moves to the target page, into its primary Bereich', there.page_id === dst.id && there.bereich_key === null, JSON.stringify([there.page_id, there.bereich_key]));
+    check('an item moves to the target page, into its primary Bereich — stored by key', there.page_id === dst.id && there.bereich_key === 'termine', JSON.stringify([there.page_id, there.bereich_key]));
     check('…which is created when the page has none', moved.created_bereich === 'termine', JSON.stringify(moved));
     await ok('POST', `/transfer/${moved.token}/undo`);
     check('undo puts it back and takes the Bereich away again', (await ok('GET', `/events/${event.id}`)).page_id === src.id && (await ok('GET', `/pages/${dst.id}`)).layout === null);
@@ -1657,8 +1734,8 @@ try {
     await ok('PATCH', `/events/${event.id}`, { title: 'umbenannt' });
     const unrelated = await req('POST', `/transfer/${again.token}/undo`);
     check('an edit the transfer did not write does not block its undo', unrelated.status === 200, `${unrelated.status} ${unrelated.body?.error}`);
-    // Keyed on the source, so the move writes the key (to NULL) and the undo would write it back.
-    await ok('PATCH', `/events/${event.id}`, { bereich_key: 'termine' });
+    // Keyed apart from the target's primary, so the move writes the key and the undo would write it back.
+    await ok('PATCH', `/events/${event.id}`, { bereich_key: 'termine-quelle' });
     const third = await ok('POST', '/transfer', { what: { kind: 'event', id: event.id }, to: { page_id: dst.id }, mode: 'move' });
     await ok('PATCH', `/events/${event.id}`, { bereich_key: 'anderswo' });
     const stale = await req('POST', `/transfer/${third.token}/undo`);
@@ -2172,6 +2249,32 @@ try {
     const fourth = await ok('POST', '/transfer', { what: { kind: 'page', id: e.id }, to: { season: U.id }, mode: 'move' });
     await ok('POST', `/transfer/${fourth.token}/undo`);
     check('a type nothing uses any more goes with the undo, and its list with it', !(await ok('GET', '/types', undefined, UH)).some((t) => t.key === kiosk.key) && !(await rootLists(kiosk.key)));
+  }
+
+  // ------------------------------------------- cross-season keys: the target's Bereiche
+  // A page following its template arrives on the target's, which may key its Bereiche otherwise:
+  // what it carries is stored under the Bereich it shows in there, never a key nothing names.
+  console.log('\n== rows carried into another season are keyed to the Bereich they show in there');
+  {
+    const K = await ok('POST', '/seasons', { label: 'Schlüssel-Ziel' });
+    const KH = { 'x-auftakt-season': String(K.id) };
+    const only = (key) => [{ key, kind: 'aufgaben', x: 0, w: 12, y: 0 }];
+    const box = await ok('POST', '/types', { name: 'Kiste', plural: 'Kisten', color: '#65a30d', template: only('a-quelle') });
+    await ok('POST', '/types', { name: 'Kiste', plural: 'Kisten', color: '#65a30d', template: only('a-ziel') }, KH);
+    const page = await ok('POST', '/pages', { type_id: box.id, parent_id: ROOT, name: 'Kiste A' });
+    const task = await ok('POST', '/tasks', { page_id: page.id, title: 'in der Kiste' });
+    await ok('POST', '/tasks', { parent_id: task.id, title: 'darunter' });
+    const copied = await ok('POST', '/transfer', { what: { kind: 'page', id: page.id }, to: { season: K.id }, mode: 'copy', include: { openTasks: true } });
+    const keys = async () => (await ok('GET', `/tasks?page_id=${copied.id}`, undefined, KH)).map((t) => t.bereich_key);
+    const carried = await keys();
+    check("a carried page's tasks take the target template's key, subtasks included",
+      carried.length === 2 && carried.every((k) => k === 'a-ziel') && (await ok('GET', `/pages/${copied.id}`, undefined, KH)).layout === null, JSON.stringify(carried));
+    const loose = await ok('POST', '/tasks', { page_id: page.id, title: 'einzeln' });
+    const moved = await ok('POST', '/transfer', { what: { kind: 'task', id: loose.id }, to: { season: K.id, page_id: copied.id }, mode: 'move' });
+    const after = await keys();
+    check('an item moved over without a key lands in the primary there, stored by key', after.length === 3 && after.every((k) => k === 'a-ziel'), JSON.stringify(after));
+    const undone = [await req('POST', `/transfer/${moved.token}/undo`), await req('POST', `/transfer/${copied.token}/undo`)].map((r) => r.status);
+    check('…and both still undo: the journal holds the keys as stored', undone.join() === '200,200', JSON.stringify(undone));
   }
 
   // ------------------------------------------- cross-season type filters (M3-C1 review)
@@ -2702,7 +2805,8 @@ try {
       task: (title, page, parent, batch, ago) =>
         Number(
           db
-            .prepare('INSERT INTO tasks (page_id, parent_id, title, deleted_at, del_batch) VALUES (?, ?, ?, ?, ?)')
+            // Keyed as the app stores every row: the closing invariant holds planted ones too.
+            .prepare("INSERT INTO tasks (page_id, parent_id, title, bereich_key, deleted_at, del_batch) VALUES (?, ?, ?, 'aufgaben', ?, ?)")
             .run(page, parent, title, batch === null ? null : stampAgo(ago), batch).lastInsertRowid,
         ),
       close: () => db.close(),
@@ -3068,6 +3172,26 @@ try {
 
     await stopServer();
     setVersion('auftakt.db', APP); // leave the fixture openable for whatever is added after this
+  }
+
+  // ------------------------------------------- no flow above left a key NULL, in any season
+  console.log('\n== every live entry names its Bereich: no flow above stored a NULL bereich_key');
+  {
+    const unkeyed = [];
+    for (const f of readdirSync(dataDir).filter((name) => name.endsWith('.db'))) {
+      const db = openDb(join(dataDir, f), { readonly: true });
+      try {
+        // A generation-1 fixture no request ever opened has no keys to hold.
+        if (!db.prepare("SELECT 1 FROM pragma_table_info('tasks') WHERE name = 'bereich_key'").get()) continue;
+        for (const t of ['tasks', 'events', 'contacts', 'links']) {
+          const n = db.prepare(`SELECT COUNT(*) AS n FROM ${t} WHERE deleted_at IS NULL AND bereich_key IS NULL`).get().n;
+          if (n) unkeyed.push(`${f}: ${n} ${t}`);
+        }
+      } finally {
+        db.close();
+      }
+    }
+    check('no live item in any season file has a NULL bereich_key', unkeyed.length === 0, JSON.stringify(unkeyed));
   }
 } catch (err) {
   check('run completed', false, String(err));

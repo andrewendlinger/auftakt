@@ -310,10 +310,23 @@ check('a subtask follows its parent\'s page (the artist-level one moves)', homeO
 check('task- and event-attached links land on their host\'s page', homeOf('links', 40)?.page_id === 1 && homeOf('links', 41)?.page_id === 1);
 check('custom_values untouched (column ids kept)', one(A, 'SELECT custom_values FROM tasks WHERE id = 10').custom_values === '{"50":12}');
 
-// Bereich keys: only a link-list link keeps one; everything else shows in its kind's primary.
-check('direct items are unkeyed', [['tasks', 10], ['contacts', 10], ['links', 10], ['tasks', 15], ['events', 11], ['contacts', 11]].every(([t, id]) => homeOf(t, id)?.bereich_key === null));
+// Bereich keys: a link-list link keeps its list; everything else is stored under its kind's
+// primary — never NULL, or adding a list above it would move it.
+const KIND = { tasks: 'aufgaben', events: 'termine', contacts: 'kontakte', links: 'links' };
+const primaryOf = (t, id) => flatList(layoutOf(A, homeOf(t, id).page_id)).find((b) => b.kind === KIND[t])?.key;
+const direct = [['tasks', 10], ['contacts', 10], ['links', 10], ['tasks', 15], ['events', 11], ['contacts', 11], ['tasks', 30], ['contacts', 30], ['links', 30]];
+check('direct items are stored under their primary', direct.every(([t, id]) => homeOf(t, id)?.bereich_key != null && homeOf(t, id).bereich_key === primaryOf(t, id)),
+  json(direct.map(([t, id]) => `${t}:${id}=${homeOf(t, id)?.bereich_key}/${primaryOf(t, id)}`)));
+check('…by the key the page uses', homeOf('tasks', 10)?.bereich_key === 'aufgaben' && homeOf('contacts', 10)?.bereich_key === 'kontakte');
+check('subtasks take their parent\'s key; an orphan its primary', [11, 12].every((id) => homeOf('tasks', id)?.bereich_key === homeOf('tasks', 10)?.bereich_key)
+  && homeOf('tasks', 14)?.bereich_key === primaryOf('tasks', 14));
+check('no live item is left without a key', ['tasks', 'events', 'contacts', 'links'].every((t) => n(A, `SELECT COUNT(*) AS n FROM ${t} WHERE deleted_at IS NULL AND bereich_key IS NULL`) === 0));
+check('every live item\'s key names a Bereich of its kind on its page',
+  ['tasks', 'events', 'contacts', 'links'].every((t) => rows(A, `SELECT id, page_id, bereich_key FROM ${t} WHERE deleted_at IS NULL`)
+    .every((r) => flatList(layoutOf(A, r.page_id)).some((b) => b.key === r.bereich_key && b.kind === KIND[t]))));
 check('link-list links are keyed to their list', homeOf('links', 11)?.bereich_key === 'cs5' && homeOf('links', 12)?.bereich_key === 'cs5');
-check('root events join the Festival template\'s Termine (Saison-Termine merges into it)', homeOf('events', 30)?.bereich_key === null);
+check('root events join the Festival template\'s Termine (Saison-Termine merges into it)',
+  homeOf('events', 30)?.bereich_key === primaryOf('events', 30) && homeOf('events', 30)?.bereich_key != null);
 
 /* ---------- 2. layouts: every page onto its type's new template (SPEC §7, Option C) ---------- */
 
@@ -490,6 +503,9 @@ const FAILURES = [
   // Content never disappears: Anna back on the bare template would lose her text and her event.
   { label: 'a page\'s own text and event left without a Bereich', gen: 1, step: 'verify', msg: /Notizen ohne Bereich/,
     act: (_step, db) => db.exec("UPDATE pages SET layout = NULL WHERE origin = 'artist:1'") },
+  // A NULL key shows in the primary today and in whatever Bereich is added above it tomorrow.
+  { label: 'an item left without a stored key', gen: 1, step: 'verify', msg: /ohne gespeicherten Bereich/,
+    act: (_step, db) => db.exec('UPDATE tasks SET bereich_key = NULL WHERE id = 10') },
   // Bruno's list replaced by a plain Links: his list links would still show, but out of their list.
   { label: 'a link list\'s links left without their list', gen: 1, step: 'verify', msg: /ohne ihren eigenen Bereich/,
     act: (_step, db) => {
@@ -515,6 +531,28 @@ for (const [i, { label, gen, step, msg, act }] of FAILURES.entries()) {
   const retry = openV2(file);
   check(`${label}: the next open converts it`, retry.report !== null && n(retry.db, 'SELECT user_version AS n FROM pragma_user_version') === 2);
   retry.db.close();
+}
+
+{
+  // A Gruppe child is a Bereich like any other: items keyed into one pass the verification.
+  const file = freshFile('gruppe-key.db');
+  conv.setConversionHookForTests((step, db) => {
+    if (step !== 'verify') return;
+    const r = db.prepare("SELECT p.id, COALESCE(p.layout, t.template) AS l FROM pages p JOIN page_types t ON t.id = p.type_id WHERE p.origin = 'project:1'").get();
+    const l = JSON.parse(r.l);
+    const [a] = l.splice(l.findIndex((b) => b.kind === 'aufgaben'), 1);
+    l.push({ key: 'g1', kind: 'gruppe', x: 0, w: 12, y: 99, children: [{ ...a, x: 0, y: 0 }] });
+    db.prepare('UPDATE pages SET layout = ? WHERE id = ?').run(JSON.stringify(l), r.id);
+  });
+  /** @type {any} */
+  let err = null;
+  try {
+    openV2(file).db.close();
+  } catch (e) {
+    err = e;
+  }
+  conv.setConversionHookForTests(null);
+  check('items keyed into a Gruppe child pass the verification', err === null, err?.message);
 }
 
 {
@@ -1084,6 +1122,29 @@ console.log('\n── 16. Deep subtask trees');
       b?.root_table === 'tasks' && b?.root_id === 42 && task(42).deleted_at === OLD_TRASH && task(43).deleted_at === null && task(43).del_batch === null);
     db.close();
   }
+}
+
+/* ---------- 17. a trashed row on a page without its kind ---------- */
+
+// The one row the conversion cannot key: trashed on a page with no Bereich of its kind. A restore
+// gives it one, and stores its key then — never NULL once it is live.
+console.log('\n── 17. A restore keys what the conversion could not');
+{
+  const file = freshFile('unkeyed-trash.db');
+  {
+    const raw = lib.openDb(file);
+    raw.exec(`INSERT INTO events (id, artist_id, project_id, type, title, start_at, all_day, deleted_at) VALUES (60, 2, NULL, 'Termin', 'Bruno weg', '2026-08-01', 1, '${OLD_TRASH}')`);
+    raw.close();
+  }
+  const { db } = openV2(file);
+  const trash = await import(join(SRC, 'lib/trash.ts'));
+  const ev = () => one(db, 'SELECT page_id, bereich_key, deleted_at, del_batch FROM events WHERE id = 60');
+  const page = ev().page_id;
+  check('a trashed event on a page with no Termine stays unkeyed', ev().bereich_key === null && !flatList(layoutOf(db, page)).some((b) => b.kind === 'termine'), json(ev()));
+  trash.restoreBatch(db, ev().del_batch);
+  const back = flatList(layoutOf(db, page)).filter((b) => b.kind === 'termine').map((b) => b.key);
+  check('…and its restore appends a Termine and stores its key', ev().deleted_at === null && back.length === 1 && ev().bereich_key === back[0], json([ev(), back]));
+  db.close();
 }
 
 rmSync(tmp, { recursive: true, force: true });

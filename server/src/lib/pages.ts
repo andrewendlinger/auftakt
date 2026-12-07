@@ -3,6 +3,7 @@ import {
   cloneLayout,
   flatBereiche,
   placementKey,
+  primaryKey,
   sameLayout,
   validateLayout,
   type Bereich,
@@ -518,7 +519,47 @@ export function ensureVisible(db: Database, pageId: number, titles: ReadonlyMap<
     }
     added.push(placed);
   }
+  pinKeys(db, pageId);
   return added;
+}
+
+/**
+ * Store, for every live item on the page whose `bereich_key` is NULL, the key of the Bereich it
+ * shows in — with `stale`, also for a key naming no Bereich of its kind here. Placement falls back
+ * to the first Bereich of a kind in reading order, which the next layout gesture can change, so an
+ * item left NULL would follow it out of its list. Arrivals pass `stale`; a restore does not, so a
+ * row can still rejoin a Bereich a later restore brings back. Not an edit: `updated_at` stays.
+ */
+export function pinKeys(db: Database, pageId: number, opts: { stale?: boolean } = {}): void {
+  const page = getPage(db, pageId);
+  if (!page || page.deleted_at) return;
+  const layout = layoutOf(db, page);
+  const flat = flatBereiche(layout);
+  for (const table of ITEM_TABLES) {
+    const kind = KIND_OF_TABLE[table];
+    const primary = primaryKey(layout, kind);
+    if (primary === null) continue;
+    const loose = (key: string | null): boolean =>
+      key === null || (!!opts.stale && !flat.some((b) => b.key === key && b.kind === kind));
+    if (table !== 'tasks') {
+      const rows = db.prepare(`SELECT id, bereich_key FROM ${table} WHERE page_id = ? AND deleted_at IS NULL`).all(pageId) as Array<{
+        id: number;
+        bereich_key: string | null;
+      }>;
+      const set = db.prepare(`UPDATE ${table} SET bereich_key = ? WHERE id = ?`);
+      for (const r of rows) if (loose(r.bereich_key)) set.run(primary, r.id);
+      continue;
+    }
+    // A live task under no live parent leads its family; its subtasks, any state, take its key.
+    const tops = db
+      .prepare(
+        `SELECT t.id, t.bereich_key FROM tasks t WHERE t.page_id = ? AND t.deleted_at IS NULL
+           AND NOT EXISTS (SELECT 1 FROM tasks p WHERE p.id = t.parent_id AND p.deleted_at IS NULL)`,
+      )
+      .all(pageId) as Array<{ id: number; bereich_key: string | null }>;
+    const family = db.prepare('UPDATE tasks SET bereich_key = ? WHERE id = ? OR parent_id = ?');
+    for (const t of tops) if (loose(t.bereich_key)) family.run(primary, t.id, t.id);
+  }
 }
 
 /**

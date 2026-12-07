@@ -6,7 +6,8 @@ import type { Bereich } from './lib/bereiche';
  * tables when it converts a generation-1 file, so both paths end in one schema.
  *
  * Every item table carries `page_id` (the one owner) and a nullable `bereich_key`: NULL, or a key
- * the page's layout does not hold, places the item in the page's first Bereich of its kind.
+ * the page's layout does not hold, places the item in the page's first Bereich of its kind — a
+ * read-time safety net only; every write stores the key (`pinKeys`).
  * `del_batch` ties a soft-deleted row to the `trash_batches` row of the action that trashed it.
  */
 export const SCHEMA_V2 = /* sql */ `
