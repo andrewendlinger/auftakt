@@ -45,6 +45,8 @@ file is one failed check, `<file>.mjs ran to its end`, and the run goes on to th
 `CHECK_BROWSER_TIMEOUT=<ms>` caps Playwright's 30 s default timeout in every context, so a run
 against a surface that has moved fails each step fast; explicit `timeout`s in a call stay as they
 are. The v1 baseline took 51 minutes uncapped, mostly waiting out those 30 s.
+`CHECK_BROWSER_CPU_THROTTLE=<rate>` (4–6) slows every window's renderer by CDP so a Mac loses the
+races CI loses — measure a flake fix with it, before and after (see „An unthrottled local run").
 
 **Where a case letter lives.** Comments across the repo cite the gate's areas as `case A` …
 `case AX`; this table is the index that resolves them. The authoritative range is each file's

@@ -6,7 +6,7 @@
  * down there first and encoded here second.
  */
 import { sleep } from '../lib/wait.mjs';
-import { ACTION_TIMEOUT, EDITOR_GONE_MS, UI } from './config.mjs';
+import { ACTION_TIMEOUT, CPU_THROTTLE, EDITOR_GONE_MS, UI } from './config.mjs';
 import { check } from './report.mjs';
 import { chromium } from 'playwright-core';
 
@@ -58,12 +58,23 @@ export const windowContext = (browser, viewport) =>
 export async function launch() {
   const browser = await chromium.launch();
   const cap = ACTION_TIMEOUT;
-  if (cap !== null) {
+  const rate = CPU_THROTTLE;
+  if (cap !== null || rate !== null) {
     // Every context, the ones a case makes itself included.
     const newContext = browser.newContext.bind(browser);
     browser.newContext = async (options) => {
       const made = await newContext(options);
-      made.setDefaultTimeout(cap);
+      if (cap !== null) made.setDefaultTimeout(cap);
+      if (rate !== null) {
+        // Throttled before `newPage` returns, so the first navigation already runs slow.
+        const newPage = made.newPage.bind(made);
+        made.newPage = async () => {
+          const page = await newPage();
+          const cdp = await made.newCDPSession(page);
+          await cdp.send('Emulation.setCPUThrottlingRate', { rate });
+          return page;
+        };
+      }
       return made;
     };
   }

@@ -55,6 +55,18 @@ if (ACTION_TIMEOUT !== null && !(Number.isInteger(ACTION_TIMEOUT) && ACTION_TIME
   process.exit(1);
 }
 
+/**
+ * `CHECK_BROWSER_CPU_THROTTLE=<rate>` slows every window's renderer by that factor (CDP
+ * `Emulation.setCPUThrottlingRate`), so a dev run on a fast machine loses the races a CI runner
+ * loses. Dev-only, like the built mode; unset — as in CI — changes nothing.
+ */
+const throttleEnv = process.env.CHECK_BROWSER_CPU_THROTTLE;
+export const CPU_THROTTLE = throttleEnv === undefined ? null : Number(throttleEnv);
+if (CPU_THROTTLE !== null && !(CPU_THROTTLE >= 1 && CPU_THROTTLE <= 20)) {
+  console.error(`FAIL  CHECK_BROWSER_CPU_THROTTLE braucht einen Faktor von 1 bis 20, nicht „${throttleEnv}“`);
+  process.exit(1);
+}
+
 export const RUN = Date.now().toString(36).slice(-5);
 /**
  * The „nothing found" arm of an optional chain used as a needle. A bare `''` would make every
