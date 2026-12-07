@@ -60,6 +60,16 @@ export function useDropHover(): DropHover | null {
 window.addEventListener('dragend', () => setDropHover(null));
 window.addEventListener('drop', () => setDropHover(null));
 
+/** Set when a target in this window took a drop — so a drag source can tell its drop went elsewhere. */
+let droppedHere = false;
+
+/** Whether the drag that just ended landed in this window; reads and clears. */
+export function tookDropHere(): boolean {
+  const was = droppedHere;
+  droppedHere = false;
+  return was;
+}
+
 export function treeFacts(tree: PageTree): TreeFacts {
   return {
     isWithin: (a, b) => isWithin(tree, a, b),
@@ -99,7 +109,9 @@ function useStartAcross() {
         const out = await transfer(carried, { season, page_id: pageId, ...(key ? { key } : {}) }, copy ? 'copy' : 'move');
         if (out.sourceError)
           toast.show({
-            message: `„${p.label}“ ist in ${name(season)} angekommen, ließ sich in ${name(carried.source.season)} aber nicht entfernen (${out.sourceError}). Es ist jetzt in beiden ${plural} — Rückgängig ist dafür nicht möglich.`,
+            message:
+              `„${p.label}“ ist in ${name(season)} angekommen, ließ sich in ${name(carried.source.season)} aber nicht ` +
+              `entfernen (${out.sourceError}). Es ist jetzt in beiden ${plural} — Rückgängig ist dafür nicht möglich.`,
           });
         else if (out.error && !out.results.length) toast.show({ message: errorMessage(out.error, `„${p.label}“ ließ sich nicht übertragen.`) });
       } catch (err) {
@@ -166,6 +178,7 @@ export function usePageDrop(tree: PageTree): (page: TreePage) => Record<string, 
           if (!peek || !p || !judge(peek, e.altKey)?.ok) return;
           e.preventDefault();
           e.stopPropagation();
+          droppedHere = true;
           start(p, page.id, undefined, e.altKey);
         },
       };
@@ -220,6 +233,7 @@ export function useBereichDrop(tree: PageTree, page: { id: ID }, b: Bereich): { 
         if (!peek || !p || !judge(peek, e.altKey)?.ok) return;
         e.preventDefault();
         e.stopPropagation();
+        droppedHere = true;
         start(p, page.id, b.key, e.altKey);
       },
     },

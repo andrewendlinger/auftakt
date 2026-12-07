@@ -30,9 +30,9 @@ import { TRANSFERABLE_BEREICHE } from '../season/TransferDialog';
 import { Btn, LoadError, Spinner } from '../ui';
 import { EditCtx, ItemMoveCtx, type ItemMoveRequest } from './arrangeCtx';
 import { AdoptTemplateDialog, MenuItem, MenuSeparator, Panel, RemoveBereichDialog } from './ArrangeDialogs';
-import { CodeBadge, TypeIcon, useGoToPage } from './atoms';
+import { CodeBadge, pageHref, TypeIcon, useGoToPage } from './atoms';
 import { BereichView } from './Bereiche';
-import { usePageDrop, useDropHover } from './dropTargets';
+import { tookDropHere, usePageDrop, useDropHover } from './dropTargets';
 import { Grid } from './Grid';
 import { MovePicker, PageMenu, type MovePick } from './MovePickers';
 import { DeletePageDialog, PageTools, type PageNavState } from './PageActions';
@@ -382,6 +382,7 @@ function PageHeader({
   const undoablePatch = useUndoablePatch();
   const statuses = usePageStatusOptions();
   const go = useGoToPage(tree);
+  const navigate = useNavigate();
   const [editingName, setEditingName] = useState(renaming);
   const patch = (p: Parameters<typeof api.pages.update>[1], label: string) =>
     undoablePatch({ res: api.pages, row: page, patch: p, label });
@@ -406,6 +407,13 @@ function PageHeader({
                 pageIcon(tree, treePage),
               )
             }
+            // Moved by a drop in another season's window: off the page before it 404s here, as
+            // „Verschieben nach Saison …" does. A copy (Alt) or a drop in this window stays.
+            onDragEnd={(e) => {
+              const away = !tookDropHere() && e.dataTransfer.dropEffect === 'move';
+              if (away && page.parent_id !== null && window.location.hash === `#/p/${page.id}`)
+                navigate(pageHref(tree, page.parent_id), { replace: true });
+            }}
             title={page.parent_id !== null ? 'Ziehen: auf eine Seite im Baum, um die Seite dorthin zu verschieben' : undefined}
             className={`mt-0.5 inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl text-2xl shadow-sm ring-2 ring-white ${
               page.parent_id !== null ? 'cursor-grab active:cursor-grabbing' : ''
