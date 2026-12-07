@@ -161,6 +161,24 @@ export function untrash(db: Database, batchId: number): Record<string, number> {
   return counts;
 }
 
+/**
+ * The pages a batch's rows come back onto, and the parents of its pages — the root must list a
+ * child that comes back. Whoever untrashes the batch runs `ensureVisible` on them afterwards.
+ */
+export function batchPages(db: Database, batchId: number): Set<number> {
+  const touched = new Set<number>();
+  for (const t of BATCHED_TABLES) {
+    if (t === 'custom_columns') continue;
+    const cols = t === 'pages' ? ['id', 'parent_id'] : ['page_id'];
+    for (const col of cols) {
+      for (const r of db.prepare(`SELECT ${col} AS p FROM ${t} WHERE del_batch = ?`).all(batchId) as Array<{ p: number | null }>) {
+        if (r.p !== null) touched.add(r.p);
+      }
+    }
+  }
+  return touched;
+}
+
 /** Drop batches that no row carries any more and that hold no Bereich to put back. */
 function dropEmptyBatches(db: Database, ids: Iterable<number>): void {
   const carried = BATCHED_TABLES.map((t) => `EXISTS (SELECT 1 FROM ${t} WHERE del_batch = trash_batches.id)`).join(' OR ');
@@ -184,17 +202,7 @@ export function restoreBatch(db: Database, batchId: unknown): { restored: Record
     throw new HttpError(409, `„${blocker.name}“ liegt im Papierkorb — bitte zuerst die Seite wiederherstellen.`);
   }
   return transaction(db, () => {
-    const touched = new Set<number>();
-    for (const t of BATCHED_TABLES) {
-      if (t === 'custom_columns') continue;
-      // A page's parent too: the root must list a child that comes back (`ensureVisible`).
-      const cols = t === 'pages' ? ['id', 'parent_id'] : ['page_id'];
-      for (const col of cols) {
-        for (const r of db.prepare(`SELECT ${col} AS p FROM ${t} WHERE del_batch = ?`).all(batch.id) as Array<{ p: number | null }>) {
-          if (r.p !== null) touched.add(r.p);
-        }
-      }
-    }
+    const touched = batchPages(db, batch.id);
 
     let bereich: { page_id: number; key: string } | null = null;
     const titles = new Map<string, string>();

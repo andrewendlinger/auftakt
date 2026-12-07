@@ -2360,6 +2360,38 @@ try {
     check('…and the source still has it, live', (await ok('GET', `/pages/${half.id}`)).deleted_at === null && !(await ok('GET', '/deleted')).some((b) => b.reason === 'moved-out' && b.root.id === half.id));
   }
 
+  // ------------------------------------------- an undo's untrash repairs visibility (full review)
+  // What an undo brings back from the Papierkorb must have somewhere to show, as with a restore:
+  // a row whose Bereich was removed since gets one, a page whose list on its parent went too gets
+  // that back.
+  console.log('\n== an undo brings rows and pages back visible, as a restore does (full review)');
+  {
+    const V = await ok('POST', '/seasons', { label: 'Sichtbar-Ziel' });
+    const shows = async (pageId, test) => {
+      const page = await ok('GET', `/pages/${pageId}`);
+      const layout = JSON.parse(page.layout ?? (await ok('GET', `/types/${page.type_id}`)).template);
+      return layout.flatMap((b) => [b, ...(b.children ?? [])]).some(test);
+    };
+    const holder = await projectPage((await artistPage('Sichtbar-Künstler')).id, 'Sichtbar-Projekt');
+    const contact = await ok('POST', '/contacts', { page_id: holder.id, name: 'Sichtbar-Kontakt' });
+    const movedContact = await ok('POST', '/transfer', { what: { kind: 'contact', id: contact.id }, to: { season: V.id }, mode: 'move' });
+    const template = JSON.parse((await ok('GET', `/types/${TYPE.projekt}`)).template);
+    await ok('PATCH', `/pages/${holder.id}`, { layout: template.filter((b) => b.kind !== 'kontakte') });
+    const undoContact = await req('POST', `/transfer/${movedContact.token}/undo`);
+    check('a contact comes back by undo after its emptied Bereich was removed', undoContact.status === 200 && (await ok('GET', `/contacts/${contact.id}`)).deleted_at === null, `${undoContact.status} ${JSON.stringify(undoContact.body)}`);
+    check('…with a Kontakte Bereich to show it', await shows(holder.id, (b) => b.kind === 'kontakte'));
+
+    const zelt = await ok('POST', '/types', { name: 'Zelt', plural: 'Zelte', color: '#9a3412' });
+    const tent = await ok('POST', '/pages', { type_id: zelt.id, parent_id: ROOT, name: 'Sichtbar-Zelt' });
+    const movedTent = await ok('POST', '/transfer', { what: { kind: 'page', id: tent.id }, to: { season: V.id }, mode: 'move' });
+    const rootLayout = JSON.parse((await ok('GET', `/pages/${ROOT}`)).layout ?? '[]');
+    const tentList = rootLayout.find((b) => b.kind === 'unterseiten' && b.config?.typeFilter?.includes(zelt.key));
+    await ok('DELETE', `/pages/${ROOT}/bereiche/${tentList.key}`, { entries: 'delete' });
+    const undoTent = await req('POST', `/transfer/${movedTent.token}/undo`);
+    check('a page comes back by undo after its emptied list on the root was removed', undoTent.status === 200 && (await ok('GET', `/pages/${tent.id}`)).deleted_at === null, `${undoTent.status} ${JSON.stringify(undoTent.body)}`);
+    check('…and the root lists it again', await shows(ROOT, (b) => b.kind === 'unterseiten' && (!b.config?.typeFilter || b.config.typeFilter.includes(zelt.key))));
+  }
+
   // ----------------------------------------------------------- per-window season routing
   // A window pins its season and sends it with every request (X-Auftakt-Season, or ?season=);
   // no header means the registry default. Each assertion is one leg of that contract.
