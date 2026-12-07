@@ -467,7 +467,8 @@ export function BereichTransferButton({ pageId, b, title }: { pageId: ID | null;
       title={`Bereich in andere ${term.singular} kopieren oder verschieben…`}
       aria-label={`Bereich „${title}“ in andere ${term.singular} kopieren oder verschieben`}
       data-bereich-transfer={b.key}
-      className="opacity-0 transition group-hover/frame:opacity-100 focus-visible:opacity-100"
+      // Zero-width until wanted, not just invisible: a narrow Bereich's title needs the room.
+      className="w-0! overflow-hidden opacity-0 group-hover/frame:w-7! group-hover/frame:opacity-100 focus-visible:w-7! focus-visible:opacity-100"
       onClick={() => openTransfer({ kind: 'bereich', pageId, key: b.key, title, bereichKind: b.kind })}
     >
       <SeasonIcon className="h-4 w-4" />
