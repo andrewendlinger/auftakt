@@ -113,7 +113,9 @@ export function TrashPage() {
             const on = b.root.page;
             const onLive = on && tree.byId.has(on.id);
             return (
-              <li key={b.id} className="flex items-start gap-3 px-4 py-3" data-batch={b.id} data-reason={b.reason}>
+              // Wraps in a narrow main column: the two buttons alone are wider than the row there, and
+              // the list's rounded `overflow-hidden` would cut them off rather than scroll.
+              <li key={b.id} className="flex flex-wrap items-start gap-3 px-4 py-3" data-batch={b.id} data-reason={b.reason}>
                 <div className="mt-0.5 shrink-0">
                   {type ? (
                     <TypeIcon icon={type.icon ?? '📄'} color={type.color} size="sm" />
@@ -123,7 +125,7 @@ export function TrashPage() {
                     </span>
                   )}
                 </div>
-                <div className="min-w-0 flex-1">
+                <div className="min-w-0 flex-1 basis-48">
                   <div className="text-sm font-medium text-neutral-800">
                     {batchTitle(b, types)}
                     {contents && <span className="ml-1.5 font-normal text-neutral-500">{contents}</span>}
@@ -163,7 +165,7 @@ export function TrashPage() {
                     </div>
                   )}
                 </div>
-                <div className="flex shrink-0 items-center gap-1">
+                <div className="ml-auto flex flex-wrap items-center justify-end gap-1">
                   <Btn
                     data-restore
                     disabled={busy === b.id || !!b.blocked_by}
