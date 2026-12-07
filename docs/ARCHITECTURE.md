@@ -278,9 +278,11 @@ with it (WP-32). `erledigt_am` is derived in the `transform`; a body may send it
 pair the undo stack restores (SDL-02). „Done" is the Status option with `done: true`
 (`doneStatusValue`), and a stamp is a completion date only while its task is done: moving the flag
 stamps the tasks it reaches unless they carry one and clears none, so its way back finds the real
-dates — which is why every reader asks the status before the stamp. Done tasks leave the default
-list after `ARCHIVE_AFTER_DAYS` (30), and any `scope` but exactly `archive` or `all` hides the
-archive (SDL-04).
+dates — which is why every reader asks the status before the stamp. `POST /usage/reassign` into the
+done status is the one deliberate exception: it keeps a stamp the tasks already carry, so removing
+the old done option and moving its tasks onto the new one keeps their real completion dates. Done
+tasks leave the default list after `ARCHIVE_AFTER_DAYS` (30), and any `scope` but exactly `archive`
+or `all` hides the archive (SDL-04).
 
 `DELETE /tasks/:id/tree` and `POST …/tree/restore` take a task with its live subtasks (archived too,
 TTU-05) as one batch via `liveSubtreeIds`; the client's `descendantsOf` mirrors that walk for the
