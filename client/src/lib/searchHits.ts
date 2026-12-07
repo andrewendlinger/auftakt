@@ -11,8 +11,6 @@ export interface Hit {
   label: string;
   sub?: string;
   pageId: ID;
-  /** The Bereich to scroll to on arrival — a Notiz hit's. */
-  bereich?: string;
 }
 
 /**
@@ -42,10 +40,10 @@ export function buildHits(r: SearchResults, tree: PageTree, eventType: (value: s
       });
     }
   }
-  const item = (key: string, group: string, label: string, pageId: ID, extra?: string, bereich?: string) => {
+  const item = (key: string, group: string, label: string, pageId: ID, extra?: string) => {
     if (!tree.byId.has(pageId)) return;
     const sub = [extra, where(pageId)].filter(Boolean).join(' · ');
-    hits.push({ key, group, label, sub: sub || undefined, pageId, bereich });
+    hits.push({ key, group, label, sub: sub || undefined, pageId });
   };
   for (const t of r.tasks) item(`t${t.id}`, 'Aufgaben', t.title, t.page_id);
   for (const e of r.events) {
@@ -53,6 +51,6 @@ export function buildHits(r: SearchResults, tree: PageTree, eventType: (value: s
   }
   for (const c of r.contacts) item(`c${c.id}`, 'Kontakte', c.name, c.page_id, c.role ?? undefined);
   for (const l of r.links) item(`l${l.id}`, 'Links & Dokumente', l.label, l.page_id);
-  for (const x of r.texts) item(`x${x.id}`, 'Notizen', x.title, x.page_id, undefined, x.bereich_key);
+  for (const x of r.texts) item(`x${x.id}`, 'Notizen', x.title, x.page_id);
   return hits;
 }

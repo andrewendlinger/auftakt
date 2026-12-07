@@ -35,7 +35,7 @@ describe('buildHits', () => {
     expect(hits[1]).toMatchObject({ label: 'NL1 · Tour', sub: 'in Nordlicht' });
     expect(hits[2]).toMatchObject({ label: 'Plakat', sub: 'NL1 · Tour', pageId: 3 });
     expect(hits[3]).toMatchObject({ sub: 'Probe · Datum offen · Nordlicht' });
-    expect(hits[4]).toMatchObject({ label: 'Ablauf', bereich: 'cs4' });
+    expect(hits[4]).toMatchObject({ label: 'Ablauf', sub: 'NL1 · Tour', pageId: 3 });
   });
   it('drops a hit whose page is not in the tree', () => {
     expect(buildHits({ ...empty, contacts: [{ id: 1, page_id: 99, name: 'X', role: null, email: null }] }, tree, (v) => v)).toEqual([]);

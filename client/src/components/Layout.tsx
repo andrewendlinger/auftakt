@@ -3,6 +3,7 @@ import { Link, NavLink, Navigate, Outlet, useMatch, useOutletContext, useParams 
 import type { ID } from '../api/types';
 import type { PageTree } from '../lib/pageTree';
 import { isValidId } from '../lib/routeParams';
+import { GlobalSearch } from './GlobalSearch';
 import { SeasonSwitcher } from './SeasonSwitcher';
 import { SidebarIcon } from './icons';
 import { ErrorState, Spinner } from './ui';
@@ -32,7 +33,7 @@ export function useShell(): ShellContext {
 }
 
 /**
- * The app frame: the dark top bar (sidebar toggle, brand, season switch, Archiv, Papierkorb, Saisons, Einstellungen),
+ * The app frame: the dark top bar (sidebar toggle, brand, season switch, search, Archiv, Papierkorb, Saisons, Einstellungen),
  * the page tree on the left, and the scrolling content on the right. The tree is read once here
  * and handed down, so the sidebar and the page view never disagree about it.
  */
@@ -64,9 +65,12 @@ export function Layout() {
           Auftakt
         </Link>
         <SeasonSwitcher />
+        <div className="flex min-w-0 flex-1 justify-center px-2">
+          <GlobalSearch tree={tree} />
+        </div>
         {/* Fixed page names, deliberately not `EditableLabel`: renaming the app's own
             navigation only obscures where a link leads. */}
-        <nav className="ml-auto flex items-center gap-1">
+        <nav className="flex shrink-0 items-center gap-1">
           <NavLink to="/archiv" className={navClass}>
             Archiv
           </NavLink>
