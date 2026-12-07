@@ -113,7 +113,7 @@ function notePage(db: Database, batch: BatchRow, note: BereichNote): number | nu
  * The trashed page a batch's top rows hang off, if one does — restoring under it would bring rows
  * back onto a page nobody can see. Pages of the same batch are fine: they come back together.
  */
-function blockingPage(db: Database, batchId: number): { id: number; name: string } | null {
+export function blockingPage(db: Database, batchId: number): { id: number; name: string } | null {
   const sqls = [
     `SELECT pp.id, pp.name FROM pages r JOIN pages pp ON pp.id = r.parent_id
       WHERE r.del_batch = ?1 AND pp.deleted_at IS NOT NULL AND pp.del_batch IS NOT ?1 LIMIT 1`,

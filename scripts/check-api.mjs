@@ -1217,6 +1217,14 @@ try {
 
     const empty = await ok('DELETE', `/pages/${page.id}/bereiche/links`, {});
     check('an empty Bereich goes without a batch', empty.batch === null && !(await keys()).includes('links'), JSON.stringify(empty));
+
+    const doomed = await artistPage('Ausräumen-weg');
+    const lost = await ok('POST', '/contacts', { page_id: doomed.id, name: 'mit dem Bereich weg' });
+    const removal = await ok('DELETE', `/pages/${doomed.id}/bereiche/kontakte`, { entries: 'delete' });
+    await ok('DELETE', `/pages/${doomed.id}`);
+    const late = await req('POST', `/transfer/${removal.token}/undo`);
+    check('undoing a removal once its page is in the Papierkorb is refused', late.status === 409, String(late.status));
+    check('…so its entries stay trashed', (await req('GET', `/contacts/${lost.id}`)).status === 404);
   }
 
   // ------------------------------------------------------- transfer within the season (SPEC §2)
@@ -1245,6 +1253,21 @@ try {
     const stale = await req('POST', `/transfer/${third.token}/undo`);
     check('an undo that would overwrite a column changed since is refused', stale.status === 409, String(stale.status));
     check('…and leaves it as it is', (await ok('GET', `/events/${event.id}`)).bereich_key === 'anderswo');
+
+    // Rows an undo would bring back onto a page trashed since would be live and on no page anyone sees.
+    const left = await artistPage('Transfer-verlassen');
+    const tenant = await ok('POST', '/contacts', { page_id: left.id, name: 'zieht aus' });
+    const out = await ok('POST', '/transfer', { what: { kind: 'contact', id: tenant.id }, to: { page_id: dst.id }, mode: 'move' });
+    await ok('DELETE', `/pages/${left.id}`);
+    const ontoTrashed = await req('POST', `/transfer/${out.token}/undo`);
+    check('an undo back onto a page trashed since is refused', ontoTrashed.status === 409, String(ontoTrashed.status));
+    check('…and the row stays where it went', (await ok('GET', `/contacts/${tenant.id}`)).page_id === dst.id);
+    const leftToo = await artistPage('Transfer-verlassen-2');
+    await ok('POST', '/contacts', { page_id: leftToo.id, name: 'zieht mit dem Bereich aus' });
+    const bOut = await ok('POST', '/transfer', { what: { kind: 'bereich', page_id: leftToo.id, key: 'kontakte' }, to: { page_id: dst.id }, mode: 'move' });
+    await ok('DELETE', `/pages/${leftToo.id}`);
+    const bBack = await req('POST', `/transfer/${bOut.token}/undo`);
+    check('…the same for a Bereich moved off it', bBack.status === 409, String(bBack.status));
 
     const parent = await ok('POST', '/tasks', { title: 'mit Kind', page_id: src.id });
     const child = await ok('POST', '/tasks', { title: 'Kind', parent_id: parent.id });

@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { getPage, hiddenBy, layoutOf, movePage } from './pages';
 import { HttpError } from './query';
 import { transaction, type Database, type SqlValue } from './sqlite';
-import { untrash } from './trash';
+import { blockingPage, untrash } from './trash';
 
 /**
  * `undo_journal`: the inverse of a multi-row change, stored under a token the client's undo sends
@@ -64,7 +64,7 @@ export class Journal {
     const ops: JournalOp[] = [];
     for (const { table, id, before } of this.touched.values()) {
       const cols = Object.keys(before);
-      const now = this.db.prepare(`SELECT ${cols.join(', ')} FROM ${table} WHERE id = ?`).get(id) as Values | undefined;
+      const now = this.db.prepare(`SELECT ${cols.join(', ')}, deleted_at FROM ${table} WHERE id = ?`).get(id) as Values | undefined;
       if (!now) continue;
       const changed = cols.filter((c) => !same(before[c], now[c]));
       if (!changed.length) continue;
@@ -72,7 +72,9 @@ export class Journal {
         op: 'set',
         table,
         id,
-        expect: Object.fromEntries(changed.map((c) => [c, now[c] ?? null])),
+        // The trash state too, which the undo never writes: a row trashed or restored since is
+        // not the row this change left.
+        expect: { ...Object.fromEntries(changed.map((c) => [c, now[c] ?? null])), deleted_at: now.deleted_at ?? null },
         set: Object.fromEntries(changed.map((c) => [c, before[c] ?? null])),
       });
     }
@@ -92,9 +94,10 @@ export class Journal {
 const STALE = 'Seitdem wurde hier etwas geändert — Rückgängig ist nicht mehr möglich.';
 
 /**
- * Apply a journal's inverse in one transaction. Refused (409) when a touched row moved since, when
- * a created row was edited or is referenced by something newer, or when the result would leave
- * content without a Bereich (a row added since into a Bereich the undo takes away).
+ * Apply a journal's inverse in one transaction. Refused (409) when a touched row moved since or
+ * went to or came back from the Papierkorb, when a page it would put something back onto is
+ * trashed, when a created row was edited or is referenced by something newer, or when the result
+ * would leave content without a Bereich (a row added since into a Bereich the undo takes away).
  */
 export function undoJournal(db: Database, token: string): void {
   const row = db.prepare('SELECT inverse FROM undo_journal WHERE token = ?').get(token) as { inverse: string } | undefined;
@@ -104,17 +107,21 @@ export function undoJournal(db: Database, token: string): void {
     db.exec('PRAGMA defer_foreign_keys = ON');
     const pages = new Set<number>();
     const tables = new Set<string>();
+    // Every page the undo puts something back onto must still be live: a row brought back onto a
+    // trashed page would be live content nobody can see, outside that page's batch.
+    const live = (id: unknown): boolean => getPage(db, id)?.deleted_at === null;
     for (const op of ops) {
       if (op.op === 'set') {
         const cols = Object.keys(op.expect);
         const now = db.prepare(`SELECT ${cols.join(', ')} FROM ${op.table} WHERE id = ?`).get(op.id) as Values | undefined;
         if (!now || cols.some((c) => !same(now[c], op.expect[c]))) throw new HttpError(409, STALE);
+        if (op.table !== 'pages' && typeof op.set.page_id === 'number' && !live(op.set.page_id)) throw new HttpError(409, STALE);
       } else if (op.op === 'remove') {
         const now = db.prepare(`SELECT * FROM ${op.table} WHERE id = ?`).get(op.id) as Values | undefined;
         if (!now || !same(now, op.expect)) throw new HttpError(409, STALE);
       } else if (op.op === 'place') {
-        if (getPage(db, op.id)?.parent_id !== op.expect_parent) throw new HttpError(409, STALE);
-      } else if (!db.prepare('SELECT 1 FROM trash_batches WHERE id = ?').get(op.batch)) {
+        if (!live(op.id) || getPage(db, op.id)?.parent_id !== op.expect_parent || !live(op.parent_id)) throw new HttpError(409, STALE);
+      } else if (!db.prepare('SELECT 1 FROM trash_batches WHERE id = ?').get(op.batch) || blockingPage(db, op.batch)) {
         throw new HttpError(409, STALE);
       }
     }
