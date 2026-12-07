@@ -1277,6 +1277,32 @@ try {
     await ok('POST', '/transfer', { what: { kind: 'task', id: alone.id }, to: { page_id: src.id }, mode: 'move' });
     const promoted = await ok('GET', `/tasks/${alone.id}`);
     check('a subtask moved on its own becomes a task', promoted.parent_id === null && promoted.page_id === src.id, JSON.stringify([promoted.parent_id, promoted.page_id]));
+
+    // An undo keeps the task rules a PATCH is held to: subtasks follow their task back, and a
+    // subtask goes back only under a task that is still a task, on the page it left.
+    const home = await artistPage('Aufgaben-Heimat');
+    const away = await artistPage('Aufgaben-Fremde');
+    const aside = await artistPage('Aufgaben-Abseits');
+    const lead = await ok('POST', '/tasks', { title: 'zieht um', page_id: home.id });
+    const leadMove = await ok('POST', '/transfer', { what: { kind: 'task', id: lead.id }, to: { page_id: away.id }, mode: 'move' });
+    const born = await ok('POST', '/tasks', { title: 'dort dazugekommen', parent_id: lead.id });
+    await ok('POST', `/transfer/${leadMove.token}/undo`);
+    check('an undone task move takes subtasks added since along', (await ok('GET', `/tasks/${born.id}`)).page_id === home.id, JSON.stringify(await ok('GET', `/tasks/${born.id}`)));
+    const elder = await ok('POST', '/tasks', { title: 'Eltern', page_id: home.id });
+    const solo = await ok('POST', '/tasks', { title: 'geht allein', parent_id: elder.id });
+    const adopter = await ok('POST', '/tasks', { title: 'nimmt die Eltern auf', page_id: home.id });
+    const soloMove = await ok('POST', '/transfer', { what: { kind: 'task', id: solo.id }, to: { page_id: away.id }, mode: 'move' });
+    await ok('PATCH', `/tasks/${elder.id}`, { parent_id: adopter.id });
+    const deeper = await req('POST', `/transfer/${soloMove.token}/undo`);
+    check('an undo that would make a third level is refused', deeper.status === 409, String(deeper.status));
+    check('…and leaves the subtask a task where it went', (await ok('GET', `/tasks/${solo.id}`)).parent_id === null);
+    await ok('PATCH', `/tasks/${elder.id}`, { parent_id: null });
+    const solo2 = await ok('POST', '/tasks', { title: 'geht auch allein', parent_id: elder.id });
+    const solo2Move = await ok('POST', '/transfer', { what: { kind: 'task', id: solo2.id }, to: { page_id: away.id }, mode: 'move' });
+    await ok('POST', '/transfer', { what: { kind: 'task', id: elder.id }, to: { page_id: aside.id }, mode: 'move' });
+    const astray = await req('POST', `/transfer/${solo2Move.token}/undo`);
+    check('an undo that would put a subtask on another page than its task is refused', astray.status === 409, String(astray.status));
+
     const samePage = await req('POST', '/transfer', { what: { kind: 'task', id: parent.id }, to: { page_id: dst.id }, mode: 'move' });
     check('a move onto its own page is refused — Bereiche change by PATCH', samePage.status === 400, String(samePage.status));
 

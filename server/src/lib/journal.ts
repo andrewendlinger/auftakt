@@ -97,7 +97,8 @@ const STALE = 'Seitdem wurde hier etwas geändert — Rückgängig ist nicht meh
  * Apply a journal's inverse in one transaction. Refused (409) when a touched row moved since or
  * went to or came back from the Papierkorb, when a page it would put something back onto is
  * trashed, when a created row was edited or is referenced by something newer, or when the result
- * would leave content without a Bereich (a row added since into a Bereich the undo takes away).
+ * would leave content without a Bereich (a row added since into a Bereich the undo takes away) or
+ * break the task rules (`settleTasks`).
  */
 export function undoJournal(db: Database, token: string): void {
   const row = db.prepare('SELECT inverse FROM undo_journal WHERE token = ?').get(token) as { inverse: string } | undefined;
@@ -144,6 +145,7 @@ export function undoJournal(db: Database, token: string): void {
         untrash(db, op.batch);
       }
     }
+    settleTasks(db, ops.flatMap((op) => (op.op === 'set' && op.table === 'tasks' ? [op.id] : [])));
     // A row added since that references a created one (a task on a copied page) blocks its removal.
     if (tables.size && (db.prepare('PRAGMA foreign_key_check').all() as unknown[]).length) throw new HttpError(409, STALE);
     for (const id of pages) {
@@ -152,4 +154,38 @@ export function undoJournal(db: Database, token: string): void {
     }
     db.prepare('DELETE FROM undo_journal WHERE token = ?').run(token);
   })();
+}
+
+interface TaskPlace {
+  id: number;
+  parent_id: number | null;
+  page_id: number;
+  bereich_key: string | null;
+}
+
+/**
+ * The task rules `placeUnder` holds a PATCH to, after an undo rewrote tasks: a task takes its
+ * subtasks (any state, ones added since included) to its page and key; a subtask sits under a
+ * task, not a subtask, on its page and key, and has none of its own. The journal saw the tree as
+ * it was, so a parent moved or re-parented since makes the undo stale (409).
+ */
+function settleTasks(db: Database, ids: readonly number[]): void {
+  const get = db.prepare('SELECT id, parent_id, page_id, bereich_key FROM tasks WHERE id = ?');
+  const rows = ids.map((id) => get.get(id) as TaskPlace | undefined).filter((t): t is TaskPlace => !!t);
+  const follow = db.prepare('UPDATE tasks SET page_id = ?, bereich_key = ? WHERE parent_id = ?');
+  for (const t of rows) if (t.parent_id === null) follow.run(t.page_id, t.bereich_key, t.id);
+  const hasSubtasks = db.prepare('SELECT 1 FROM tasks WHERE parent_id = ? LIMIT 1');
+  for (const t of rows) {
+    if (t.parent_id === null) continue;
+    const parent = get.get(t.parent_id) as TaskPlace | undefined;
+    if (
+      !parent ||
+      parent.parent_id !== null ||
+      parent.page_id !== t.page_id ||
+      parent.bereich_key !== t.bereich_key ||
+      hasSubtasks.get(t.id)
+    ) {
+      throw new HttpError(409, STALE);
+    }
+  }
 }
