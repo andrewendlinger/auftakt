@@ -51,11 +51,11 @@ if (!process.env.TZ_CHECK_CHILD) {
 const { check, count } = createCheck(MARKERS.narrow);
 
 /*
- * Generation 2 (the page tree) retired the artist/project routes and the season copy some cases
- * below drive. Such a case is kept, not deleted, and prints why it did not run.
+ * What still waits for the page-tree rebuild of its route (M3-C). Such a case is kept, not
+ * deleted, and prints why it did not run.
  */
-const PAGE_ROUTES = 'drives the artist/project routes generation 2 retired; ported with the page-tree routes (M3-B)';
-const SEASON_COPY = 'the season copy is rebuilt for the page tree (M3-B); until then copySeasonData refuses';
+const SEASON_COPY = 'M3-C: the season copy is rebuilt for the page tree; until then copySeasonData refuses';
+const DASHBOARD = 'M3-C: the dashboard still reads the v1 tables until its page-tree rebuild';
 /**
  * @param {string} what
  * @param {string} reason
@@ -240,21 +240,23 @@ try {
     return r.body;
   };
 
-  if (!skip('created_at/updated_at/erledigt_am, the dashboard window (SDL-10), the purge countdown (PGS-12)', PAGE_ROUTES)) {
+  {
     // the editable "done" value, read the way the server does
     const cols = await api('GET', '/custom-columns');
     const status = cols.find((c) => c.key === 'status');
     const doneValue = JSON.parse(status.options).find((o) => o.done)?.value;
 
-    const artist = await api('POST', '/artists', { name: 'TZ-Test' });
+    const root = (await api('GET', '/pages')).find((p) => p.parent_id === null);
+    const kuenstler = (await api('GET', '/types')).find((t) => t.key === 'kuenstler');
+    const artist = await api('POST', '/pages', { type_id: kuenstler.id, parent_id: root.id, name: 'TZ-Test' });
     check('created_at is stamped on the local day', artist.created_at.slice(0, 10) === localDay(), artist.created_at);
     check('created_at is the space format', SPACE_STAMP.test(artist.created_at), artist.created_at);
 
-    const patched = await api('PATCH', `/artists/${artist.id}`, { notes: 'x' });
+    const patched = await api('PATCH', `/pages/${artist.id}`, { notes: 'x' });
     check('updated_at is stamped on the local day (CCL-05)', patched.updated_at.slice(0, 10) === localDay(), patched.updated_at);
 
     // erledigt_am (SDL-07) — and the export renders exactly this slice
-    const task = await api('POST', '/tasks', { title: 'TZ-Aufgabe', artist_id: artist.id });
+    const task = await api('POST', '/tasks', { title: 'TZ-Aufgabe', page_id: artist.id });
     const done = await api('PATCH', `/tasks/${task.id}`, { status: doneValue });
     check('erledigt_am is the space format (SRV-08/SDB-07)', SPACE_STAMP.test(done.erledigt_am), done.erledigt_am);
     check('erledigt_am lands on the local calendar day (SDL-07)', done.erledigt_am.slice(0, 10) === localDay(), done.erledigt_am);
@@ -265,29 +267,32 @@ try {
     // The 14-day split is the client's (lib/eventGroups.ts, check:unit). The server owns the *today*
     // edge — „from today onwards, running multi-day events included" — which a bare date('now') gets
     // wrong both ways: Kiritimati would let „gestern" in, Midway would drop „heute".
-    const mk = (title, start_at, /** @type {string | null} */ end_at = null) =>
-      api('POST', '/events', { artist_id: artist.id, type: 'Auftritt', title, start_at, end_at, all_day: 1 });
-    await mk('heute', dayOffset(0));
-    await mk('gestern', dayOffset(-1));
-    await mk('laeuft', dayOffset(-2), dayOffset(2));
-    await mk('vorbei', dayOffset(-3), dayOffset(-1));
-    await mk('spaet', dayOffset(400));
-    // „Datum offen" carries no date and therefore no all_day either (lib/eventTime.ts).
-    await api('POST', '/events', { artist_id: artist.id, type: 'Auftritt', title: 'offen', start_at: null, all_day: 0 });
-    const dash = await api('GET', '/dashboard');
-    const titles = dash.upcoming.map((e) => e.title);
-    check('the list includes an event starting today (SDL-10)', titles.includes('heute'), titles.join(', '));
-    check('the list excludes yesterday (SDL-10)', !titles.includes('gestern'), titles.join(', '));
-    check('a multi-day event running across today stays in (SDL-10)', titles.includes('laeuft'), titles.join(', '));
-    check('a multi-day event that ended yesterday is gone', !titles.includes('vorbei'), titles.join(', '));
-    check('„Datum offen" is listed, and first', titles[0] === 'offen', titles.join(', '));
-    check('nothing is capped — an event 400 days out is listed', titles.includes('spaet'), titles.join(', '));
+    if (!skip('the dashboard window (SDL-10)', DASHBOARD)) {
+      const mk = (title, start_at, /** @type {string | null} */ end_at = null) =>
+        api('POST', '/events', { page_id: artist.id, type: 'Auftritt', title, start_at, end_at, all_day: 1 });
+      await mk('heute', dayOffset(0));
+      await mk('gestern', dayOffset(-1));
+      await mk('laeuft', dayOffset(-2), dayOffset(2));
+      await mk('vorbei', dayOffset(-3), dayOffset(-1));
+      await mk('spaet', dayOffset(400));
+      // „Datum offen" carries no date and therefore no all_day either (lib/eventTime.ts).
+      await api('POST', '/events', { page_id: artist.id, type: 'Auftritt', title: 'offen', start_at: null, all_day: 0 });
+      const dash = await api('GET', '/dashboard');
+      const titles = dash.upcoming.map((e) => e.title);
+      check('the list includes an event starting today (SDL-10)', titles.includes('heute'), titles.join(', '));
+      check('the list excludes yesterday (SDL-10)', !titles.includes('gestern'), titles.join(', '));
+      check('a multi-day event running across today stays in (SDL-10)', titles.includes('laeuft'), titles.join(', '));
+      check('a multi-day event that ended yesterday is gone', !titles.includes('vorbei'), titles.join(', '));
+      check('„Datum offen" is listed, and first', titles[0] === 'offen', titles.join(', '));
+      check('nothing is capped — an event 400 days out is listed', titles.includes('spaet'), titles.join(', '));
+    }
 
-    // deleted_at + the purge countdown (PGS-12)
-    await api('DELETE', `/tasks/${task.id}`);
+    // deleted_at + the purge countdown (PGS-12): a Papierkorb entry is a batch, dated by its `at`
+    const gone = await api('DELETE', `/tasks/${task.id}`);
     const trash = await api('GET', '/deleted');
-    const row = trash.find((i) => i.type === 'task' && i.id === task.id);
-    check('deleted_at is stamped on the local day', row.deleted_at.slice(0, 10) === localDay(), row.deleted_at);
+    const row = trash.find((b) => b.id === gone.batch);
+    check('the batch is dated on the local day', row.at.slice(0, 10) === localDay(), row.at);
+    check('…in the space format', SPACE_STAMP.test(row.at), row.at);
     // exactly what the client's daysUntil() does: whole calendar days, both sides naive local
     const asDay = (s) => { const [y, m, d] = s.slice(0, 10).split('-').map(Number); return Date.UTC(y, m - 1, d); };
     const daysLeft = Math.round((asDay(row.purge_at) - asDay(localDay())) / 86400000);

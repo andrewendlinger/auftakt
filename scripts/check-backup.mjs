@@ -87,17 +87,20 @@ adopt(
 const CONTENT = 'parent_id IS NOT NULL AND deleted_at IS NULL';
 
 /**
- * Hang one Künstler page under a season's root, on disk — the page routes come with M3-B.
- * @param {string} file
+ * Hang one Künstler page under a season's root, through the API.
  * @param {string} name
+ * @param {number} [season] pins the request to that season, as a window does
  */
-function plantPage(file, name) {
-  const db = openDb(file);
-  db.prepare(
-    `INSERT INTO pages (type_id, parent_id, name)
-     VALUES ((SELECT id FROM page_types WHERE key = 'kuenstler'), (SELECT id FROM pages WHERE parent_id IS NULL), ?)`,
-  ).run(name);
-  db.close();
+async function plantPage(name, season) {
+  const headers = season ? { 'x-auftakt-season': String(season) } : undefined;
+  const pages = (await request(api('pages'), { headers })).body;
+  const types = (await request(api('types'), { headers })).body;
+  const r = await request(api('pages'), {
+    method: 'POST',
+    headers,
+    body: { type_id: types.find((t) => t.key === 'kuenstler').id, parent_id: pages.find((p) => p.parent_id === null).id, name },
+  });
+  if (!r.ok) throw new Error(`plantPage ${name} → ${r.status} ${JSON.stringify(r.body)}`);
 }
 
 /** Count rows in a snapshot on disk — the whole point is that copies are not empty. */
@@ -119,12 +122,12 @@ console.log('\nBackup & Import\n');
 
 // --- fixtures: two seasons, both with data, the active one's last write via the API ---
 await post('backup/dir', { dir: backupDir });
-plantPage(join(dataDir, 'auftakt.db'), 'Aktive Saison Künstlerin');
+await plantPage('Aktive Saison Künstlerin');
 // Through the server's own connection, so it sits in the WAL when the backup runs.
 const MARKER = [{ value: 'wal', label: 'Aktive Saison', color: '#e2e8f0' }];
 await request(api('settings'), { method: 'PATCH', body: { link_categories: MARKER } });
 const second = (await post('seasons', { label: 'Zweite Saison' })).body;
-plantPage(join(dataDir, second.file), 'Zweite Saison Künstler');
+await plantPage('Zweite Saison Künstler', second.id);
 
 // A hand-installed announcement (WP-63): it lives only in `seasons.json`, written by no route, so
 // its survival in backups is asserted here. Written directly, the way the real one is.

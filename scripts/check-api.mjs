@@ -114,7 +114,6 @@ let seasonScopeBare = null;
  * @type {Record<string, number>}
  */
 let purge = {};
-let deepTree = [];
 /**
  * The non-default-season sweep (PR50-07): planted on disk before the restart, asserted around the
  * second boot.
@@ -128,14 +127,11 @@ function cleanup() {
 process.on('exit', cleanup);
 
 /*
- * Generation 2 (the page tree) retired the artist/project model most sections below drive. Such a
- * section is kept, not deleted — its port starts from the invariant it guards — and prints why it
- * did not run.
+ * What still waits for the page-tree rebuild of its route (M3-C). Such a section is kept, not
+ * deleted — its port starts from the invariant it guards — and prints why it did not run.
  */
-const PAGE_ROUTES = 'drives the artist/project routes generation 2 retired; ported with the page-tree routes (M3-B)';
-const SEASON_COPY = 'the season copy is rebuilt for the page tree (M3-B); until then copySeasonData refuses';
-const V1_CHAIN = 'a v1-chain step, frozen in legacy/v1.ts and reached only through the conversion (check:migrate)';
-const NO_SCOPED_COLUMNS = 'generation 2 has no per-page task columns: custom columns are season-wide';
+const SEASON_COPY = 'M3-C: the season copy is rebuilt for the page tree; until then copySeasonData refuses';
+const ROLLUPS = 'M3-C: the dashboard and search still read the v1 tables until their page-tree rebuild';
 let skipped = 0;
 
 /**
@@ -152,169 +148,149 @@ function skip(reason, what) {
 try {
   await startServer();
 
+  // The page tree every section builds on: the root (the season itself) and the built-in types.
+  const ROOT = (await ok('GET', '/pages')).find((p) => p.parent_id === null).id;
+  /** @type {Record<string, number>} */
+  const TYPE = Object.fromEntries((await ok('GET', '/types')).map((t) => [t.key, t.id]));
+  /** A Künstler page on the Übersicht — what most sections used an artist for. */
+  const artistPage = (name, extra = {}) => ok('POST', '/pages', { type_id: TYPE.kuenstler, parent_id: ROOT, name, ...extra });
+  /** A Projekt page under `parent`. */
+  const projectPage = (parent, name, extra = {}) => ok('POST', '/pages', { type_id: TYPE.projekt, parent_id: parent, name, ...extra });
+
   // ------------------------------------------------------------------ writable allowlist
   // A column absent from `writable` is dropped silently — 200, value gone (CCL-24) — so assert
-  // the drop.
+  // the drop. `createOnly` columns are the other half: set on create, refused when a PATCH moves them.
   console.log('\n== writable allowlist (CCL-24)');
-  if (!skip(PAGE_ROUTES)) {
-    const a = await ok('POST', '/artists', {
+  {
+    const a = await ok('POST', '/pages', {
+      type_id: TYPE.kuenstler,
+      parent_id: ROOT,
       name: 'Allowlist',
       deleted_at: '2020-01-01 00:00:00',
       created_at: '1999-01-01 00:00:00',
+      origin: 'artist:1',
       id: 9999,
     });
     check('an unlisted deleted_at is dropped on create', a.deleted_at === null, String(a.deleted_at));
     check('an unlisted created_at is dropped on create', !a.created_at.startsWith('1999'), a.created_at);
     check('an unlisted id is dropped on create', a.id !== 9999, String(a.id));
+    check('an unlisted origin is dropped on create', a.origin === null, String(a.origin));
 
-    const before = (await ok('GET', `/artists/${a.id}`)).created_at;
-    const patched = await ok('PATCH', `/artists/${a.id}`, { name: 'Allowlist 2', created_at: '1999-01-01 00:00:00' });
+    const before = (await ok('GET', `/pages/${a.id}`)).created_at;
+    const patched = await ok('PATCH', `/pages/${a.id}`, { name: 'Allowlist 2', created_at: '1999-01-01 00:00:00' });
     check('an unlisted created_at is dropped on patch', patched.created_at === before, patched.created_at);
     check('the listed column on the same payload still writes', patched.name === 'Allowlist 2', patched.name);
+
+    const other = await artistPage('Allowlist-Ziel');
+    const moved = await req('PATCH', `/pages/${a.id}`, { parent_id: other.id });
+    check('a PATCH moving a create-only parent_id is refused', moved.status === 400, String(moved.status));
+    const whole = await req('PATCH', `/pages/${a.id}`, { parent_id: ROOT, type_id: TYPE.kuenstler, name: 'Allowlist 3' });
+    check('…while one carrying the stored values passes (a whole-row form patch)', whole.status === 200 && whole.body.name === 'Allowlist 3', `${whole.status} ${whole.body?.name}`);
+    const task = await ok('POST', '/tasks', { page_id: a.id, title: 'bleibt' });
+    const rehome = await req('PATCH', `/tasks/${task.id}`, { page_id: other.id });
+    check("an item's page_id is not patchable — the transfer moves items", rehome.status === 400, String(rehome.status));
+    const noPage = await req('POST', '/contacts', { name: 'ohne Seite' });
+    check('an item create without page_id is refused', noPage.status === 400, String(noPage.status));
+    const deadPage = await req('POST', '/contacts', { name: 'tote Seite', page_id: 999999 });
+    check('…and so is one naming a page that does not exist', deadPage.status === 400, String(deadPage.status));
   }
 
-  // ------------------------------------------------------------------ per-entity layout (WP-25)
-  // `layout` is on both allowlists, stored as JSON text via `jsonColumns` and read back unparsed
-  // (`parseEntityLayout`). `null` must survive as SQL NULL, the "never arranged" sentinel.
-  console.log('\n== an entity carries its own layout (WP-25)');
-  if (!skip(PAGE_ROUTES)) {
-    const entries = [{ key: 'termine', width: 'half' }, { key: 'aufgaben', width: 'full' }];
-    const owner = await ok('POST', '/artists', { name: 'Anordnung' });
-    for (const [path, create] of [
-      ['/artists', { name: 'Anordnung Künstler' }],
-      ['/projects', { name: 'Anordnung Projekt', code: 'L1', artist_id: owner.id }],
+  // ------------------------------------------------- a page's own layout (WP-25, SPEC §1)
+  // Validated on every write; an arrangement canonically equal to the type's template is stored
+  // as NULL, the „follows the template" sentinel, so „Zurück zur Vorlage" and an edit that
+  // happens to restore it read the same.
+  console.log('\n== a page carries its own layout, NULL while it equals the template (WP-25)');
+  {
+    const page = await artistPage('Anordnung');
+    check('a fresh page follows its template', page.layout === null, String(page.layout));
+    const template = JSON.parse((await ok('GET', `/types/${TYPE.kuenstler}`)).template);
+    const own = template.map((b) => (b.key === 'kontakte' ? { ...b, w: 3 } : b));
+
+    const set = await ok('PATCH', `/pages/${page.id}`, { layout: own });
+    check('an arrangement of its own is stored as JSON text', JSON.parse(set.layout ?? '[]').find((b) => b.key === 'kontakte')?.w === 3, String(set.layout));
+    const read = await ok('GET', `/pages/${page.id}`);
+    check('…and reads back unparsed', read.layout === set.layout, String(read.layout));
+
+    // Same content, keys in another order and as JSON text: equal by what the user sees.
+    const shuffled = JSON.stringify(template.map((b) => Object.fromEntries(Object.entries(b).reverse())));
+    const back = await ok('PATCH', `/pages/${page.id}`, { layout: shuffled });
+    check('a layout equal to the template is stored as NULL', back.layout === null, String(back.layout));
+    await ok('PATCH', `/pages/${page.id}`, { layout: own });
+    const cleared = await ok('PATCH', `/pages/${page.id}`, { layout: null });
+    check('null puts it back on the template', cleared.layout === null, String(cleared.layout));
+
+    for (const [what, layout] of [
+      ['an unknown kind', [{ key: 'x', kind: 'quatsch', x: 0, w: 4, y: 0 }]],
+      ['a Bereich past the grid', [{ key: 'x', kind: 'aufgaben', x: 6, w: 8, y: 0 }]],
+      ['a Bereich narrower than its kind allows', [{ key: 'x', kind: 'aufgaben', x: 0, w: 2, y: 0 }]],
+      ['a key used twice', [{ key: 'x', kind: 'aufgaben', x: 0, w: 6, y: 0 }, { key: 'x', kind: 'termine', x: 6, w: 6, y: 1 }]],
+      ['a key repeated inside a Gruppe', [{ key: 'g', kind: 'gruppe', x: 0, w: 6, y: 0, children: [{ key: 'g', kind: 'notiz', x: 0, w: 4, y: 0 }] }]],
+      ['a Gruppe inside a Gruppe', [{ key: 'g', kind: 'gruppe', x: 0, w: 6, y: 0, children: [{ key: 'h', kind: 'gruppe', x: 0, w: 4, y: 0 }] }]],
+      ['a fixed height below the minimum', [{ key: 'x', kind: 'aufgaben', x: 0, w: 6, y: 0, h: 20 }]],
+      ['text that is not JSON', '[{'],
+      ['something that is not a list', { key: 'x' }],
     ]) {
-      const row = await ok('POST', path, create);
-      check(`a fresh ${path} row has no layout`, row.layout === null, String(row.layout));
-
-      const set = await ok('PATCH', `${path}/${row.id}`, { layout: entries });
-      check(`${path}: an array layout is stored as JSON text`, set.layout === JSON.stringify(entries), String(set.layout));
-
-      const read = await ok('GET', `${path}/${row.id}`);
-      check(`${path}: the layout reads back unparsed`, read.layout === JSON.stringify(entries), String(read.layout));
-
-      const cleared = await ok('PATCH', `${path}/${row.id}`, { layout: null });
-      check(`${path}: null clears it back to the template`, cleared.layout === null, String(cleared.layout));
+      const r = await req('PATCH', `/pages/${page.id}`, { layout });
+      check(`${what} is refused`, r.status === 400, `${r.status} ${JSON.stringify(r.body)}`);
     }
-  }
-
-  // ------------------------------------------------ per-entity task columns (WP-59)
-  // Same shape for `task_columns`: on both allowlists and in `jsonColumns`, since missing either
-  // is silent (CCL-24). `null` — "follows the season default" — must survive as SQL NULL, or a
-  // reset would store an empty map that stops following Einstellungen.
-  console.log('\n== an entity carries its own task columns (WP-59)');
-  if (!skip(NO_SCOPED_COLUMNS)) {
-    const map = { due: false, 'custom:99': true };
-    const owner = await ok('POST', '/artists', { name: 'Spaltenwahl' });
-    for (const [path, create] of [
-      ['/artists', { name: 'Spaltenwahl Künstler' }],
-      ['/projects', { name: 'Spaltenwahl Projekt', code: 'S9', artist_id: owner.id }],
-    ]) {
-      const row = await ok('POST', path, create);
-      check(`a fresh ${path} row follows the season default`, row.task_columns === null, String(row.task_columns));
-
-      const set = await ok('PATCH', `${path}/${row.id}`, { task_columns: map });
-      check(`${path}: an override map is stored as JSON text`, set.task_columns === JSON.stringify(map), String(set.task_columns));
-
-      const read = await ok('GET', `${path}/${row.id}`);
-      check(`${path}: the map reads back unparsed`, read.task_columns === JSON.stringify(map), String(read.task_columns));
-
-      // The season default (`enabled`) is untouched, or every other page would move too.
-      const due = (await ok('GET', '/custom-columns?scope=global')).find((c) => c.key === 'due');
-      check(`${path}: the column's own enabled is untouched`, due.enabled === 0, String(due.enabled));
-
-      const cleared = await ok('PATCH', `${path}/${row.id}`, { task_columns: null });
-      check(`${path}: null clears it back to the season default`, cleared.task_columns === null, String(cleared.task_columns));
-    }
+    const unchanged = await ok('GET', `/pages/${page.id}`);
+    check('…and none of them was stored', unchanged.layout === null, String(unchanged.layout));
+    const badTemplate = await req('PATCH', `/types/${TYPE.kuenstler}`, { template: [{ key: 'x', kind: 'quatsch', x: 0, w: 4, y: 0 }] });
+    check('a template is validated the same way', badTemplate.status === 400, String(badTemplate.status));
   }
 
   // ------------------------------------------------------------------ colour validation (CCL-12)
   // Keyed off `writable.includes('color')` in the factory, so this covers every table at once.
   console.log('\n== colours are validated on write (CCL-12)');
-  if (!skip(PAGE_ROUTES)) {
-    const bad = await req('POST', '/artists', { name: 'Farbe', color: 'rot' });
+  {
+    const bad = await req('POST', '/pages', { type_id: TYPE.kuenstler, parent_id: ROOT, name: 'Farbe', color: 'rot' });
     check('a non-hex colour is refused on create', bad.status === 400, String(bad.status));
     check('…with a German message', /Hex-Wert/.test(bad.body?.error ?? ''), bad.body?.error);
 
-    const a = await ok('POST', '/artists', { name: 'Farbe', color: '#4f46e5' });
+    const a = await artistPage('Farbe', { color: '#4f46e5' });
     check('a #rrggbb colour is accepted', a.color === '#4f46e5', a.color);
 
-    const short = await req('PATCH', `/artists/${a.id}`, { color: '#abc' });
+    const short = await req('PATCH', `/pages/${a.id}`, { color: '#abc' });
     check('a #rgb shorthand is accepted (hexToRgb expands it)', short.status === 200, String(short.status));
 
-    const cleared = await ok('PATCH', `/artists/${a.id}`, { color: '' });
+    const cleared = await ok('PATCH', `/pages/${a.id}`, { color: '' });
     check('an empty colour still clears', cleared.color === '', JSON.stringify(cleared.color));
 
-    const badPatch = await req('PATCH', `/artists/${a.id}`, { color: 'javascript:alert(1)' });
+    const badPatch = await req('PATCH', `/pages/${a.id}`, { color: 'javascript:alert(1)' });
     check('a non-hex colour is refused on patch too', badPatch.status === 400, String(badPatch.status));
 
-    // The other four tables that make `color` writable go through the same factory gate.
-    const p = await req('POST', '/projects', { artist_id: a.id, name: 'P', code: 'C', color: 'blau' });
-    check('the same guard covers projects', p.status === 400, String(p.status));
-    const t = await req('POST', '/tasks', { title: 'T', artist_id: a.id, color: 'grün' });
+    // Every other table that makes `color` writable goes through the same factory gate.
+    const ty = await req('POST', '/types', { name: 'Typ', plural: 'Typen', color: 'blau' });
+    check('the same guard covers page types', ty.status === 400, String(ty.status));
+    const t = await req('POST', '/tasks', { title: 'T', page_id: a.id, color: 'grün' });
     check('…and tasks', t.status === 400, String(t.status));
-    const l = await req('POST', '/links', { artist_id: a.id, label: 'L', url: 'https://e.com', color: 'x' });
+    const l = await req('POST', '/links', { page_id: a.id, label: 'L', url: 'https://e.com', color: 'x' });
     check('…and links', l.status === 400, String(l.status));
-    const c = await req('POST', '/contacts', { artist_id: a.id, name: 'K', color: 'x' });
+    const c = await req('POST', '/contacts', { page_id: a.id, name: 'K', color: 'x' });
     check('…and contacts', c.status === 400, String(c.status));
   }
 
   // ------------------------------------------------------------------ list filters (SRV-09)
   // An invalid filter must not fail *open* (every row), and a repeated param must not 500.
   console.log('\n== list filter params (SRV-09)');
-  if (!skip(PAGE_ROUTES)) {
-    const artist = await ok('POST', '/artists', { name: 'Filter' });
-    await ok('POST', '/contacts', { artist_id: artist.id, name: 'Kontakt A' });
-    const scoped = await ok('GET', `/contacts?artist_id=${artist.id}`);
+  {
+    const page = await artistPage('Filter');
+    await ok('POST', '/contacts', { page_id: page.id, name: 'Kontakt A' });
+    const scoped = await ok('GET', `/contacts?page_id=${page.id}`);
     check('a valid filter narrows the list', scoped.length === 1, `${scoped.length} rows`);
 
     // The array case is the one that reaches the guard; Express 5's `simple` parser turns a
     // nested `?f[x]=` into a literal key that matches no filter.
-    const repeated = await req('GET', '/contacts?artist_id=1&artist_id=2');
+    const repeated = await req('GET', '/contacts?page_id=1&page_id=2');
     check('a repeated filter param is a 400, not a 500', repeated.status === 400, String(repeated.status));
 
-    const bogus = await ok('GET', '/contacts?artist_id=nonsense');
-    check('an unmatched filter value returns nothing, it does not fail open', bogus.length === 0, `${bogus.length} rows`);
+    const bogus = await req('GET', '/contacts?page_id=nonsense');
+    check('an unparseable filter value is a 400, it does not fail open', bogus.status === 400, String(bogus.status));
+    const nobody = await ok('GET', '/contacts?page_id=999999');
+    check('a page that does not exist lists nothing', nobody.length === 0, `${nobody.length} rows`);
 
-    const empty = await ok('GET', '/contacts?artist_id=');
+    const empty = await ok('GET', '/contacts?page_id=');
     check('an empty filter means "no filter", not "match 0" (SDL-09)', empty.length >= 1, `${empty.length} rows`);
-  }
-
-  // ------------------------------------------------------------------ season scope (WP-47)
-  // Contacts, events and links may sit directly on the season (every parent FK NULL).
-  // `scope=season` lists them: an equality filter cannot say "no parent", and `?season=` is
-  // already the window pin.
-  console.log('\n== season scope: parentless contacts, events and links (WP-47)');
-  if (!skip('generation 2 has no parentless rows: season-level rows sit on the root page')) {
-    const artist = await ok('POST', '/artists', { name: 'Saison-Ebene' });
-    const project = await ok('POST', '/projects', { artist_id: artist.id, name: 'Saison-Projekt', code: 'SZ1' });
-    const cases = [
-      { path: '/contacts', seasonBody: { name: 'Saison-Kontakt' }, parentedBody: { name: 'Künstler-Kontakt', artist_id: artist.id }, fks: ['artist_id', 'project_id'] },
-      { path: '/events', seasonBody: { type: 'Auftritt', title: 'Saison-Termin', start_at: '2026-09-10', all_day: 1 }, parentedBody: { type: 'Auftritt', title: 'Künstler-Termin', artist_id: artist.id, start_at: '2026-09-11', all_day: 1 }, fks: ['artist_id', 'project_id'] },
-      { path: '/links', seasonBody: { label: 'Saison-Dokument', url: 'https://e.org/saison' }, parentedBody: { label: 'Künstler-Dokument', url: 'https://e.org/kuenstler', artist_id: artist.id }, fks: ['artist_id', 'project_id', 'event_id', 'task_id', 'section_id'] },
-    ];
-    for (const { path, seasonBody, parentedBody, fks } of cases) {
-      const row = await ok('POST', path, seasonBody);
-      check(`${path}: a parentless create is accepted`, fks.every((fk) => row[fk] === null), JSON.stringify(row));
-      await ok('POST', path, parentedBody);
-
-      const scoped = await ok('GET', `${path}?scope=season`);
-      check(`${path}?scope=season returns the season row`, scoped.some((r) => r.id === row.id), `${scoped.length} rows`);
-      check(`${path}?scope=season returns only parentless rows`, scoped.every((r) => fks.every((fk) => r[fk] === null)), JSON.stringify(scoped));
-      const all = await ok('GET', path);
-      check(`${path}: the unscoped list keeps carrying everything`, all.some((r) => r.id === row.id) && all.length > scoped.length, `${all.length} vs ${scoped.length} rows`);
-
-      await ok('DELETE', `${path}/${row.id}`);
-      const gone = await ok('GET', `${path}?scope=season`);
-      check(`${path}: a deleted season row leaves the scoped list`, !gone.some((r) => r.id === row.id), `${gone.length} rows`);
-      await ok('POST', `${path}/${row.id}/restore`);
-      const back = await ok('GET', `${path}?scope=season`);
-      check(`${path}: restore brings it back season-scoped`, back.some((r) => r.id === row.id), `${back.length} rows`);
-
-      // "At most one parent", not "any": two still violate the CHECK (a 400).
-      const two = await req('POST', path, { ...seasonBody, artist_id: artist.id, project_id: project.id });
-      check(`${path}: two parents are still refused`, two.status === 400, String(two.status));
-    }
   }
 
   // ------------------------------------------------ /reorder follows the allowlist (WP-35)
@@ -322,38 +298,39 @@ try {
   // `crud.ts` mounts it wherever `sort_order` is client-writable — a coupling typecheck cannot
   // see, so dropping `sort_order` from `writable` would silently 404 the drag handles.
   console.log('\n== /reorder is mounted wherever sort_order is writable (WP-35)');
-  if (!skip(PAGE_ROUTES)) {
-    const artist = await ok('POST', '/artists', { name: 'Sortierbar' });
+  {
+    const page = await artistPage('Sortierbar');
     const made = [];
     for (const name of ['Erster', 'Zweiter', 'Dritter']) {
-      made.push(await ok('POST', '/contacts', { artist_id: artist.id, name }));
+      made.push(await ok('POST', '/contacts', { page_id: page.id, name }));
     }
     const ids = made.map((c) => c.id).reverse();
     await ok('POST', '/contacts/reorder', { ids });
-    const rows = await ok('GET', `/contacts?artist_id=${artist.id}`);
+    const rows = await ok('GET', `/contacts?page_id=${page.id}`);
     check(
       'a contact reorder is persisted and renumbers to 0..n-1',
       JSON.stringify(rows.map((c) => c.id)) === JSON.stringify(ids) && rows.every((c, i) => c.sort_order === i),
       rows.map((c) => `${c.name}:${c.sort_order}`).join(', '),
     );
 
-    // Artists are the dashboard's card grid, which sends the whole live list.
-    const others = (await ok('GET', '/artists')).map((a) => a.id);
+    // Page types are a whole-list drag in Einstellungen.
+    const others = (await ok('GET', '/types')).map((t) => t.id);
     const flipped = [...others].reverse();
-    await ok('POST', '/artists/reorder', { ids: flipped });
-    const listed = (await ok('GET', '/artists')).map((a) => a.id);
-    check(
-      'an artist reorder is persisted',
-      JSON.stringify(listed) === JSON.stringify(flipped),
-      listed.join(','),
-    );
+    await ok('POST', '/types/reorder', { ids: flipped });
+    const listed = (await ok('GET', '/types')).map((t) => t.id);
+    check('a page-type reorder is persisted', JSON.stringify(listed) === JSON.stringify(flipped), listed.join(','));
+    await ok('POST', '/types/reorder', { ids: others });
+
+    // Pages have no `sort_order` on the allowlist: their order is the tree's, moved by /move.
+    const pageReorder = await req('POST', '/pages/reorder', { ids: [page.id] });
+    check('pages have no /reorder — /move places them', pageReorder.status === 404, String(pageReorder.status));
 
     // The 409 arm: a stale id must roll the whole batch back, or two rows share an ordinal. The
     // batch *permutes* the rows, or „nothing moved" would pass with the rollback deleted.
     const staleIds = [...ids].reverse();
     const stale = await req('POST', '/contacts/reorder', { ids: [...staleIds, 999999] });
     check('a stale id rolls the whole batch back', stale.status === 409, String(stale.status));
-    const unchanged = await ok('GET', `/contacts?artist_id=${artist.id}`);
+    const unchanged = await ok('GET', `/contacts?page_id=${page.id}`);
     check(
       '…and the rows it did reach kept their old order',
       JSON.stringify(unchanged.map((c) => c.id)) === JSON.stringify(ids),
@@ -367,7 +344,7 @@ try {
   // write and never renders `notes`. The query returns `unknown[]`, so `e.*` would still compile.
   // Here, not in check:dates, whose per-zone count is documented (docs/ARCHITECTURE.md).
   console.log('\n== the dashboard ships no event notes (WP-33)');
-  if (!skip(PAGE_ROUTES)) {
+  if (!skip(ROLLUPS)) {
     const artist = await ok('POST', '/artists', { name: 'Dashboard' });
     await ok('POST', '/events', {
       artist_id: artist.id,
@@ -406,17 +383,8 @@ try {
     const readonly = await ok('PATCH', '/settings', { purge_after_days: 1 });
     check('…and are read-only by construction', readonly.purge_after_days === 30, String(readonly.purge_after_days));
 
-    // The saved layout is a *second* store beside the standard new pages inherit (WP-31): writing
-    // one leaves the other alone, and it must be on ARRAY_KEYS or it round-trips as a string.
-    if (!skip("generation 2 keeps one stored arrangement per page type, its template", 'the saved layouts (WP-31)')) {
-      const entries = [{ key: 'termine', width: 'half' }];
-      const saved = await ok('PATCH', '/settings', { artist_layout_saved: entries });
-      check('a saved layout round-trips parsed', JSON.stringify(saved.artist_layout_saved) === JSON.stringify(entries), JSON.stringify(saved.artist_layout_saved));
-      check('…and left the standard alone', saved.artist_layout === undefined, JSON.stringify(saved.artist_layout));
-      const savedScalar = await req('PATCH', '/settings', { project_layout_saved: 'nonsense' });
-      check('a scalar saved layout is refused', savedScalar.status === 400, String(savedScalar.status));
-    }
-    // …so its keys are unlisted now, and a stale client writing one stores nothing.
+    // Generation 2 keeps one arrangement per page type, its template: the layout keys are unlisted,
+    // and a stale client writing one stores nothing.
     const retired = await ok('PATCH', '/settings', { artist_layout_saved: [], project_layout: [] });
     check('a retired layout key is dropped like any unlisted one', retired.artist_layout_saved === undefined && retired.project_layout === undefined, JSON.stringify([retired.artist_layout_saved, retired.project_layout]));
   }
@@ -625,16 +593,17 @@ try {
   }
 
   // ------------------------------------------------------------------ task tree (SRV-11)
-  // The two-level rule is an API invariant, enforced only here — see migrateFlattenDeepSubtasks
-  // in db.ts for the back door that raw SQL used to leave open.
+  // Two levels, and a subtask lives on its parent's page in its parent's Bereich (SPEC §1).
   console.log('\n== task parent_id rules (SRV-11, FIX-10)');
-  if (!skip(PAGE_ROUTES)) {
-    const artist = await ok('POST', '/artists', { name: 'Baum' });
-    const root = await ok('POST', '/tasks', { title: 'Wurzel', artist_id: artist.id });
-    const child = await ok('POST', '/tasks', { title: 'Kind', artist_id: artist.id, parent_id: root.id });
+  {
+    const page = await artistPage('Baum');
+    const other = await artistPage('Baum-Nachbar');
+    const root = await ok('POST', '/tasks', { title: 'Wurzel', page_id: page.id });
+    const child = await ok('POST', '/tasks', { title: 'Kind', parent_id: root.id });
     check('a first-level subtask is accepted', child.parent_id === root.id, String(child.parent_id));
+    check("…and lands on its parent's page without naming it", child.page_id === page.id, String(child.page_id));
 
-    const third = await req('POST', '/tasks', { title: 'Enkel', artist_id: artist.id, parent_id: child.id });
+    const third = await req('POST', '/tasks', { title: 'Enkel', page_id: page.id, parent_id: child.id });
     check('a third level is refused', third.status === 400, String(third.status));
 
     const self = await req('PATCH', `/tasks/${root.id}`, { parent_id: root.id });
@@ -642,67 +611,78 @@ try {
 
     const cycle = await req('PATCH', `/tasks/${root.id}`, { parent_id: child.id });
     check('a cycle is refused', cycle.status === 400, String(cycle.status));
+
+    const elsewhere = await req('POST', '/tasks', { title: 'Fremd', page_id: other.id, parent_id: root.id });
+    check("a subtask on another page than its parent's is refused", elsewhere.status === 400, String(elsewhere.status));
+
+    const loner = await ok('POST', '/tasks', { title: 'Allein', page_id: page.id });
+    const demote = await req('PATCH', `/tasks/${root.id}`, { parent_id: loner.id });
+    check('a task with subtasks cannot become a subtask', demote.status === 400, String(demote.status));
   }
 
   // ------------------------------------------------------------- delete/restore (SRV-13, FIX-08)
   console.log('\n== delete & restore semantics (SRV-13, FIX-08)');
-  if (!skip(PAGE_ROUTES)) {
-    const artist = await ok('POST', '/artists', { name: 'Papierkorb' });
-    const first = await ok('DELETE', `/artists/${artist.id}`);
-    check('a delete reports that it removed the row', first.deleted === true);
+  {
+    const page = await artistPage('Papierkorb');
+    const first = await ok('DELETE', `/pages/${page.id}`);
+    check('a delete reports that it removed the row', first.deleted === true && Number.isInteger(first.batch), JSON.stringify(first));
 
-    const second = await ok('DELETE', `/artists/${artist.id}`);
+    const second = await ok('DELETE', `/pages/${page.id}`);
     check('a repeat delete answers {deleted:false}, not 404', second.deleted === false, JSON.stringify(second));
 
-    const restored = await ok('POST', `/artists/${artist.id}/restore`);
+    const restored = await ok('POST', `/pages/${page.id}/restore`);
     check('restore brings the row back', restored.deleted_at === null);
 
-    const missing = await req('POST', '/artists/999999/restore');
+    const missing = await req('POST', '/pages/999999/restore');
     check('restoring a row that no longer exists is a 404', missing.status === 404, String(missing.status));
+
+    const contact = await ok('POST', '/contacts', { page_id: page.id, name: 'Einzeln' });
+    const gone = await ok('DELETE', `/contacts/${contact.id}`);
+    check('an item delete opens a batch of its own too', gone.deleted === true && Number.isInteger(gone.batch), JSON.stringify(gone));
+    const back = await ok('POST', `/contacts/${contact.id}/restore`);
+    check('…and its restore brings it back', back.deleted_at === null, String(back.deleted_at));
   }
 
   // --------------------------------------------------------------- delete preview (WP-34)
-  // The numbers behind „Löschen" on an artist or project: a soft delete, so the count is what
-  // stops being visible, skipping rows already in the Papierkorb.
+  // The numbers behind „Löschen" on a page: what a soft delete takes out of sight, so rows
+  // already in the Papierkorb do not count.
   console.log('\n== delete preview counts live descendants only (WP-34)');
-  if (!skip(PAGE_ROUTES)) {
-    const artist = await ok('POST', '/artists', { name: 'Vorschau' });
-    const keep = await ok('POST', '/projects', { artist_id: artist.id, name: 'Bleibt', code: 'V1' });
-    const gone = await ok('POST', '/projects', { artist_id: artist.id, name: 'Schon weg', code: 'V2' });
-    await ok('POST', '/tasks', { title: 'Aufgabe am Künstler', artist_id: artist.id });
-    await ok('POST', '/tasks', { title: 'Aufgabe am Projekt', project_id: keep.id });
-    await ok('POST', '/contacts', { project_id: keep.id, name: 'Kontakt am Projekt' });
-    await ok('POST', '/events', { project_id: gone.id, type: 'Auftritt', title: 'Termin am toten Projekt', start_at: '2026-09-03', all_day: 1 });
+  {
+    const artist = await artistPage('Vorschau');
+    const keep = await projectPage(artist.id, 'Bleibt');
+    const gone = await projectPage(artist.id, 'Schon weg');
+    await ok('POST', '/tasks', { title: 'Aufgabe am Künstler', page_id: artist.id });
+    await ok('POST', '/tasks', { title: 'Aufgabe am Projekt', page_id: keep.id });
+    await ok('POST', '/contacts', { page_id: keep.id, name: 'Kontakt am Projekt' });
+    await ok('POST', '/events', { page_id: gone.id, type: 'Auftritt', title: 'Termin am toten Projekt', start_at: '2026-09-03', all_day: 1 });
 
-    const full = await ok('GET', `/artists/${artist.id}/dependents`);
-    check('the artist counts both projects while both are live', full.byType.project === 2, JSON.stringify(full.byType));
+    const full = await ok('GET', `/pages/${artist.id}/dependents`);
+    check('the page counts both subpages while both are live', full.byType.page === 2, JSON.stringify(full.byType));
+    check('…by page type too', full.pageTypes.projekt === 2, JSON.stringify(full.pageTypes));
 
-    // The walk stops at a trashed row, as `liveSubtreeIds` does, so its event leaves the count too.
-    await ok('DELETE', `/projects/${gone.id}`);
-    const live = await ok('GET', `/artists/${artist.id}/dependents`);
-    check('a trashed project drops out of the count', live.byType.project === 1, JSON.stringify(live.byType));
-    check('…and so does the event underneath it', live.byType.event === undefined, JSON.stringify(live.byType));
-    check('tasks are counted through the project as well as directly', live.byType.task === 2, JSON.stringify(live.byType));
-    check('a project-level contact reaches the artist count', live.byType.contact === 1, JSON.stringify(live.byType));
+    await ok('DELETE', `/pages/${gone.id}`);
+    const live = await ok('GET', `/pages/${artist.id}/dependents`);
+    check('a trashed subpage drops out of the count', live.byType.page === 1, JSON.stringify(live.byType));
+    check('…and so does the event on it', live.byType.event === undefined, JSON.stringify(live.byType));
+    check('tasks are counted on the subpage as well as on the page', live.byType.task === 2, JSON.stringify(live.byType));
+    check("a subpage's contact reaches the count", live.byType.contact === 1, JSON.stringify(live.byType));
     check('total agrees with the parts', live.total === Object.values(live.byType).reduce((a, b) => a + b, 0), JSON.stringify(live));
 
-    // The walk only goes down the FK graph, never to the project's own artist.
-    const proj = await ok('GET', `/projects/${keep.id}/dependents`);
-    check('a project counts its own children', proj.byType.task === 1 && proj.byType.contact === 1, JSON.stringify(proj.byType));
-    check('…and never counts upwards to its artist', proj.byType.artist === undefined, JSON.stringify(proj.byType));
+    const proj = await ok('GET', `/pages/${keep.id}/dependents`);
+    check('a subpage counts its own rows', proj.byType.task === 1 && proj.byType.contact === 1, JSON.stringify(proj.byType));
+    check('…and never counts upwards', proj.byType.page === undefined, JSON.stringify(proj.byType));
 
-    // No preview for a gone or trashed row — `{total: 0}` would read as „nothing depends on it".
-    const trashed = await req('GET', `/projects/${gone.id}/dependents`);
-    check('a preview of an already-trashed row is a 404', trashed.status === 404, String(trashed.status));
-    const nobody = await req('GET', '/artists/999999/dependents');
-    check('a preview of a row that never existed is a 404', nobody.status === 404, String(nobody.status));
+    const trashed = await req('GET', `/pages/${gone.id}/dependents`);
+    check('a preview of an already-trashed page is a 404', trashed.status === 404, String(trashed.status));
+    const nobody = await req('GET', '/pages/999999/dependents');
+    check('a preview of a page that never existed is a 404', nobody.status === 404, String(nobody.status));
   }
 
   // ------------------------------------------------------ search hides orphaned projects (WP-34)
   // Projects go through `parentLive` like every hit type, or one under a trashed artist stays
   // findable — the dead end SHL-07 closed elsewhere.
   console.log('\n== search drops projects whose artist is in the trash (WP-34)');
-  if (!skip(PAGE_ROUTES)) {
+  if (!skip(ROLLUPS)) {
     const artist = await ok('POST', '/artists', { name: 'Suchbar' });
     await ok('POST', '/projects', { artist_id: artist.id, name: 'Suchprojekt', code: 'SUCH1' });
     const before = await ok('GET', '/search?q=SUCH1');
@@ -713,54 +693,65 @@ try {
     check('and gone from search once the artist is trashed', after.projects.length === 0, JSON.stringify(after.projects));
   }
 
-  // -------------------------------------------------- projects go with their artist (WP-34)
-  // The same hole one layer down: `/projects` and `/projects/:id` feed the project page and
-  // „Verschieben", and must hide a project whose artist is trashed.
-  console.log('\n== projects leave the live reads with their artist (WP-34)');
-  if (!skip(PAGE_ROUTES)) {
-    const artist = await ok('POST', '/artists', { name: 'Verwaist' });
-    const project = await ok('POST', '/projects', { artist_id: artist.id, name: 'Waise', code: 'W1' });
-    const listed = async () => (await ok('GET', '/projects')).some((p) => p.id === project.id);
-    check('the project is listed while its artist is live', await listed());
+  // ------------------------------------------- a page delete takes its subtree (WP-34, C4)
+  // One batch over the live subtree and every live row on it: a row with deleted_at IS NULL has
+  // live pages above it, so no read needs a parent-liveness join, and one restore brings it back.
+  console.log('\n== a page delete takes its subpages and their rows as one batch (WP-34, C4)');
+  {
+    const artist = await artistPage('Verwaist');
+    const project = await projectPage(artist.id, 'Waise');
+    const task = await ok('POST', '/tasks', { title: 'Waisen-Aufgabe', page_id: project.id });
+    await ok('POST', '/tasks', { title: 'Waisen-Unteraufgabe', parent_id: task.id });
+    const earlier = await ok('POST', '/contacts', { page_id: project.id, name: 'schon vorher weg' });
+    await ok('DELETE', `/contacts/${earlier.id}`);
+    const listed = async () => (await ok('GET', '/pages')).some((p) => p.id === project.id);
+    check('the subpage is in the tree while its parent is live', await listed());
 
-    await ok('DELETE', `/artists/${artist.id}`);
-    check('and drops out of the list once the artist is trashed', !(await listed()));
-    const gone = await req('GET', `/projects/${project.id}`);
-    check('…and its own page is a 404, not a half-rendered one', gone.status === 404, String(gone.status));
-    const filtered = await ok('GET', `/projects?artist_id=${artist.id}`);
-    check('the artist_id filter hides it too', filtered.length === 0, JSON.stringify(filtered));
+    const del = await ok('DELETE', `/pages/${artist.id}`);
+    check('and drops out of the tree once the parent is trashed', !(await listed()));
+    const page = await req('GET', `/pages/${project.id}`);
+    check('…its own page is a 404, not a half-rendered one', page.status === 404, String(page.status));
+    const tasks = await ok('GET', `/tasks?page_id=${project.id}`);
+    check('…and its rows left every list', tasks.length === 0, JSON.stringify(tasks));
+    const entry = (await ok('GET', '/deleted')).find((b) => b.id === del.batch);
+    check(
+      'the Papierkorb shows the whole delete as one entry',
+      entry?.counts.page === 2 && entry?.counts.task === 2 && entry?.root.label === 'Verwaist',
+      JSON.stringify(entry),
+    );
 
-    // A read filter, not a cascade: restoring the artist brings the whole page back.
-    await ok('POST', `/artists/${artist.id}/restore`);
-    check('restoring the artist brings the project back', await listed());
-    check('…with its page reachable again', (await req('GET', `/projects/${project.id}`)).status === 200);
+    // Any member's restore is the batch's restore.
+    await ok('POST', `/pages/${project.id}/restore`);
+    check('restoring a member brings the whole batch back', await listed());
+    check('…with the page reachable again', (await req('GET', `/pages/${artist.id}`)).status === 200);
+    check('…and its rows', (await ok('GET', `/tasks?page_id=${project.id}`)).length === 2);
+    const contacts = await ok('GET', `/contacts?page_id=${project.id}`);
+    check('a row trashed before the page stays in the Papierkorb', contacts.length === 0, JSON.stringify(contacts));
+    check('…and the batch left the Papierkorb', !(await ok('GET', '/deleted')).some((b) => b.id === del.batch));
   }
 
   // ------------------------------------- the season card counts what the season shows (WP-34)
-  // Kennzahlen on the landing page: `seasonStats` is a bare COUNT with no `parentLive`, so the
-  // artist-liveness test is spelled out — or a trashed artist's Projekte still count.
-  console.log('\n== the season card drops an artist and its projects together (WP-34)');
-  if (!skip(PAGE_ROUTES)) {
+  console.log('\n== the season card drops a Künstler and its Projekte together (WP-34)');
+  {
     const seasonId = (await ok('GET', '/seasons')).activeId;
     const stats = async () => (await ok('GET', '/seasons/stats'))[seasonId];
-    const artist = await ok('POST', '/artists', { name: 'Kennzahl' });
-    await ok('POST', '/projects', { artist_id: artist.id, name: 'Zählt mit', code: 'Z1' });
+    const artist = await artistPage('Kennzahl');
+    await projectPage(artist.id, 'Zählt mit');
 
     const before = await stats();
-    await ok('DELETE', `/artists/${artist.id}`);
+    await ok('DELETE', `/pages/${artist.id}`);
     const after = await stats();
-    check('the artist leaves the count', after.artists === before.artists - 1, `${before.artists} → ${after.artists}`);
-    check('…and its project leaves with it', after.projects === before.projects - 1, `${before.projects} → ${after.projects}`);
+    check('the Künstler leaves the count', after.artists === before.artists - 1, `${before.artists} → ${after.artists}`);
+    check('…and its Projekt leaves with it', after.projects === before.projects - 1, `${before.projects} → ${after.projects}`);
   }
 
   // ------------------------------------------------------- the baseline order (WP-32, was TTU-11)
   // With no sort rule in effect the client keeps the API's order (`sortTasks` short-circuits), so
   // the ORDER BY may rank by nothing the user cannot see — not priority, whose column ships
-  // hidden. It must match `SERVER_DEFAULT_RULES` (TaskTable.tsx), or `canDrop` refuses drops the
-  // server considers ties (TTU-07). Renamed options prove priority is ignored by name too.
+  // hidden. Renamed options prove priority is ignored by name too.
   console.log('\n== the baseline order is the manual order (WP-32, was TTU-11)');
-  if (!skip(PAGE_ROUTES)) {
-    const artist = await ok('POST', '/artists', { name: 'Reihenfolge' });
+  {
+    const page = await artistPage('Reihenfolge');
     const cols = await ok('GET', '/custom-columns');
     const priority = cols.find((c) => c.key === 'priority');
     const status = cols.find((c) => c.key === 'status');
@@ -773,23 +764,21 @@ try {
     await ok('PATCH', `/custom-columns/${priority.id}`, { options: JSON.stringify(renamed) });
     await ok('PATCH', '/settings', { task_sort: [] });
 
-    // Created in priority order, so ranking by priority would return them unchanged; each create
-    // leads its list, so the expected answer is the reverse.
+    // Created in priority order; each create leads its list, so the expected answer is the reverse.
     const made = [];
     for (const p of ['A-dringend', 'B-normal', 'C-später']) {
-      made.push(await ok('POST', '/tasks', { title: `Prio ${p}`, artist_id: artist.id, priority: p }));
+      made.push(await ok('POST', '/tasks', { title: `Prio ${p}`, page_id: page.id, priority: p }));
     }
-    const prios = (await ok('GET', `/tasks?artist_id=${artist.id}`)).map((t) => t.priority);
+    const prios = (await ok('GET', `/tasks?page_id=${page.id}`)).map((t) => t.priority);
     check(
       'priority no longer orders the list — the newest task is first',
       JSON.stringify(prios) === JSON.stringify(['C-später', 'B-normal', 'A-dringend']),
       prios.join(' < '),
     );
 
-    // The one ORDER BY key that must stay: it sinks finished rows, and compareByRules relies on it.
     const newest = made[made.length - 1];
     await ok('PATCH', `/tasks/${newest.id}`, { status: doneValue });
-    const afterDone = await ok('GET', `/tasks?artist_id=${artist.id}`);
+    const afterDone = await ok('GET', `/tasks?page_id=${page.id}`);
     check(
       '…and a done task still sinks to the bottom',
       afterDone[afterDone.length - 1].id === newest.id,
@@ -799,35 +788,26 @@ try {
 
   // ------------------------------------------------------------ a new task lands on top (WP-32)
   // A new task tied at sort_order 0 with every never-dragged sibling and the id tiebreak put it
-  // last; the transform stamps it below its scope's minimum.
+  // last; the transform stamps it below its page's minimum.
   console.log('\n== a new task lands on top (WP-32)');
-  if (!skip(PAGE_ROUTES)) {
-    const artist = await ok('POST', '/artists', { name: 'Obenauf' });
-    const project = await ok('POST', '/projects', {
-      code: 'OBEN',
-      name: 'Obenauf-Projekt',
-      artist_id: artist.id,
-    });
-    const titles = () =>
-      ok('GET', `/tasks?project_id=${project.id}`).then((ts) => ts.map((t) => t.title));
+  {
+    const artist = await artistPage('Obenauf');
+    const project = await projectPage(artist.id, 'Obenauf-Projekt');
+    const titles = () => ok('GET', `/tasks?page_id=${project.id}`).then((ts) => ts.map((t) => t.title));
 
-    const first = await ok('POST', '/tasks', { title: 'A', project_id: project.id });
+    const first = await ok('POST', '/tasks', { title: 'A', page_id: project.id });
     check('the first task of an empty list gets 0', first.sort_order === 0, String(first.sort_order));
 
-    const second = await ok('POST', '/tasks', { title: 'B', project_id: project.id });
-    const third = await ok('POST', '/tasks', { title: 'C', project_id: project.id });
+    const second = await ok('POST', '/tasks', { title: 'B', page_id: project.id });
+    const third = await ok('POST', '/tasks', { title: 'C', page_id: project.id });
     check(
       'each further task takes the lowest ordinal',
       third.sort_order < second.sort_order && second.sort_order < first.sort_order,
       [first, second, third].map((t) => t.sort_order).join(' > '),
     );
-    check(
-      '…so the list comes back newest-first',
-      JSON.stringify(await titles()) === JSON.stringify(['C', 'B', 'A']),
-      (await titles()).join(' < '),
-    );
+    check('…so the list comes back newest-first', JSON.stringify(await titles()) === JSON.stringify(['C', 'B', 'A']), (await titles()).join(' < '));
 
-    const explicit = await ok('POST', '/tasks', { title: 'D', project_id: project.id, sort_order: 99 });
+    const explicit = await ok('POST', '/tasks', { title: 'D', page_id: project.id, sort_order: 99 });
     check('a client-sent sort_order is not overwritten', explicit.sort_order === 99, String(explicit.sort_order));
 
     // node:sqlite refuses to read an INTEGER beyond 2^53, so one stored would turn every list
@@ -835,28 +815,20 @@ try {
     const huge = await req('PATCH', `/tasks/${explicit.id}`, { sort_order: 2 ** 60 });
     const hugeText = await req('PATCH', `/tasks/${explicit.id}`, { sort_order: '1e18' });
     const row = await req('GET', `/tasks/${explicit.id}`);
-    const list = await req('GET', `/tasks?project_id=${project.id}`);
+    const list = await req('GET', `/tasks?page_id=${project.id}`);
     check(
       'an integer beyond 2^53 is refused, as a number or as text, and the row stays readable',
       huge.status === 400 && hugeText.status === 400 && row.body?.sort_order === 99 && list.status === 200,
       `${huge.status} / ${hugeText.status} / row ${row.status} ${row.body?.sort_order} / list ${list.status}`,
     );
 
-    // The scope is the artist/project pair: another list's ordinals must not drag this one down.
-    const elsewhere = await ok('POST', '/tasks', { title: 'woanders', artist_id: artist.id });
-    check('a task in another scope starts at 0', elsewhere.sort_order === 0, String(elsewhere.sort_order));
-    // `IS`, not `=`: `project_id = NULL` is NULL, and every festival todo would tie at 0 again.
-    const general1 = await ok('POST', '/tasks', { title: 'Festival 1' });
-    const general2 = await ok('POST', '/tasks', { title: 'Festival 2' });
-    check(
-      'season-wide todos are their own scope, matched with IS',
-      general1.sort_order === 0 && general2.sort_order === -1,
-      `${general1.sort_order} / ${general2.sort_order}`,
-    );
+    // The scope is the page: another page's ordinals must not drag this one down.
+    const elsewhere = await ok('POST', '/tasks', { title: 'woanders', page_id: artist.id });
+    check('a task on another page starts at 0', elsewhere.sort_order === 0, String(elsewhere.sort_order));
 
     // A trashed row keeps its ordinal and gets it back on restore, so it has to count.
     await ok('DELETE', `/tasks/${third.id}`);
-    const afterDelete = await ok('POST', '/tasks', { title: 'E', project_id: project.id });
+    const afterDelete = await ok('POST', '/tasks', { title: 'E', page_id: project.id });
     await ok('POST', `/tasks/${third.id}/restore`);
     check(
       'a soft-deleted sibling still counts, so a restore cannot tie the new task',
@@ -867,104 +839,70 @@ try {
     // Same for an archived one: erledigt_am + the done status is the pair acceptsErledigtAm takes.
     const cols = await ok('GET', '/custom-columns');
     const doneValue = JSON.parse(cols.find((c) => c.key === 'status').options).find((o) => o.done).value;
-    const aged = await ok('POST', '/tasks', { title: 'archiviert', project_id: project.id });
+    const aged = await ok('POST', '/tasks', { title: 'archiviert', page_id: project.id });
     await ok('PATCH', `/tasks/${aged.id}`, { status: doneValue, erledigt_am: '2020-01-01 12:00:00' });
-    const afterArchive = await ok('POST', '/tasks', { title: 'F', project_id: project.id });
-    check(
-      'an archived sibling still counts',
-      afterArchive.sort_order < aged.sort_order,
-      `${afterArchive.sort_order} vs archived ${aged.sort_order}`,
-    );
+    const afterArchive = await ok('POST', '/tasks', { title: 'F', page_id: project.id });
+    check('an archived sibling still counts', afterArchive.sort_order < aged.sort_order, `${afterArchive.sort_order} vs archived ${aged.sort_order}`);
 
-    // Subtasks: the parent's scope, so the newest child leads its own list too.
-    const kid1 = await ok('POST', '/tasks', { title: 'Kind 1', project_id: project.id, parent_id: first.id });
-    const kid2 = await ok('POST', '/tasks', { title: 'Kind 2', project_id: project.id, parent_id: first.id });
+    const kid1 = await ok('POST', '/tasks', { title: 'Kind 1', parent_id: first.id });
+    const kid2 = await ok('POST', '/tasks', { title: 'Kind 2', parent_id: first.id });
     check('a new subtask leads its siblings', kid2.sort_order < kid1.sort_order, `${kid2.sort_order} < ${kid1.sort_order}`);
 
     // A drag renumbers a group back to 0..n-1, which is what keeps the negatives from mattering.
-    const ids = (await ok('GET', `/tasks?project_id=${project.id}`)).filter((t) => !t.parent_id).map((t) => t.id);
+    const ids = (await ok('GET', `/tasks?page_id=${project.id}`)).filter((t) => !t.parent_id).map((t) => t.id);
     await ok('POST', '/tasks/reorder', { ids });
-    const reordered = await ok('GET', `/tasks?project_id=${project.id}`);
-    const tops = reordered.filter((t) => !t.parent_id);
+    const tops = (await ok('GET', `/tasks?page_id=${project.id}`)).filter((t) => !t.parent_id);
     check(
       'a reorder renumbers the group to 0..n-1',
       tops.every((t, i) => t.sort_order === i) && JSON.stringify(tops.map((t) => t.id)) === JSON.stringify(ids),
       tops.map((t) => t.sort_order).join(','),
     );
 
-    const bare = await ok('POST', '/tasks', { title: 'ohne Priorität', project_id: project.id });
+    const bare = await ok('POST', '/tasks', { title: 'ohne Priorität', page_id: project.id });
     check('a create without priority takes the column default', bare.priority === 'mittel', String(bare.priority));
   }
 
   // ----------------------------------------------- a move re-places the task (WP-32 follow-up)
-  // An ordinal means nothing outside its own list (the destination is 0..n-1, the source counts
-  // down from 0), so a move re-places the task.
+  // An ordinal means nothing outside its own page (the destination is 0..n-1, the source counts
+  // down from 0), so a moved task leads its new list; the undo token puts the exact slot back.
   console.log('\n== a move places the task, and undo puts the slot back (WP-32)');
-  if (!skip(PAGE_ROUTES)) {
-    const artist = await ok('POST', '/artists', { name: 'Umzug' });
-    const from = await ok('POST', '/projects', { code: 'VON', name: 'Quelle', artist_id: artist.id });
-    const to = await ok('POST', '/projects', { code: 'NACH', name: 'Ziel', artist_id: artist.id });
-
-    // The destination is renumbered by a drag, so every row there sits at 0..n-1.
-    const a = await ok('POST', '/tasks', { title: 'Ziel A', project_id: to.id });
-    const b = await ok('POST', '/tasks', { title: 'Ziel B', project_id: to.id });
+  {
+    const artist = await artistPage('Umzug');
+    const from = await projectPage(artist.id, 'Quelle');
+    const to = await projectPage(artist.id, 'Ziel');
+    const a = await ok('POST', '/tasks', { title: 'Ziel A', page_id: to.id });
+    const b = await ok('POST', '/tasks', { title: 'Ziel B', page_id: to.id });
     await ok('POST', '/tasks/reorder', { ids: [a.id, b.id] });
 
-    // …while the traveller comes from a list that only ever counted downwards.
-    await ok('POST', '/tasks', { title: 'Quelle 1', project_id: from.id });
-    const traveller = await ok('POST', '/tasks', { title: 'Reisende', project_id: from.id });
+    await ok('POST', '/tasks', { title: 'Quelle 1', page_id: from.id });
+    const traveller = await ok('POST', '/tasks', { title: 'Reisende', page_id: from.id });
     check('the traveller carries a negative ordinal', traveller.sort_order < 0, String(traveller.sort_order));
 
-    const moved = await ok('POST', `/tasks/${traveller.id}/move`, {
-      artist_id: null,
-      project_id: to.id,
-      parent_id: null,
-    });
-    const order = (await ok('GET', `/tasks?project_id=${to.id}`)).map((t) => t.title);
-    check(
-      'a moved task lands at the head of its destination',
-      order[0] === 'Reisende',
-      order.join(' < '),
-    );
+    const moved = await ok('POST', '/transfer', { what: { kind: 'task', id: traveller.id }, to: { page_id: to.id }, mode: 'move' });
+    const order = (await ok('GET', `/tasks?page_id=${to.id}`)).map((t) => t.title);
+    check('a moved task lands at the head of its destination', order[0] === 'Reisende', order.join(' < '));
 
-    // The endpoint is its own undo: the captured placement has to restore the exact slot.
-    const prior = moved.before.find((r) => r.id === traveller.id);
-    check('the move reports the prior sort_order', prior.sort_order === traveller.sort_order, String(prior.sort_order));
-    await ok('POST', `/tasks/${traveller.id}/move`, {
-      artist_id: prior.artist_id,
-      project_id: prior.project_id,
-      parent_id: prior.parent_id,
-      sort_order: prior.sort_order,
-    });
-    const back = (await ok('GET', `/tasks?project_id=${from.id}`)).find((t) => t.id === traveller.id);
-    check('undo restores the exact ordinal', back.sort_order === traveller.sort_order, String(back.sort_order));
-
-    const bad = await req('POST', `/tasks/${traveller.id}/move`, {
-      artist_id: null,
-      project_id: to.id,
-      parent_id: null,
-      sort_order: 'oben',
-    });
-    check('a non-integer sort_order is refused', bad.status === 400, String(bad.status));
+    await ok('POST', `/transfer/${moved.token}/undo`);
+    const back = (await ok('GET', `/tasks?page_id=${from.id}`)).find((t) => t.id === traveller.id);
+    check('undo restores the exact ordinal on the old page', back?.sort_order === traveller.sort_order, String(back?.sort_order));
   }
 
   // ------------------------------------------- readers that are not the task table (WP-32)
-  // Archiv, .xlsx and the print sheets render listTasks output verbatim and span several lists,
-  // where a per-list ordinal interleaves them by position-within-their-own-project.
+  // Archiv, .xlsx and the print sheets span several pages, where a per-page ordinal would
+  // interleave them by position-within-their-own-page.
   console.log('\n== ?order=due orders by deadline, not by the per-list ordinal (WP-32)');
-  if (!skip(PAGE_ROUTES)) {
-    const artist = await ok('POST', '/artists', { name: 'Fristen' });
-    const p1 = await ok('POST', '/projects', { code: 'FR1', name: 'Früh', artist_id: artist.id });
-    const p2 = await ok('POST', '/projects', { code: 'FR2', name: 'Spät', artist_id: artist.id });
-    // The later deadline sits in the list whose ordinals are lower, so the two orderings disagree.
-    await ok('POST', '/tasks', { title: 'in sechs Monaten', project_id: p1.id, due_date: '2027-02-01' });
-    await ok('POST', '/tasks', { title: 'morgen', project_id: p2.id, due_date: '2026-08-11' });
+  {
+    const artist = await artistPage('Fristen');
+    const p1 = await projectPage(artist.id, 'Früh');
+    const p2 = await projectPage(artist.id, 'Spät');
+    await ok('POST', '/tasks', { title: 'in sechs Monaten', page_id: p1.id, due_date: '2027-02-01' });
+    await ok('POST', '/tasks', { title: 'morgen', page_id: p2.id, due_date: '2026-08-11' });
 
-    const byDue = (await ok('GET', `/tasks?resolved_artist_id=${artist.id}&order=due`)).map((t) => t.title);
+    const byDue = (await ok('GET', `/tasks?page_id=${artist.id}&below=1&order=due`)).map((t) => t.title);
     check('order=due puts the nearer deadline first', byDue[0] === 'morgen', byDue.join(' < '));
 
-    const undated = await ok('POST', '/tasks', { title: 'ohne Datum', project_id: p1.id });
-    const withNull = (await ok('GET', `/tasks?resolved_artist_id=${artist.id}&order=due`)).map((t) => t.title);
+    const undated = await ok('POST', '/tasks', { title: 'ohne Datum', page_id: p1.id });
+    const withNull = (await ok('GET', `/tasks?page_id=${artist.id}&below=1&order=due`)).map((t) => t.title);
     check('…and a task without a deadline sorts last', withNull[withNull.length - 1] === 'ohne Datum', withNull.join(' < '));
     check('the undated task still led its own list on create', undated.sort_order < 0, String(undated.sort_order));
 
@@ -972,107 +910,441 @@ try {
     check('an unknown order is a 400, not a silent fallback', bogus.status === 400, String(bogus.status));
   }
 
-  // ------------------------------------------------------ column scopes (WP-51, #58)
-  // A task column's owner is spelled twice — `scope`, which lists filter on, and the FK, which the
-  // cascade, trash and copy follow. One half without the other put the row where no list looks.
-  console.log('\n== a column names its scope and its parent together (WP-51, #58)');
-  if (!skip(NO_SCOPED_COLUMNS)) {
-    const artist = await ok('POST', '/artists', { name: 'Spalten-Künstler' });
-    const other = await ok('POST', '/artists', { name: 'Anderer Künstler' });
-    const project = await ok('POST', '/projects', { artist_id: artist.id, name: 'Spalten-Projekt', code: 'S1' });
+  // ================================================================ the page tree (SPEC §1/§2)
 
-    const mine = await ok('POST', '/custom-columns', { name: 'Freigabe', type: 'text', scope: 'artist', artist_id: artist.id });
-    check('an artist column is created with its parent', mine.scope === 'artist' && mine.artist_id === artist.id, JSON.stringify(mine));
-    await ok('POST', '/custom-columns', { name: 'Fremd', type: 'text', scope: 'artist', artist_id: other.id });
-    await ok('POST', '/custom-columns', { name: 'Projektspalte', type: 'text', scope: 'project', project_id: project.id });
+  // ------------------------------------------------- one root, no cycles, ordered siblings
+  console.log('\n== the page tree: one root, no cycles, siblings in order (SPEC §1)');
+  {
+    const a = await artistPage('Baum A');
+    const p1 = await projectPage(a.id, 'Baum P1');
+    const p2 = await projectPage(a.id, 'Baum P2');
+    const deep = await projectPage(p1.id, 'Baum tief');
+    check('a new page lands last among its siblings', p1.sort_order === 0 && p2.sort_order === 1, `${p1.sort_order} / ${p2.sort_order}`);
 
-    for (const [what, body] of [
-      ['a scope with no parent', { name: 'X', type: 'text', scope: 'artist' }],
-      ['a scope with the wrong parent', { name: 'X', type: 'text', scope: 'artist', project_id: project.id }],
-      ['a parent with no scope', { name: 'X', type: 'text', artist_id: artist.id }],
-      ['a global column carrying a parent', { name: 'X', type: 'text', scope: 'global', project_id: project.id }],
-      ['an unknown scope', { name: 'X', type: 'text', scope: 'saison', artist_id: artist.id }],
-    ]) {
-      const r = await req('POST', '/custom-columns', body);
-      check(`${what} is refused`, r.status === 400, `${r.status} ${JSON.stringify(r.body)}`);
-    }
+    const rootDelete = await req('DELETE', `/pages/${ROOT}`);
+    check('the root cannot be deleted', rootDelete.status === 409, String(rootDelete.status));
+    const rootMove = await req('POST', `/pages/${ROOT}/move`, { parent_id: a.id });
+    check('the root cannot be moved', rootMove.status === 409, String(rootMove.status));
+    const secondRoot = await req('POST', '/pages', { type_id: TYPE.festival, parent_id: null, name: 'Zweite Wurzel' });
+    check('a second root cannot be created', secondRoot.status === 400, String(secondRoot.status));
+    const ownChild = await req('POST', `/pages/${a.id}/move`, { parent_id: deep.id });
+    check('a page cannot go below its own descendant', ownChild.status === 409, String(ownChild.status));
+    const itself = await req('POST', `/pages/${a.id}/move`, { parent_id: a.id });
+    check('…nor below itself', itself.status === 409, String(itself.status));
 
-    // A PATCH moving one half is judged against the half already stored.
-    const halfMove = await req('PATCH', `/custom-columns/${mine.id}`, { scope: 'project' });
-    check('moving the scope without the parent is refused', halfMove.status === 400, String(halfMove.status));
-    const stillMine = await ok('GET', `/custom-columns/${mine.id}`);
-    check('…and the column is left where it was', stillMine.scope === 'artist' && stillMine.artist_id === artist.id, JSON.stringify(stillMine));
-    const renamed = await ok('PATCH', `/custom-columns/${mine.id}`, { name: 'Freigabe' });
-    check('an edit that touches neither half still goes through', renamed.name === 'Freigabe', JSON.stringify(renamed));
+    const siblings = async () =>
+      (await ok('GET', '/pages')).filter((p) => p.parent_id === a.id).sort((x, y) => x.sort_order - y.sort_order).map((p) => [p.id, p.sort_order]);
+    const moved = await ok('POST', `/pages/${p2.id}/move`, { parent_id: a.id, index: 0 });
+    check('a reorder renumbers the siblings 0..n-1', JSON.stringify(await siblings()) === JSON.stringify([[p2.id, 0], [p1.id, 1]]), JSON.stringify(await siblings()));
+    check('…and answers the old place as `before`', moved.before.parent_id === a.id && moved.before.index === 1, JSON.stringify(moved.before));
+    await ok('POST', `/pages/${p2.id}/move`, moved.before);
+    check('posting `before` back is the undo', JSON.stringify(await siblings()) === JSON.stringify([[p1.id, 0], [p2.id, 1]]), JSON.stringify(await siblings()));
 
-    // The list side: `?scope=artist` alone must not hand back every artist's columns.
-    const loose = await req('GET', '/custom-columns?scope=artist');
-    check('a scoped list without its parent is refused', loose.status === 400, String(loose.status));
-    const names = (await ok('GET', `/custom-columns?scope=artist&artist_id=${artist.id}`)).map((c) => c.name);
-    check('a scoped list returns only that parent’s columns', JSON.stringify(names) === JSON.stringify(['Freigabe']), names.join(', '));
-    const globals = await ok('GET', '/custom-columns?scope=global');
+    const reparent = await ok('POST', `/pages/${deep.id}/move`, { parent_id: a.id, index: 1 });
+    check('a re-parent lands at the index asked for', JSON.stringify((await siblings()).map(([id]) => id)) === JSON.stringify([p1.id, deep.id, p2.id]), JSON.stringify(await siblings()));
+    check('…and remembers where it came from', reparent.before.parent_id === p1.id, JSON.stringify(reparent.before));
+    await ok('DELETE', `/pages/${p2.id}`);
+    const toTrashed = await req('POST', `/pages/${deep.id}/move`, { parent_id: p2.id });
+    check('a move under a trashed page is refused', toTrashed.status === 400, String(toTrashed.status));
+    const underTrashed = await req('POST', '/pages', { type_id: TYPE.projekt, parent_id: p2.id, name: 'unter Papierkorb' });
+    check('…and so is a create', underTrashed.status === 400, String(underTrashed.status));
+
+    // The Übersicht is reached only through its own lists, so a page placed on it must be listed
+    // there — a Projekt directly under the root gets a Projekte list (convertV2's `verify`).
+    const loose = await ok('POST', '/pages', { type_id: TYPE.projekt, parent_id: ROOT, name: 'Lose' });
+    const rootLayout = JSON.parse((await ok('GET', `/pages/${ROOT}`)).layout ?? (await ok('GET', `/types/${TYPE.festival}`)).template);
     check(
-      'the global list needs no parent and is where the built-ins live',
-      globals.every((c) => c.scope === 'global') && globals.some((c) => c.key === 'status'),
-      `${globals.length} rows`,
+      'a page of a type the root does not list gets a list there',
+      rootLayout.some((b) => b.kind === 'unterseiten' && b.config?.typeFilter?.includes('projekt')),
+      JSON.stringify(rootLayout.map((b) => b.key)),
     );
+    const dropList = rootLayout.filter((b) => !(b.kind === 'unterseiten' && b.config?.typeFilter?.includes('projekt')));
+    const hide = await req('PATCH', `/pages/${ROOT}`, { layout: dropList });
+    check('…and a root layout that would drop it again is refused', hide.status === 409, `${hide.status} ${hide.body?.error}`);
+    await ok('DELETE', `/pages/${loose.id}`);
+  }
 
-    // The .xlsx assembles its columns per scope too, and fails silently. The artist arm reads
-    // `resolved_artist_id`, which the artist page's export button sends (PGS-31).
-    const headersOf = async (query) => {
-      const res = await fetch(`${API}/export/tasks.xlsx${query}`);
-      const wb = new ExcelJS.Workbook();
-      // Type-layer casts: ExcelJS's types predate the generic `Buffer`, and type `Row.values` as
-      // a union with the by-key object form.
-      await wb.xlsx.load(/** @type {any} */ (Buffer.from(await res.arrayBuffer())));
-      // No such sheet is the export broken outright, not a missing column: stop with the reason.
-      const sheet = wb.getWorksheet('Aufgaben');
-      if (!sheet) throw new Error(`Die .xlsx zu „${query}“ hat kein Blatt „Aufgaben“ (HTTP ${res.status})`);
-      const header = /** @type {import('exceljs').CellValue[]} */ (sheet.getRow(1).values);
-      return header.filter(Boolean).map(String);
-    };
-    const artistSheet = await headersOf(`?resolved_artist_id=${artist.id}`);
-    check("the artist sheet carries that artist's columns", artistSheet.includes('Freigabe'), artistSheet.join(', '));
-    check('…and not another artist’s', !artistSheet.includes('Fremd'), artistSheet.join(', '));
-    check('…nor a project’s, which spans several on that page', !artistSheet.includes('Projektspalte'), artistSheet.join(', '));
-    const projectSheet = await headersOf(`?project_id=${project.id}`);
-    check('the project sheet carries the project column', projectSheet.includes('Projektspalte'), projectSheet.join(', '));
-    check('…and not the artist’s', !projectSheet.includes('Freigabe'), projectSheet.join(', '));
+  // ------------------------------------------------------------------ references (page_refs)
+  console.log('\n== „erscheint auch hier": references follow canReference (SPEC §1)');
+  {
+    const x = await artistPage('Ref X');
+    const y = await artistPage('Ref Y');
+    const xp = await projectPage(x.id, 'Ref XP');
+    const refsOf = async (id) => (await ok('GET', '/pages')).find((p) => p.id === id)?.refs ?? [];
 
-    // …and the sheet shows what the *page* shows (WP-59), in both directions, since the override
-    // map can depart from the season default either way.
-    const dormant = await ok('POST', '/custom-columns', { name: 'Saisonweit', type: 'text', scope: 'global', enabled: 0 });
-    check('a globally hidden column stays out of the sheet', !(await headersOf(`?project_id=${project.id}`)).includes('Saisonweit'));
+    const added = await req('POST', `/pages/${xp.id}/refs`, { under_id: y.id });
+    check('a page can also be shown under another', added.status === 201 && (await refsOf(xp.id)).includes(y.id), `${added.status} ${JSON.stringify(await refsOf(xp.id))}`);
+    for (const [what, page, under] of [
+      ['a second reference to the same place', xp.id, y.id],
+      ['a reference under its own parent', xp.id, x.id],
+      ['a reference under itself', xp.id, xp.id],
+      ['a reference under its own descendant', x.id, xp.id],
+      ['a reference of the root', ROOT, y.id],
+    ]) {
+      const r = await req('POST', `/pages/${page}/refs`, { under_id: under });
+      check(`${what} is refused`, r.status === 409, `${r.status} ${r.body?.error}`);
+    }
+    const loop = await req('POST', `/pages/${y.id}/refs`, { under_id: xp.id });
+    check('a loop through references is allowed (roll-ups guard it)', loop.status === 201, String(loop.status));
 
-    await ok('PATCH', `/projects/${project.id}`, {
-      task_columns: { [`custom:${dormant.id}`]: true, 'custom:0': false },
-    });
-    const shown = await headersOf(`?project_id=${project.id}`);
-    check('…until the page shows it', shown.includes('Saisonweit'), shown.join(', '));
-    check('…and the fixed block is unaffected either way', shown.includes('Fällig') && shown.includes('Kommentar'), shown.join(', '));
+    const move = await ok('POST', `/pages/${xp.id}/move`, { parent_id: y.id });
+    check('moving a page under a page it is referenced by drops that reference', !(await refsOf(xp.id)).includes(y.id), JSON.stringify(await refsOf(xp.id)));
+    check('…and `before` carries it', JSON.stringify(move.before.refs) === JSON.stringify([y.id]), JSON.stringify(move.before));
+    await ok('POST', `/pages/${xp.id}/move`, move.before);
+    check('…so the undo brings it back', (await refsOf(xp.id)).includes(y.id), JSON.stringify(await refsOf(xp.id)));
 
-    await ok('PATCH', `/artists/${artist.id}`, { task_columns: { [`custom:${mine.id}`]: false } });
-    const hiddenHere = await headersOf(`?resolved_artist_id=${artist.id}`);
-    check('a column the page hides is dropped from its sheet', !hiddenHere.includes('Freigabe'), hiddenHere.join(', '));
-    // The override belongs to one entity, so the other page's sheet is untouched by it.
-    check('…and only from that page’s', (await headersOf(`?project_id=${project.id}`)).includes('Saisonweit'));
+    await ok('DELETE', `/pages/${y.id}`);
+    check('a reference is hidden while one end is trashed', !(await refsOf(xp.id)).includes(y.id), JSON.stringify(await refsOf(xp.id)));
+    await ok('POST', `/pages/${y.id}/restore`);
+    check('…and back with it', (await refsOf(xp.id)).includes(y.id), JSON.stringify(await refsOf(xp.id)));
+    const removed = await ok('DELETE', `/pages/${xp.id}/refs/${y.id}`);
+    check('a reference can be removed', removed.deleted === true && !(await refsOf(xp.id)).includes(y.id), JSON.stringify(removed));
+  }
 
-    // Back to the season default, so the copy sections below start from the shared fixture.
-    await ok('PATCH', `/artists/${artist.id}`, { task_columns: null });
-    await ok('PATCH', `/projects/${project.id}`, { task_columns: null });
-    await ok('DELETE', `/custom-columns/${dormant.id}`);
-    const restored = await headersOf(`?resolved_artist_id=${artist.id}`);
-    check('clearing the map puts the column back', restored.includes('Freigabe'), restored.join(', '));
+  // ------------------------------------------------------- roll-ups follow references (SPEC §9 R)
+  // Decided with Andre: „inkl. Unterseiten" / ?below=1 takes the subtree *and* the pages shown
+  // also under any page in it, each once, through any loop of references.
+  console.log('\n== a roll-up spans the subtree and referenced pages, each once (SPEC §1)');
+  {
+    const top = await artistPage('Rollup');
+    const kid = await projectPage(top.id, 'Rollup-Kind');
+    const far = await artistPage('Rollup-Fern');
+    const farKid = await projectPage(far.id, 'Rollup-Fern-Kind');
+    const stranger = await artistPage('Rollup-Fremd');
+    for (const p of [top, kid, far, farKid, stranger]) await ok('POST', '/tasks', { title: `T ${p.name}`, page_id: p.id });
+    await ok('POST', `/pages/${far.id}/refs`, { under_id: kid.id });
+    await ok('POST', `/pages/${top.id}/refs`, { under_id: farKid.id }); // closes a loop back to the top
 
-    // The cascade follows the FK: deleting an artist costs its columns and its projects' columns.
-    const deps = await ok('GET', `/artists/${artist.id}/dependents`);
-    check('an artist counts its columns, its project’s included', deps.byType.column === 2, JSON.stringify(deps.byType));
+    const below = await ok('GET', `/tasks?page_id=${top.id}&below=1`);
+    const titles = below.map((t) => t.title).sort();
+    check(
+      'the roll-up takes the subtree and the referenced subtree',
+      JSON.stringify(titles) === JSON.stringify(['T Rollup', 'T Rollup-Fern', 'T Rollup-Fern-Kind', 'T Rollup-Kind']),
+      titles.join(', '),
+    );
+    check('…each row once, through the loop', new Set(below.map((t) => t.id)).size === below.length, `${below.length} rows`);
+    const own = await ok('GET', `/tasks?page_id=${top.id}`);
+    check('without below=1 a page lists its own rows only', own.length === 1, `${own.length} rows`);
+    await ok('POST', '/contacts', { page_id: farKid.id, name: 'Fern-Kontakt' });
+    const contacts = await ok('GET', `/contacts?page_id=${top.id}&below=1`);
+    check('every item list rolls up the same way', contacts.some((c) => c.name === 'Fern-Kontakt'), JSON.stringify(contacts.map((c) => c.name)));
+    await ok('DELETE', `/pages/${far.id}`);
+    const afterTrash = (await ok('GET', `/tasks?page_id=${top.id}&below=1`)).map((t) => t.title).sort();
+    check('a trashed referenced page leaves the roll-up with its subtree', JSON.stringify(afterTrash) === JSON.stringify(['T Rollup', 'T Rollup-Kind']), afterTrash.join(', '));
+  }
 
-    // The Papierkorb names the owner, so two „Freigabe" columns are told apart.
-    await ok('DELETE', `/custom-columns/${mine.id}`);
-    const trashed = (await ok('GET', '/deleted')).find((d) => d.type === 'column' && d.id === mine.id);
-    check('a trashed artist column names its artist', trashed?.sublabel === 'Spalten-Künstler', JSON.stringify(trashed));
-    await ok('POST', `/custom-columns/${mine.id}/restore`);
+  // ------------------------------------------------------------ the Papierkorb by batch (C4)
+  console.log('\n== the Papierkorb restores and purges by batch (SPEC §1 trash_batches)');
+  {
+    const artist = await artistPage('Stapel');
+    const project = await projectPage(artist.id, 'Stapel-Projekt');
+    await ok('POST', '/tasks', { title: 'Stapel-Aufgabe', page_id: project.id });
+    const lone = await ok('DELETE', `/pages/${project.id}`);
+    const whole = await ok('DELETE', `/pages/${artist.id}`);
+    const refused = await req('POST', `/trash/${lone.batch}/restore`);
+    check('a batch under a trashed page is refused', refused.status === 409, String(refused.status));
+    check('…naming the page to restore first', /Stapel/.test(refused.body?.error ?? ''), refused.body?.error);
+    const entry = (await ok('GET', '/deleted')).find((b) => b.id === lone.batch);
+    check('the Papierkorb says which page it waits for', entry?.blocked_by?.id === artist.id, JSON.stringify(entry?.blocked_by));
+    check('a batch shows when it goes', typeof entry?.purge_at === 'string' && entry.purge_at > entry.at, `${entry?.at} → ${entry?.purge_at}`);
+
+    await ok('POST', `/trash/${whole.batch}/restore`);
+    check('the later batch comes back without the earlier one', (await req('GET', `/pages/${project.id}`)).status === 404);
+    const back = await ok('POST', `/trash/${lone.batch}/restore`);
+    check('…which restores once its page is back', back.restored.page === 1 && back.restored.task === 1, JSON.stringify(back.restored));
+    const unknown = await req('POST', '/trash/999999/restore');
+    check('an unknown batch is a 404', unknown.status === 404, String(unknown.status));
+
+    // An orphan subtask keeps its trashed parent from the sweep (SDL-01): no promise of a date.
+    const parent = await ok('POST', '/tasks', { title: 'Eltern', page_id: artist.id });
+    await ok('POST', '/tasks', { title: 'bleibt lebendig', parent_id: parent.id });
+    const single = await ok('DELETE', `/tasks/${parent.id}`);
+    const parked = (await ok('GET', '/deleted')).find((b) => b.id === single.batch);
+    check('a batch a live row still references shows no purge date', parked?.purge_at === null, JSON.stringify(parked));
+    check('…and „Endgültig löschen" names what it takes with it', parked?.destroys.task === 2, JSON.stringify(parked?.destroys));
+    const purged = await ok('DELETE', `/trash/${single.batch}`);
+    check('a purge destroys the batch and what still references it', purged.removed.task === 2, JSON.stringify(purged));
+    check('…gone from every list', (await ok('GET', `/tasks?page_id=${artist.id}`)).every((t) => t.title !== 'bleibt lebendig'));
+    check('…and from the Papierkorb', !(await ok('GET', '/deleted')).some((b) => b.id === single.batch));
+  }
+
+  // -------------------------------------------------------- layouts never hide content (SPEC §1)
+  console.log('\n== a layout write that would hide content is refused (SPEC §1)');
+  {
+    const page = await artistPage('Verdeckt');
+    await ok('POST', '/contacts', { page_id: page.id, name: 'sichtbar' });
+    const template = JSON.parse((await ok('GET', `/types/${TYPE.kuenstler}`)).template);
+    const noContacts = template.filter((b) => b.kind !== 'kontakte');
+    const hidden = await req('PATCH', `/pages/${page.id}`, { layout: noContacts });
+    check('dropping the last Bereich of a kind that holds items is refused', hidden.status === 409, String(hidden.status));
+    check('…saying what it would hide', /Kontakte/.test(hidden.body?.error ?? ''), hidden.body?.error);
+    const empty = await artistPage('Leer');
+    const fine = await req('PATCH', `/pages/${empty.id}`, { layout: noContacts });
+    check('…while a page with nothing of that kind takes it', fine.status === 200, String(fine.status));
+
+    const project = await projectPage(page.id, 'Notizbuch');
+    const noNote = JSON.parse((await ok('GET', `/types/${TYPE.projekt}`)).template).filter((b) => b.kind !== 'notiz');
+    const blank = await ok('POST', '/texts', { page_id: project.id, bereich_key: 'notiz1', body: '' });
+    const blankOk = await req('PATCH', `/pages/${project.id}`, { layout: noNote });
+    check('a blank Notiz hides nothing', blankOk.status === 200, `${blankOk.status} ${blankOk.body?.error}`);
+    await ok('PATCH', `/pages/${project.id}`, { layout: null });
+    await ok('PATCH', `/texts/${blank.id}`, { body: '<p>Technik</p>' });
+    const noteHidden = await req('PATCH', `/pages/${project.id}`, { layout: noNote });
+    check('…one with text does', noteHidden.status === 409, String(noteHidden.status));
+    const twice = await req('POST', '/texts', { page_id: project.id, bereich_key: 'notiz1', body: 'zweiter' });
+    check('a Notiz holds one text', twice.status === 409, String(twice.status));
+    const nowhere = await req('POST', '/texts', { page_id: project.id, bereich_key: 'aufgaben', body: 'x' });
+    check('a text needs a Notiz of that key on the page', nowhere.status === 409, String(nowhere.status));
+    const rekey = await req('PATCH', `/texts/${blank.id}`, { bereich_key: 'anderswo' });
+    check("a text's key is fixed", rekey.status === 400, String(rekey.status));
+
+    // An item created on a page lacking its kind gets a Bereich rather than landing invisible.
+    const event = await ok('POST', '/events', { page_id: empty.id, type: 'Termin', title: 'braucht Platz' });
+    const grown = JSON.parse((await ok('GET', `/pages/${empty.id}`)).layout ?? '[]');
+    check('a created item gets a Bereich when its page has none', event.id && grown.some((b) => b.kind === 'termine'), JSON.stringify(grown.map((b) => b.key)));
+  }
+
+  // ------------------------------------------------- the template rule and adoption (SPEC §1)
+  console.log('\n== a template edit never hides content; „Als Vorlage" collapses equal pages (SPEC §1)');
+  {
+    const bereich = (key, kind, x, w, y) => ({ key, kind, x, w, y });
+    const start = [bereich('aufgaben', 'aufgaben', 0, 8, 0), bereich('k1', 'kontakte', 8, 4, 1), bereich('k2', 'kontakte', 8, 4, 2)];
+    const type = await ok('POST', '/types', { name: 'Bühne', plural: 'Bühnen', color: '#336699', template: start });
+    check('a user type gets a random key and is not built-in', /^t[0-9a-f]{10}$/.test(type.key) && type.builtin === 0, `${type.key} ${type.builtin}`);
+    const stage = (name) => ok('POST', '/pages', { type_id: type.id, parent_id: ROOT, name });
+    const full = await stage('Bühne voll');
+    const bare = await stage('Bühne leer');
+    await ok('POST', '/contacts', { page_id: full.id, name: 'in k1' });
+    const rootLayout = JSON.parse((await ok('GET', `/pages/${ROOT}`)).layout ?? '[]');
+    check('the root lists the new type', rootLayout.some((b) => b.kind === 'unterseiten' && b.config?.typeFilter?.includes(type.key)), JSON.stringify(rootLayout.map((b) => b.key)));
+
+    const oneLeft = await ok('PATCH', `/types/${type.id}`, { template: start.filter((b) => b.key !== 'k1') });
+    check('dropping a non-last Bereich of a kind freezes nobody — its items fall to the primary', oneLeft.frozen.length === 0, JSON.stringify(oneLeft.frozen));
+    const noneLeft = await ok('PATCH', `/types/${type.id}`, { template: [start[0]] });
+    check('dropping the last one freezes the page it would hide items on', JSON.stringify(noneLeft.frozen) === JSON.stringify([full.id]), JSON.stringify(noneLeft.frozen));
+    const frozen = await ok('GET', `/pages/${full.id}`);
+    check('…to the template it was showing', JSON.parse(frozen.layout ?? '[]').some((b) => b.key === 'k2'), String(frozen.layout));
+    check('…and a page with nothing to hide keeps following', (await ok('GET', `/pages/${bare.id}`)).layout === null);
+
+    const used = await req('DELETE', `/types/${type.id}`);
+    check('a type in use cannot be deleted', used.status === 409, String(used.status));
+    const builtin = await req('DELETE', `/types/${TYPE.projekt}`);
+    check('…nor a built-in one', builtin.status === 409, String(builtin.status));
+
+    // „Als Vorlage für alle Bühnen" from the frozen page: its arrangement becomes the template,
+    // and every page now equal to it follows again.
+    const adopted = await ok('POST', `/types/${type.id}/adopt`, { page_id: full.id });
+    check('adoption makes the page layout the template', JSON.parse(adopted.type.template).some((b) => b.key === 'k2'), adopted.type.template);
+    check('…and the page follows it again', (await ok('GET', `/pages/${full.id}`)).layout === null);
+    const oldKeys = JSON.parse(adopted.before.template).map((b) => b.key).join();
+    check('…answering what it changed as `before`', oldKeys === 'aufgaben' && adopted.before.pages.some((p) => p.id === full.id), JSON.stringify(adopted.before));
+    await ok('POST', `/transfer/${adopted.token}/undo`);
+    check('its token undoes it', (await ok('GET', `/types/${type.id}`)).template === adopted.before.template && (await ok('GET', `/pages/${full.id}`)).layout === frozen.layout);
+    const wrongType = await req('POST', `/types/${type.id}/adopt`, { page_id: ROOT });
+    check('a page of another type cannot be adopted', wrongType.status === 400, String(wrongType.status));
+  }
+
+  // ------------------------------------------------------------- bereich_key placement (SPEC §1)
+  console.log('\n== bereich_key: subtasks follow, PATCH moves between Bereiche (SPEC §1)');
+  {
+    const page = await artistPage('Zwei Listen');
+    const template = JSON.parse((await ok('GET', `/types/${TYPE.kuenstler}`)).template);
+    const layout = [...template, { key: 'a2', kind: 'aufgaben', x: 0, w: 8, y: 9, title: 'Zweite Liste' }];
+    await ok('PATCH', `/pages/${page.id}`, { layout });
+    const task = await ok('POST', '/tasks', { title: 'Eltern', page_id: page.id });
+    check('a new task is placed by NULL — the primary Bereich', task.bereich_key === null, String(task.bereich_key));
+    const sub = await ok('POST', '/tasks', { title: 'Kind', parent_id: task.id, bereich_key: 'a2' });
+    check("a subtask takes its parent's Bereich, whatever it asks for", sub.bereich_key === null, String(sub.bereich_key));
+    const trashedSub = await ok('POST', '/tasks', { title: 'Kind im Papierkorb', parent_id: task.id });
+    await ok('DELETE', `/tasks/${trashedSub.id}`);
+
+    const moved = await ok('PATCH', `/tasks/${task.id}`, { bereich_key: 'a2' });
+    check('a PATCH moves a task between Bereiche of its page', moved.bereich_key === 'a2', String(moved.bereich_key));
+    check('…and its subtasks follow', (await ok('GET', `/tasks/${sub.id}`)).bereich_key === 'a2');
+    const db = openDb(seasonFile('auftakt.db'), { readonly: true });
+    const trashedKey = db.prepare('SELECT bereich_key FROM tasks WHERE id = ?').get(trashedSub.id)?.bereich_key;
+    db.close();
+    check('…trashed ones too, so a restore brings them back beside it', trashedKey === 'a2', String(trashedKey));
+    const subMove = await req('PATCH', `/tasks/${sub.id}`, { bereich_key: 'aufgaben' });
+    check('a subtask on its own is refused', subMove.status === 400, String(subMove.status));
+    const subSame = await req('PATCH', `/tasks/${sub.id}`, { bereich_key: 'a2', title: 'Kind 2' });
+    check("…while one carrying its parent's key passes", subSame.status === 200, String(subSame.status));
+    const unknown = await ok('PATCH', `/tasks/${task.id}`, { bereich_key: 'gibt-es-nicht' });
+    check('a key the layout lacks is accepted — it shows in the primary', unknown.bereich_key === 'gibt-es-nicht', String(unknown.bereich_key));
+    const bad = await req('PATCH', `/tasks/${task.id}`, { bereich_key: 'kein gültiger Schlüssel' });
+    check('a key no Bereich could have is refused', bad.status === 400, String(bad.status));
+
+    const promoted = await ok('PATCH', `/tasks/${sub.id}`, { parent_id: null, bereich_key: 'aufgaben' });
+    check('a promoted subtask may change its Bereich in the same PATCH', promoted.parent_id === null && promoted.bereich_key === 'aufgaben', JSON.stringify([promoted.parent_id, promoted.bereich_key]));
+    const demoted = await ok('PATCH', `/tasks/${sub.id}`, { parent_id: task.id });
+    check("a task made a subtask takes its parent's key", demoted.bereich_key === 'gibt-es-nicht', String(demoted.bereich_key));
+  }
+
+  // ---------------------------------------------------- removing a Bereich with entries (SPEC §1)
+  console.log('\n== removing a Bereich with entries: move or delete, one undo (SPEC §1)');
+  {
+    const page = await artistPage('Ausräumen');
+    const template = JSON.parse((await ok('GET', `/types/${TYPE.kuenstler}`)).template);
+    await ok('PATCH', `/pages/${page.id}`, { layout: [...template, { key: 'a2', kind: 'aufgaben', x: 0, w: 8, y: 9 }] });
+    const t1 = await ok('POST', '/tasks', { title: 'in a2', page_id: page.id, bereich_key: 'a2' });
+    const t1sub = await ok('POST', '/tasks', { title: 'in a2, Kind', parent_id: t1.id });
+    await ok('POST', '/tasks', { title: 'im Primären', page_id: page.id });
+    const keys = async () => JSON.parse((await ok('GET', `/pages/${page.id}`)).layout ?? '[]').map((b) => b.key);
+
+    const ask = await req('DELETE', `/pages/${page.id}/bereiche/a2`, {});
+    check('a Bereich with entries needs to be told what happens to them', ask.status === 400, String(ask.status));
+    const badTarget = await req('DELETE', `/pages/${page.id}/bereiche/a2`, { entries: 'move', to: 'kontakte' });
+    check('a move target of another kind is refused', badTarget.status === 400, String(badTarget.status));
+    const moved = await ok('DELETE', `/pages/${page.id}/bereiche/a2`, { entries: 'move' });
+    check('„move" re-keys its entries to the primary', (await ok('GET', `/tasks/${t1.id}`)).bereich_key === 'aufgaben', JSON.stringify(moved));
+    check('…subtasks included', (await ok('GET', `/tasks/${t1sub.id}`)).bereich_key === 'aufgaben');
+    check('…and the Bereich is gone', !(await keys()).includes('a2'), JSON.stringify(await keys()));
+    await ok('POST', `/transfer/${moved.token}/undo`);
+    check('one undo puts Bereich and keys back', (await keys()).includes('a2') && (await ok('GET', `/tasks/${t1.id}`)).bereich_key === 'a2');
+
+    await ok('POST', '/contacts', { page_id: page.id, name: 'letzter seiner Art' });
+    const last = await req('DELETE', `/pages/${page.id}/bereiche/kontakte`, { entries: 'move' });
+    check('the last Bereich of a kind cannot hand its entries on', last.status === 409, String(last.status));
+    const y = JSON.parse((await ok('GET', `/pages/${page.id}`)).layout).find((b) => b.key === 'kontakte').y;
+    const deleted = await ok('DELETE', `/pages/${page.id}/bereiche/kontakte`, { entries: 'delete' });
+    check('„delete" trashes them in one batch with the removal', Number.isInteger(deleted.batch) && (await ok('GET', `/contacts?page_id=${page.id}`)).length === 0, JSON.stringify(deleted));
+    const entry = (await ok('GET', '/deleted')).find((b) => b.id === deleted.batch);
+    check('…which the Papierkorb lists as the Bereich', entry?.root.table === 'bereich' && entry?.counts.contact === 1, JSON.stringify(entry));
+    const restored = await ok('POST', `/trash/${deleted.batch}/restore`);
+    const back = JSON.parse((await ok('GET', `/pages/${page.id}`)).layout).find((b) => b.key === restored.bereich?.key);
+    check('a restore puts the Bereich back where it stood', back?.kind === 'kontakte' && back?.y === y, JSON.stringify(back));
+    check('…with its entries', (await ok('GET', `/contacts?page_id=${page.id}`)).length === 1);
+
+    const empty = await ok('DELETE', `/pages/${page.id}/bereiche/links`, {});
+    check('an empty Bereich goes without a batch', empty.batch === null && !(await keys()).includes('links'), JSON.stringify(empty));
+  }
+
+  // ------------------------------------------------------- transfer within the season (SPEC §2)
+  console.log('\n== transfer: items, Bereiche and pages move or copy, with a journalled undo (SPEC §2)');
+  {
+    const src = await artistPage('Transfer-Quelle');
+    const dst = await artistPage('Transfer-Ziel');
+    const event = await ok('POST', '/events', { page_id: src.id, type: 'Termin', title: 'reist' });
+    const moved = await ok('POST', '/transfer', { what: { kind: 'event', id: event.id }, to: { page_id: dst.id }, mode: 'move' });
+    const there = await ok('GET', `/events/${event.id}`);
+    check('an item moves to the target page, into its primary Bereich', there.page_id === dst.id && there.bereich_key === null, JSON.stringify([there.page_id, there.bereich_key]));
+    check('…which is created when the page has none', moved.created_bereich === 'termine', JSON.stringify(moved));
+    await ok('POST', `/transfer/${moved.token}/undo`);
+    check('undo puts it back and takes the Bereich away again', (await ok('GET', `/events/${event.id}`)).page_id === src.id && (await ok('GET', `/pages/${dst.id}`)).layout === null);
+    const reused = await req('POST', `/transfer/${moved.token}/undo`);
+    check('a token undoes once', reused.status === 404, String(reused.status));
+
+    const again = await ok('POST', '/transfer', { what: { kind: 'event', id: event.id }, to: { page_id: dst.id }, mode: 'move' });
+    await ok('PATCH', `/events/${event.id}`, { title: 'umbenannt' });
+    const unrelated = await req('POST', `/transfer/${again.token}/undo`);
+    check('an edit the transfer did not write does not block its undo', unrelated.status === 200, `${unrelated.status} ${unrelated.body?.error}`);
+    // Keyed on the source, so the move writes the key (to NULL) and the undo would write it back.
+    await ok('PATCH', `/events/${event.id}`, { bereich_key: 'termine' });
+    const third = await ok('POST', '/transfer', { what: { kind: 'event', id: event.id }, to: { page_id: dst.id }, mode: 'move' });
+    await ok('PATCH', `/events/${event.id}`, { bereich_key: 'anderswo' });
+    const stale = await req('POST', `/transfer/${third.token}/undo`);
+    check('an undo that would overwrite a column changed since is refused', stale.status === 409, String(stale.status));
+    check('…and leaves it as it is', (await ok('GET', `/events/${event.id}`)).bereich_key === 'anderswo');
+
+    const parent = await ok('POST', '/tasks', { title: 'mit Kind', page_id: src.id });
+    const child = await ok('POST', '/tasks', { title: 'Kind', parent_id: parent.id });
+    await ok('POST', '/transfer', { what: { kind: 'task', id: parent.id }, to: { page_id: dst.id }, mode: 'move' });
+    check('a task takes its subtasks along', (await ok('GET', `/tasks/${child.id}`)).page_id === dst.id);
+    const alone = await ok('POST', '/tasks', { title: 'Kind allein', parent_id: parent.id });
+    await ok('POST', '/transfer', { what: { kind: 'task', id: alone.id }, to: { page_id: src.id }, mode: 'move' });
+    const promoted = await ok('GET', `/tasks/${alone.id}`);
+    check('a subtask moved on its own becomes a task', promoted.parent_id === null && promoted.page_id === src.id, JSON.stringify([promoted.parent_id, promoted.page_id]));
+    const samePage = await req('POST', '/transfer', { what: { kind: 'task', id: parent.id }, to: { page_id: dst.id }, mode: 'move' });
+    check('a move onto its own page is refused — Bereiche change by PATCH', samePage.status === 400, String(samePage.status));
+
+    const copied = await ok('POST', '/transfer', { what: { kind: 'task', id: parent.id }, to: { page_id: src.id }, mode: 'copy' });
+    const copy = await ok('GET', `/tasks/${copied.id}`);
+    check('a copy gets a fresh id on the target and leaves the original', copied.id !== parent.id && copy.page_id === src.id && (await ok('GET', `/tasks/${parent.id}`)).page_id === dst.id);
+    check('…with its subtasks', (await ok('GET', `/tasks?page_id=${src.id}`)).some((t) => t.parent_id === copied.id));
+    const otherSeason = await req('POST', '/transfer', { what: { kind: 'task', id: parent.id }, to: { page_id: src.id, season: 999 }, mode: 'copy' });
+    check('a transfer into another season is not there yet (M3-C)', otherSeason.status === 501, String(otherSeason.status));
+
+    // A Bereich travels as itself: its key kept, renamed where the target already uses it.
+    const p1 = await projectPage(src.id, 'Notiz-Quelle');
+    const p2 = await projectPage(dst.id, 'Notiz-Ziel');
+    await ok('POST', '/texts', { page_id: p1.id, bereich_key: 'notiz1', body: '<p>reist mit</p>' });
+    const bm = await ok('POST', '/transfer', { what: { kind: 'bereich', page_id: p1.id, key: 'notiz1' }, to: { page_id: p2.id }, mode: 'move' });
+    check('a Bereich whose key the target uses is renamed', bm.key !== 'notiz1' && bm.key.startsWith('notiz1'), JSON.stringify(bm));
+    const text = (await ok('GET', `/texts?page_id=${p2.id}`)).find((t) => t.bereich_key === bm.key);
+    check('…and its text follows under the new key', text?.body === '<p>reist mit</p>', JSON.stringify(text));
+    check('…leaving the source without it', !JSON.parse((await ok('GET', `/pages/${p1.id}`)).layout ?? '[]').some((b) => b.key === 'notiz1'));
+
+    const cols = await ok('GET', '/custom-columns');
+    const doneValue = JSON.parse(cols.find((c) => c.key === 'status').options).find((o) => o.done).value;
+    await ok('POST', '/tasks', { title: 'offen', page_id: p1.id, status: 'active', due_date: '2026-10-01' });
+    await ok('POST', '/tasks', { title: 'fertig', page_id: p1.id, status: doneValue });
+    const bc = await ok('POST', '/transfer', { what: { kind: 'bereich', page_id: p1.id, key: 'aufgaben' }, to: { page_id: p2.id }, mode: 'copy' });
+    const copiedTasks = (await ok('GET', `/tasks?page_id=${p2.id}&scope=all`)).filter((t) => t.bereich_key === bc.key);
+    check('a Bereich copy takes open tasks only', copiedTasks.map((t) => t.title).join() === 'offen', copiedTasks.map((t) => t.title).join());
+    check('…fresh: first status, no due date', copiedTasks[0]?.status === 'new' && copiedTasks[0]?.due_date === null, JSON.stringify(copiedTasks[0]));
+    check('…and is never merged into the target’s own', bc.key !== 'aufgaben', String(bc.key));
+
+    // Pages: a move re-parents, a copy duplicates the subtree.
+    const tree = await artistPage('Kopiervorlage');
+    const leaf = await projectPage(tree.id, 'Blatt');
+    const side = await projectPage(tree.id, 'Seitenblatt');
+    await ok('POST', `/pages/${side.id}/refs`, { under_id: leaf.id });
+    await ok('POST', '/contacts', { page_id: leaf.id, name: 'kommt mit' });
+    await ok('POST', '/events', { page_id: leaf.id, type: 'Termin', title: 'bleibt hier' });
+    await ok('POST', '/tasks', { page_id: leaf.id, title: 'nur mit openTasks' });
+    const pc = await ok('POST', '/transfer', { what: { kind: 'page', id: tree.id }, to: { page_id: dst.id }, mode: 'copy' });
+    const pages = await ok('GET', '/pages');
+    const copyRoot = pages.find((p) => p.id === pc.id);
+    const copyLeaf = pages.find((p) => p.parent_id === pc.id && p.name === 'Blatt');
+    const copySide = pages.find((p) => p.parent_id === pc.id && p.name === 'Seitenblatt');
+    check('a page copy lands under the target with fresh ids', copyRoot?.parent_id === dst.id && copyLeaf && copyLeaf.id !== leaf.id);
+    check('…and no origin', copyRoot?.origin === null, String(copyRoot?.origin));
+    check('…references inside the copy are copied too', copySide?.refs.includes(copyLeaf?.id), JSON.stringify(copySide?.refs));
+    check('…contacts come, Termine never, tasks only when asked', (await ok('GET', `/contacts?page_id=${copyLeaf.id}`)).length === 1 && (await ok('GET', `/events?page_id=${copyLeaf.id}`)).length === 0 && (await ok('GET', `/tasks?page_id=${copyLeaf.id}`)).length === 0);
+    await ok('POST', '/tasks', { page_id: copyLeaf.id, title: 'neu auf der Kopie' });
+    const blocked = await req('POST', `/transfer/${pc.token}/undo`);
+    check('undoing a copy that has grown since is refused', blocked.status === 409, String(blocked.status));
+    const intoSelf = await req('POST', '/transfer', { what: { kind: 'page', id: tree.id }, to: { page_id: leaf.id }, mode: 'copy' });
+    check('a page cannot be copied into itself', intoSelf.status === 409, String(intoSelf.status));
+    const rootCopy = await req('POST', '/transfer', { what: { kind: 'page', id: ROOT }, to: { page_id: dst.id }, mode: 'copy' });
+    check('…nor the root', rootCopy.status === 409, String(rootCopy.status));
+
+    const pm = await ok('POST', '/transfer', { what: { kind: 'page', id: leaf.id }, to: { page_id: dst.id }, mode: 'move' });
+    check('a page move re-parents it', (await ok('GET', `/pages/${leaf.id}`)).parent_id === dst.id);
+    await ok('POST', `/transfer/${pm.token}/undo`);
+    check('…and its undo puts it back', (await ok('GET', `/pages/${leaf.id}`)).parent_id === tree.id);
+    const cyc = await req('POST', '/transfer', { what: { kind: 'page', id: tree.id }, to: { page_id: leaf.id }, mode: 'move' });
+    check('a page move into its own subtree is refused', cyc.status === 409, String(cyc.status));
+  }
+
+  // ------------------------------------------------------- invariants over everything above
+  console.log('\n== the tree invariants hold over everything the sections above wrote');
+  {
+    const db = openDb(seasonFile('auftakt.db'), { readonly: true });
+    const strays = db
+      .prepare(
+        `SELECT s.id FROM tasks s JOIN tasks p ON p.id = s.parent_id
+          WHERE s.page_id <> p.page_id OR s.bereich_key IS NOT p.bereich_key`,
+      )
+      .all();
+    check("every subtask carries its parent's page_id and bereich_key", strays.length === 0, JSON.stringify(strays));
+    const deep = db.prepare('SELECT s.id FROM tasks s JOIN tasks p ON p.id = s.parent_id WHERE p.parent_id IS NOT NULL').all();
+    check('no task is deeper than two levels', deep.length === 0, JSON.stringify(deep));
+    const reachable = db
+      .prepare(
+        `WITH RECURSIVE r(id) AS (SELECT id FROM pages WHERE parent_id IS NULL
+           UNION SELECT p.id FROM pages p JOIN r ON p.parent_id = r.id WHERE p.deleted_at IS NULL)
+         SELECT COUNT(*) AS n FROM r`,
+      )
+      .get().n;
+    const live = db.prepare('SELECT COUNT(*) AS n FROM pages WHERE deleted_at IS NULL').get().n;
+    check('every live page is reachable from the root through live pages', reachable === live, `${reachable} / ${live}`);
+    const orphans = ['texts', 'tasks', 'events', 'contacts', 'links'].flatMap((t) =>
+      db.prepare(`SELECT '${t}' AS t, r.id FROM ${t} r JOIN pages p ON p.id = r.page_id WHERE r.deleted_at IS NULL AND p.deleted_at IS NOT NULL`).all(),
+    );
+    check('no live row sits on a trashed page', orphans.length === 0, JSON.stringify(orphans));
+    check('no foreign key dangles', db.prepare('PRAGMA foreign_key_check').all().length === 0);
+    db.close();
   }
 
   // ------------------------------------------------------------------ season copy (DBW-06)
@@ -1448,288 +1720,6 @@ try {
     check('an expired batch no row carries any more is dropped', !exists('trash_batches', purge.emptyBatch));
     check('the sweep left no dangling rows behind', db.prepare('PRAGMA foreign_key_check').all().length === 0);
     db.close();
-  }
-
-  // Raw SQL, exactly as a bulk importer writes: four levels, bypassing the transform.
-  console.log('\n== a raw-SQL task tree is flattened at startup (SRV-11)');
-  if (!skip(V1_CHAIN)) {
-    {
-      const db = openDb(seasonFile('auftakt.db'));
-      const ins = db.prepare(
-        `INSERT INTO tasks (title, status, parent_id, created_at, updated_at)
-         VALUES (?, 'new', ?, datetime('now','localtime'), datetime('now','localtime'))`,
-      );
-      /**
-       * The row each level hangs under: `null` for the root, the level before it after that.
-       * @type {number | null}
-       */
-      let parent = null;
-      deepTree = [];
-      for (const level of ['Ebene 1', 'Ebene 2', 'Ebene 3', 'Ebene 4']) {
-        parent = Number(ins.run(level, parent).lastInsertRowid);
-        deepTree.push(parent);
-      }
-      db.close();
-    }
-    await startServer();
-    await stopServer();
-    {
-      const db = openDb(seasonFile('auftakt.db'), { readonly: true });
-      const parentOf = (id) => db.prepare('SELECT parent_id FROM tasks WHERE id = ?').get(id).parent_id;
-      const [root, l2, l3, l4] = deepTree;
-      check('a raw-SQL 4-level tree is flattened at startup', [parentOf(l2), parentOf(l3), parentOf(l4)].every((p) => p === root), `${parentOf(l2)}/${parentOf(l3)}/${parentOf(l4)} vs root ${root}`);
-      check('the root itself keeps no parent', parentOf(root) === null, String(parentOf(root)));
-      const deep = db.prepare(
-        `SELECT COUNT(*) c FROM tasks t JOIN tasks p ON p.id = t.parent_id WHERE p.parent_id IS NOT NULL`,
-      ).get().c;
-      check('no task is deeper than one level anywhere', deep === 0, `${deep} too deep`);
-      db.close();
-    }
-  }
-
-  // Idempotence: a second boot must lift nothing and change nothing.
-  console.log('\n== the flatten migration is idempotent');
-  if (!skip(V1_CHAIN)) {
-    const snapshot = () => {
-      const db = openDb(seasonFile('auftakt.db'), { readonly: true });
-      const rows = JSON.stringify(db.prepare('SELECT id, parent_id FROM tasks ORDER BY id').all());
-      db.close();
-      return rows;
-    };
-    const before = snapshot();
-    await startServer();
-    await stopServer();
-    check('a second launch leaves the tree untouched', snapshot() === before);
-  }
-
-  // `links.notes` (WP-26) is an ensureColumn, but `migrateLinksSectionParent` *rebuilds* the
-  // table from a column list without it — order-dependent, and the wrong order silently drops
-  // the column on a database that jumps both versions. Plant a pre-WP-S links table, boot once.
-  console.log('\n== a pre-WP-S links table gains section_id *and* notes (WP-26)');
-  if (!skip(V1_CHAIN)) {
-    const db = openDb(seasonFile('auftakt.db'));
-    db.exec(`
-      DROP TABLE links;
-      CREATE TABLE links (
-        id         INTEGER PRIMARY KEY AUTOINCREMENT,
-        artist_id  INTEGER REFERENCES artists(id),
-        project_id INTEGER REFERENCES projects(id),
-        event_id   INTEGER REFERENCES events(id),
-        task_id    INTEGER REFERENCES tasks(id),
-        label      TEXT NOT NULL,
-        url        TEXT,
-        color      TEXT,
-        category   TEXT,
-        sort_order INTEGER NOT NULL DEFAULT 0,
-        created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
-        updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
-        deleted_at TEXT,
-        CHECK ((artist_id IS NOT NULL) + (project_id IS NOT NULL) + (event_id IS NOT NULL) + (task_id IS NOT NULL) = 1)
-      );
-      INSERT INTO links (id, task_id, label, url, category, sort_order)
-        VALUES (1, ${deepTree[0]}, 'Altdokument', 'https://e.org/a', 'technik', 3);
-    `);
-    db.close();
-
-    await startServer();
-    await stopServer();
-
-    const db2 = openDb(seasonFile('auftakt.db'), { readonly: true });
-    const cols = db2.prepare('PRAGMA table_info(links)').all().map((c) => c.name);
-    check('the section_id rebuild ran', cols.includes('section_id'), cols.join(','));
-    check('…and notes survived it', cols.includes('notes'), cols.join(','));
-    const row = db2.prepare('SELECT * FROM links WHERE id = 1').get();
-    check(
-      'the pre-existing row came through intact',
-      row?.label === 'Altdokument' && row?.category === 'technik' && row?.sort_order === 3,
-      JSON.stringify(row),
-    );
-    check('a row written before the column reads NULL, not ""', row?.notes === null, String(row?.notes));
-    db2.close();
-  }
-
-  // WP-25's fallback rests on NULL meaning "never arranged": an upgraded database reads NULL,
-  // not '', or every existing page shows an *empty* layout instead of its template.
-  console.log('\n== a pre-WP-25 database gains the layout column, reading NULL');
-  if (!skip(V1_CHAIN)) {
-    const db = openDb(seasonFile('auftakt.db'));
-    db.exec(`
-      ALTER TABLE artists DROP COLUMN layout;
-      ALTER TABLE projects DROP COLUMN layout;
-    `);
-    db.close();
-
-    await startServer();
-    await stopServer();
-
-    const db2 = openDb(seasonFile('auftakt.db'), { readonly: true });
-    for (const table of ['artists', 'projects']) {
-      const cols = db2.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
-      check(`${table}.layout was re-added`, cols.includes('layout'), cols.join(','));
-      const row = db2.prepare(`SELECT layout FROM ${table} LIMIT 1`).get();
-      check(`a ${table} row from before the column reads NULL, not ""`, row?.layout === null, String(row?.layout));
-    }
-    db2.close();
-  }
-
-  // The season-scope rebuilds (WP-47): a legacy "exactly one parent" CHECK relaxes to "<= 1",
-  // keeping every row and every index (DROP TABLE takes them down). idx_links_section lives
-  // outside SCHEMA, so only the rebuild can bring it back.
-  console.log('\n== legacy parent CHECKs relax to the season scope (WP-47)');
-  if (!skip(V1_CHAIN)) {
-    const db = openDb(seasonFile('auftakt.db'));
-    // node:sqlite enforces FKs by default; the drops below need them off, like the migration.
-    pragma(db, 'foreign_keys = OFF');
-    db.exec(`
-      DROP TABLE contacts;
-      CREATE TABLE contacts (
-        id         INTEGER PRIMARY KEY AUTOINCREMENT,
-        artist_id  INTEGER REFERENCES artists(id),
-        project_id INTEGER REFERENCES projects(id),
-        role       TEXT,
-        name       TEXT NOT NULL,
-        email      TEXT,
-        phone      TEXT,
-        notes      TEXT,
-        color      TEXT,
-        sort_order INTEGER NOT NULL DEFAULT 0,
-        created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
-        updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
-        deleted_at TEXT,
-        CHECK ((artist_id IS NOT NULL) + (project_id IS NOT NULL) = 1)
-      );
-      INSERT INTO contacts (id, artist_id, name, role, sort_order)
-        VALUES (1, (SELECT id FROM artists WHERE deleted_at IS NULL LIMIT 1), 'Altkontakt', 'Technik', 2);
-      DROP TABLE events;
-      CREATE TABLE events (
-        id         INTEGER PRIMARY KEY AUTOINCREMENT,
-        artist_id  INTEGER REFERENCES artists(id),
-        project_id INTEGER REFERENCES projects(id),
-        type       TEXT NOT NULL,
-        title      TEXT NOT NULL,
-        start_at   TEXT,
-        end_at     TEXT,
-        all_day    INTEGER NOT NULL DEFAULT 0,
-        location   TEXT,
-        notes      TEXT,
-        sort_order INTEGER NOT NULL DEFAULT 0,
-        created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
-        updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
-        deleted_at TEXT,
-        CHECK ((artist_id IS NOT NULL) + (project_id IS NOT NULL) = 1)
-      );
-      INSERT INTO events (id, artist_id, type, title, start_at, all_day, sort_order)
-        VALUES (1, (SELECT id FROM artists WHERE deleted_at IS NULL LIMIT 1), 'Auftritt', 'Alttermin', '2026-05-01', 1, 4);
-      DROP TABLE links;
-      CREATE TABLE links (
-        id         INTEGER PRIMARY KEY AUTOINCREMENT,
-        artist_id  INTEGER REFERENCES artists(id),
-        project_id INTEGER REFERENCES projects(id),
-        event_id   INTEGER REFERENCES events(id),
-        task_id    INTEGER REFERENCES tasks(id),
-        section_id INTEGER REFERENCES custom_sections(id),
-        label      TEXT NOT NULL,
-        url        TEXT,
-        color      TEXT,
-        category   TEXT,
-        notes      TEXT,
-        sort_order INTEGER NOT NULL DEFAULT 0,
-        created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
-        updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
-        deleted_at TEXT,
-        CHECK ((artist_id IS NOT NULL) + (project_id IS NOT NULL) + (event_id IS NOT NULL) + (task_id IS NOT NULL) + (section_id IS NOT NULL) = 1)
-      );
-      INSERT INTO links (id, task_id, label, url, category, notes, sort_order)
-        VALUES (1, ${deepTree[0]}, 'Altdokument II', 'https://e.org/b', 'technik', 'Notiz', 5);
-    `);
-    db.close();
-
-    await startServer();
-    await stopServer();
-
-    const db2 = openDb(seasonFile('auftakt.db'), { readonly: true });
-    for (const table of ['contacts', 'events', 'links']) {
-      const sql = db2.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?").get(table).sql;
-      check(`${table}: the CHECK now allows season-level rows`, sql.includes('<= 1'), sql);
-    }
-    const contact = db2.prepare('SELECT * FROM contacts WHERE id = 1').get();
-    check('the planted contact came through intact', contact?.name === 'Altkontakt' && contact?.role === 'Technik' && contact?.sort_order === 2, JSON.stringify(contact));
-    const event = db2.prepare('SELECT * FROM events WHERE id = 1').get();
-    check('the planted event came through intact', event?.title === 'Alttermin' && event?.all_day === 1 && event?.sort_order === 4, JSON.stringify(event));
-    const link = db2.prepare('SELECT * FROM links WHERE id = 1').get();
-    check('the planted link came through intact', link?.label === 'Altdokument II' && link?.notes === 'Notiz' && link?.sort_order === 5, JSON.stringify(link));
-    const indexes = db2.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'idx_%'").all().map((r) => r.name);
-    for (const idx of ['idx_contacts_artist', 'idx_contacts_project', 'idx_events_artist', 'idx_events_project', 'idx_events_start', 'idx_links_parents', 'idx_links_section']) {
-      check(`${idx} survives the rebuild`, indexes.includes(idx), indexes.join(','));
-    }
-    check('the rebuilds left no dangling rows', db2.prepare('PRAGMA foreign_key_check').all().length === 0);
-    db2.close();
-  }
-
-  // The column-scope rebuild (WP-51): a pre-artist-scope row whose `scope` names a parent it
-  // lacks is normalised by its FK on the way in, or the CHECK would fail the whole open.
-  console.log('\n== a legacy custom_columns gains the artist scope (WP-51)');
-  if (!skip(V1_CHAIN)) {
-    const db = openDb(seasonFile('auftakt.db'));
-    pragma(db, 'foreign_keys = OFF');
-    db.exec(`
-      DROP TABLE custom_columns;
-      CREATE TABLE custom_columns (
-        id         INTEGER PRIMARY KEY AUTOINCREMENT,
-        name       TEXT NOT NULL,
-        type       TEXT NOT NULL,
-        scope      TEXT NOT NULL DEFAULT 'global',
-        project_id INTEGER REFERENCES projects(id),
-        options    TEXT,
-        icon       TEXT,
-        key        TEXT,
-        kind       TEXT NOT NULL DEFAULT 'custom',
-        enabled    INTEGER NOT NULL DEFAULT 1,
-        deletable  INTEGER NOT NULL DEFAULT 1,
-        sort_order INTEGER NOT NULL DEFAULT 0,
-        created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
-        updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
-        deleted_at TEXT
-      );
-      INSERT INTO custom_columns (id, name, type, scope, project_id, icon, sort_order)
-        VALUES (901, 'Altspalte', 'text', 'global', NULL, '📎', 7);
-      INSERT INTO custom_columns (id, name, type, scope, project_id, sort_order)
-        VALUES (902, 'Altprojektspalte', 'text', 'project',
-                (SELECT id FROM projects WHERE deleted_at IS NULL LIMIT 1), 8);
-      -- The straggler: project-scoped, no project. Legal before WP-51, and invisible in every
-      -- list, because each one binds the scope and the parent id together.
-      INSERT INTO custom_columns (id, name, type, scope, project_id, sort_order)
-        VALUES (903, 'Heimatlose Spalte', 'text', 'project', NULL, 9);
-      -- Its mirror: global, but carrying a project. Equally legal before WP-51 and equally
-      -- CHECK-failing now — but this one is *visible*, on the Übersicht and every artist page, so
-      -- the direction of the fix is the assertion below: the stray parent is dropped, rather than
-      -- the scope rewritten to follow it into a single project and out of sight.
-      INSERT INTO custom_columns (id, name, type, scope, project_id, sort_order)
-        VALUES (904, 'Spalte mit Fremdeltern', 'text', 'global',
-                (SELECT id FROM projects WHERE deleted_at IS NULL LIMIT 1), 10);
-    `);
-    db.close();
-
-    await startServer();
-    await stopServer();
-
-    const db2 = openDb(seasonFile('auftakt.db'), { readonly: true });
-    const sql = db2.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'custom_columns'").get().sql;
-    check('the scope/parent CHECK is installed', sql.includes("scope = 'artist'"), sql);
-    check('artist_id is there to hang a column on', sql.includes('artist_id'), sql);
-    const row = (id) => db2.prepare('SELECT * FROM custom_columns WHERE id = ?').get(id);
-    check('the plain global column came through intact', row(901)?.name === 'Altspalte' && row(901)?.icon === '📎' && row(901)?.sort_order === 7, JSON.stringify(row(901)));
-    check('the project column kept its parent', row(902)?.scope === 'project' && row(902)?.project_id != null, JSON.stringify(row(902)));
-    check('the straggler is normalised rather than dropped', row(903)?.name === 'Heimatlose Spalte' && row(903)?.scope === 'global', JSON.stringify(row(903)));
-    check(
-      'the mirror row keeps the scope it is visible under, and loses the stray parent',
-      row(904)?.scope === 'global' && row(904)?.project_id === null,
-      JSON.stringify(row(904)),
-    );
-    const builtins = db2.prepare("SELECT COUNT(*) c FROM custom_columns WHERE kind = 'builtin'").get().c;
-    check('the built-ins are back after the table was replaced', builtins > 0, `${builtins} built-ins`);
-    check('the column rebuild left no dangling rows', db2.prepare('PRAGMA foreign_key_check').all().length === 0);
-    db2.close();
   }
 
   // The same legacy rows down the other path (WP-51): copySeasonData reads the source raw

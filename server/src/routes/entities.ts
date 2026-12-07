@@ -5,7 +5,8 @@ import { flatBereiche, isBereichKey } from '../lib/bereiche';
 import { crudRouter } from '../lib/crud';
 import { parseCustomValues } from '../lib/customValues';
 import { copyRow, leadingSortOrder } from '../lib/items';
-import { layoutOf, livePage, rollupScope } from '../lib/pages';
+import { ensureBereich, layoutOf, livePage, rollupScope } from '../lib/pages';
+import type { ContentKind } from '../lib/bereiche';
 import { listEvents, listOnPages, listTasks } from '../lib/queries';
 import { transaction } from '../lib/sqlite';
 import { openBatch, restoreBatch, trashRows } from '../lib/trash';
@@ -35,6 +36,16 @@ function pagesOf(req: Request): number[] | undefined {
 const MOVE_VIA_TRANSFER = 'Ein Eintrag wechselt die Seite über „Verschieben“.';
 
 /**
+ * A created item never lands invisible: a page without a Bereich of its kind gets one, as a
+ * transfer does. The client only creates inside a Bereich; this covers every other caller.
+ */
+const showOnCreate =
+  (kind: ContentKind) =>
+  ({ mode, row }: { mode: 'create' | 'update'; row: Record<string, unknown> }): void => {
+    if (mode === 'create') ensureBereich(getDb(), Number(row.page_id), kind);
+  };
+
+/**
  * `page_id` and `bereich_key` on an item: a live page on create (it stays — `createOnly`), and a
  * key that is NULL or could name a Bereich. A key the page's layout lacks is accepted: placement
  * puts the item in the primary Bereich of its kind (SPEC §1), which is also where NULL lands.
@@ -56,6 +67,7 @@ export const contactsRouter = crudRouter({
   createOnlyMessage: MOVE_VIA_TRANSFER,
   required: ['page_id', 'name'],
   transform: (body, { mode }) => (placeItem(body, mode), body),
+  afterWrite: showOnCreate('kontakte'),
   customList: (req, res) => res.json(listOnPages(getDb(), 'contacts', pagesOf(req))),
 });
 
@@ -66,6 +78,7 @@ export const linksRouter = crudRouter({
   createOnlyMessage: MOVE_VIA_TRANSFER,
   required: ['page_id', 'label'],
   transform: (body, { mode }) => (placeItem(body, mode), body),
+  afterWrite: showOnCreate('links'),
   customList: (req, res) => res.json(listOnPages(getDb(), 'links', pagesOf(req))),
 });
 
@@ -288,7 +301,8 @@ export const tasksRouter = crudRouter({
   },
   // A task's subtasks follow its Bereich — every state, so a restored one comes back beside it.
   afterWrite: ({ mode, row, before }) => {
-    if (mode !== 'update' || row.parent_id != null || row.bereich_key === before?.bereich_key) return;
+    if (mode === 'create') return showOnCreate('aufgaben')({ mode, row });
+    if (row.parent_id != null || row.bereich_key === before?.bereich_key) return;
     getDb()
       .prepare('UPDATE tasks SET bereich_key = ? WHERE parent_id = ?')
       .run((row.bereich_key as string | null) ?? null, Number(row.id));
@@ -367,6 +381,7 @@ export const eventsRouter = crudRouter({
   // start_at is optional: NULL means "Datum offen" (TBD), rendered as a label client-side.
   required: ['page_id', 'type', 'title'],
   transform: (body, { mode }) => (placeItem(body, mode), body),
+  afterWrite: showOnCreate('termine'),
   customList: (req, res) => res.json(listEvents(getDb(), pagesOf(req))),
 });
 
