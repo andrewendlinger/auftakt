@@ -1317,6 +1317,50 @@ try {
     check('the print of a trashed page is a 404', gone.status === 404, String(gone.status));
   }
 
+  // ------------------------------------------------ a reference never pulls a page from its home
+  // The walk behind print and the scope order puts a page under its home parent whenever that is
+  // in scope, and at its first reference position only when it is not.
+  console.log('\n== the reading order keeps a page at home while its home is in scope');
+  {
+    const a = await artistPage('Heim');
+    const k1 = await projectPage(a.id, 'Heim-K1');
+    const k1c = await projectPage(k1.id, 'Heim-K1c');
+    const k2 = await projectPage(a.id, 'Heim-K2');
+    const pp = await projectPage(k2.id, 'Heim-P');
+    const q = await projectPage(pp.id, 'Heim-Q');
+    await ok('POST', `/pages/${pp.id}/refs`, { under_id: k1.id });
+    const sheets = (await ok('GET', `/print/${a.id}`)).sheets.map((x) => [x.page.id, x.depth]);
+    check(
+      'a page shown also under an earlier sibling prints under its home, with its subtree',
+      JSON.stringify(sheets) === JSON.stringify([[a.id, 0], [k1.id, 1], [k1c.id, 2], [k2.id, 1], [pp.id, 2], [q.id, 3]]),
+      JSON.stringify(sheets),
+    );
+    const scope = (await ok('GET', `/dashboard?page_id=${a.id}&below=1`)).scope;
+    check('…and the scope follows the same order', JSON.stringify(scope) === JSON.stringify([a.id, k1.id, k1c.id, k2.id, pp.id, q.id]), JSON.stringify(scope));
+    const fromRef = (await ok('GET', `/print/${k1.id}`)).sheets.map((x) => [x.page.id, x.depth]);
+    check(
+      'with its home out of scope it prints at the reference',
+      JSON.stringify(fromRef) === JSON.stringify([[k1.id, 0], [k1c.id, 1], [pp.id, 1], [q.id, 2]]),
+      JSON.stringify(fromRef),
+    );
+
+    // A home reached only through its own page's references: the page takes the reference position.
+    const x = await artistPage('Heim-X');
+    const g = await projectPage(x.id, 'Heim-g');
+    const r = await projectPage(g.id, 'Heim-r');
+    const sPage = await artistPage('Heim-s');
+    const b = await artistPage('Heim-B');
+    await ok('POST', `/pages/${r.id}/refs`, { under_id: b.id });
+    await ok('POST', `/pages/${sPage.id}/refs`, { under_id: r.id });
+    await ok('POST', `/pages/${g.id}/refs`, { under_id: sPage.id });
+    const ring = (await ok('GET', `/print/${b.id}`)).sheets.map((y) => [y.page.id, y.depth]);
+    check(
+      'a home reachable only through its own page still prints, each page once',
+      JSON.stringify(ring) === JSON.stringify([[b.id, 0], [r.id, 1], [sPage.id, 2], [g.id, 3]]),
+      JSON.stringify(ring),
+    );
+  }
+
   // ------------------------------------------------------------ the Papierkorb by batch (C4)
   console.log('\n== the Papierkorb restores and purges by batch (SPEC §1 trash_batches)');
   {

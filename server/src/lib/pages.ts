@@ -103,9 +103,12 @@ export interface TreeIndex {
   children(id: number): number[];
   /** The live pages also shown under this one. */
   shownUnder(id: number): number[];
-  /** `rollupScope` over this snapshot. */
+  /** `rollupScope` over this snapshot, in `walk` order. */
   scope(id: number): number[];
-  /** The same pages in reading order — depth-first, a page's children before the pages shown under it. */
+  /**
+   * The scope in reading order, depth-first, each page once: under its home parent whenever that
+   * is in scope, else at its first reference position.
+   */
   walk(id: number): Array<{ id: number; depth: number }>;
 }
 
@@ -130,33 +133,50 @@ export function treeIndex(db: Database): TreeIndex {
     )
     .all() as Array<{ page_id: number; under_id: number }>;
   for (const r of refs) add(shown, r.under_id, r.page_id);
-  const next = (id: number): number[] => [...(kids.get(id) ?? []), ...(shown.get(id) ?? [])];
-  return {
-    children: (id) => kids.get(id) ?? [],
-    shownUnder: (id) => shown.get(id) ?? [],
-    scope(id) {
-      const out = [id];
-      const seen = new Set(out);
-      for (let i = 0; i < out.length; i++) {
-        for (const n of next(out[i]!)) {
-          if (seen.has(n)) continue;
-          seen.add(n);
-          out.push(n);
-        }
-      }
-      return out;
-    },
-    walk(id) {
+  const homeOf = new Map(pages.map((p) => [p.id, p.parent_id]));
+  const reach = (id: number): Set<number> => {
+    const seen = new Set([id]);
+    for (const p of seen) for (const n of [...(kids.get(p) ?? []), ...(shown.get(p) ?? [])]) seen.add(n);
+    return seen;
+  };
+  const walk = (id: number): Array<{ id: number; depth: number }> => {
+    const inScope = reach(id);
+    const under = new Map<number, number[]>();
+    const placed = new Set([id]);
+    const order = (): Array<{ id: number; depth: number }> => {
       const out: Array<{ id: number; depth: number }> = [];
-      const seen = new Set<number>();
       const visit = (p: number, depth: number): void => {
-        seen.add(p);
         out.push({ id: p, depth });
-        for (const n of next(p)) if (!seen.has(n)) visit(n, depth + 1);
+        for (const c of under.get(p) ?? []) visit(c, depth + 1);
       };
       visit(id, 0);
       return out;
-    },
+    };
+    const put = (host: number, p: number): void => {
+      placed.add(p);
+      add(under, host, p);
+      claim(p);
+    };
+    // A page shown here takes this place only when its home is out of scope: one whose home is in
+    // scope is placed there, so a reference never pulls a subtree away from its home.
+    const claim = (x: number): void => {
+      for (const c of kids.get(x) ?? []) if (!placed.has(c)) put(x, c);
+      for (const r of shown.get(x) ?? []) if (!placed.has(r) && !inScope.has(homeOf.get(r)!)) put(x, r);
+    };
+    claim(id);
+    // Left over: a home in scope that is reached only through its own page's references, so no
+    // home position is reachable — the first reference position takes it instead.
+    while (placed.size < inScope.size) {
+      const host = order().find((x) => (shown.get(x.id) ?? []).some((r) => !placed.has(r)))!.id;
+      put(host, shown.get(host)!.find((r) => !placed.has(r))!);
+    }
+    return order();
+  };
+  return {
+    children: (id) => kids.get(id) ?? [],
+    shownUnder: (id) => shown.get(id) ?? [],
+    scope: (id) => walk(id).map((p) => p.id),
+    walk,
   };
 }
 
