@@ -242,16 +242,17 @@ zur Vorlage" and an edit that happens to restore it read the same.
 or a key the layout lacks puts it in the **primary** Bereich of its kind, the first in reading order,
 so a removed or renamed key falls back instead of hiding. That fallback is a read-time safety net
 only: **every write stores the key** (`pinKeys`) — a create or PATCH without one, an item landing by
-transfer, a row carried onto another season's template — because the primary is whatever reads
-first, and moving a list must never move its content. Text is the exception (C3): a `notiz` Bereich shows the one live `texts` row with its key, created only into a
-Notiz the layout has; the heading lives in the layout, the body in `texts`.
+transfer, a row carried onto another season's template, a follower's item whose Bereich a template
+write dropped — because the primary is whatever reads first, and moving a list must never move its
+content. Text is the exception (C3): a `notiz` Bereich shows the one live `texts` row with its key,
+created only into a Notiz the layout has; the heading lives in the layout, the body in `texts`.
 
 **No write may hide content.** Every guard serves that rule:
 
 | write | guard |
 |---|---|
 | a page's layout | `hiddenBy` → 409: live items (archived tasks included) losing their last Bereich of a kind, a non-blank text its Notiz, or — on the root, whose children nothing else reaches — a child type no Unterseiten Bereich lists |
-| a template (`PATCH /types/:id`, `POST /types/:id/adopt`) | `freezeFollowers`: a following page the new template would hurt is first frozen to an own layout equal to what it showed |
+| a template (`PATCH /types/:id`, `POST /types/:id/adopt`) | `freezeFollowers`: a following page the new template would hurt is first frozen to an own layout equal to what it showed; on the rest, items keyed to a dropped Bereich are re-keyed to the primary (`repinFollowers`), in the same undo token |
 | removing a Bereich with entries | `DELETE /pages/:id/bereiche/:key {entries: move\|delete, to?}`: `move` re-keys its rows (tasks with subtasks) to `to` or the primary, refused for the last of a kind and a Notiz with text; `delete` trashes them as one batch whose note carries the Bereich |
 | rows arriving or coming back (create, transfer, restore, undo) | `ensureBereich` / `ensureVisible` append the missing Bereich |
 
