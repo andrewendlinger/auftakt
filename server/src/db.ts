@@ -997,12 +997,11 @@ export function initDb(db: Database, isFresh: boolean, opts: InitOptions = { sna
   pragma(db, 'synchronous = NORMAL');
   pragma(db, 'foreign_keys = ON');
   if (needsV2Conversion(db, isFresh)) {
-    // Before any write, and kept: the way back to a build that cannot read generation 2 is
-    // importing this file. An existing snapshot is the older one and stays.
-    if (opts.snapshotPath && !existsSync(opts.snapshotPath)) db.prepare('VACUUM INTO ?').run(opts.snapshotPath);
+    // The snapshot is the conversion's own first write, verified before it commits: the way back
+    // to a build that cannot read generation 2 is importing it.
     let report: ConversionReport | null;
     try {
-      report = upgradeToV2(db);
+      report = upgradeToV2(db, opts.snapshotPath);
     } catch (err) {
       // The message carries counts and table names only, never content.
       console.error(`Saison-Umstellung fehlgeschlagen: ${(err as Error).message}`);

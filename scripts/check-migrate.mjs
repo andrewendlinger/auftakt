@@ -14,7 +14,7 @@
  * the crash case runs it once more, as a grandchild that is killed mid-conversion.
  */
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -45,9 +45,11 @@ const conv = await import(join(SRC, 'legacy/convertV2.ts'));
 
 if (process.env.MIGRATE_CHECK_CHILD === 'crash') {
   const file = process.env.MIGRATE_CHECK_FILE ?? '';
+  // By default after every table is rebuilt and every row written, before the commit: the worst
+  // moment for the file. `snapshot` is the worst moment for the way back.
+  const at = process.env.MIGRATE_CHECK_STEP ?? 'converted';
   conv.setConversionHookForTests((step) => {
-    // After every table is rebuilt and every row written, before the commit: the worst moment.
-    if (step === 'converted') process.kill(process.pid, 'SIGKILL');
+    if (step === at) process.kill(process.pid, 'SIGKILL');
   });
   const db = lib.openDb(file);
   db2.initDb(db, false, { snapshotPath: db2.preV2SnapshotPath(file) });
@@ -735,6 +737,84 @@ console.log('\n── 10. Two openers at once');
     && n(loser, 'SELECT user_version AS n FROM pragma_user_version') === 2 && rows(loser, 'PRAGMA foreign_key_check').length === 0);
   winner.close();
   loser.close();
+}
+
+/* ---------- 11. the way back ---------- */
+
+console.log('\n── 11. The snapshot');
+/** Whether a snapshot on disk is the whole generation-1 file it should be. */
+const snapshotHolds = (path, artists = v1Counts.artists) => {
+  if (!existsSync(path) || existsSync(`${path}-journal`)) return false;
+  const s = lib.openDb(path, { readonly: true });
+  try {
+    return one(s, 'PRAGMA integrity_check')?.integrity_check === 'ok' && n(s, 'SELECT COUNT(*) AS n FROM artists') === artists
+      && n(s, 'SELECT COUNT(*) AS n FROM tasks') === v1Counts.tasks;
+  } finally {
+    s.close();
+  }
+};
+{
+  // What an interrupted VACUUM INTO of an earlier build leaves: a cut-off file and its journal.
+  const file = freshFile('broken-snapshot.db');
+  const snapPath = db2.preV2SnapshotPath(file);
+  writeFileSync(snapPath, bytes(file).subarray(0, 4096));
+  writeFileSync(`${snapPath}-journal`, Buffer.alloc(512, 7));
+  openV2(file).db.close();
+  check('a half-written snapshot is not taken for the way back: the conversion writes a whole one in its place', snapshotHolds(snapPath));
+}
+{
+  const file = freshFile('snapshot-crash.db');
+  const before = bytes(file);
+  const r = spawnSync(TSX, [fileURLToPath(import.meta.url)], {
+    env: { ...process.env, MIGRATE_CHECK_CHILD: 'crash', MIGRATE_CHECK_FILE: file, MIGRATE_CHECK_STEP: 'snapshot' },
+    cwd: join(REPO, 'server'),
+    encoding: 'utf8',
+  });
+  check('a process killed while writing the snapshot dies by the signal', r.signal === 'SIGKILL' || r.status === 137, `status ${r.status}, signal ${r.signal}, ${r.stdout}${r.stderr}`);
+  const raw = lib.openDb(file);
+  raw.close();
+  check('…leaves the file byte-identical and no snapshot under the real name', sameBytes(before, bytes(file)) && !existsSync(db2.preV2SnapshotPath(file)));
+  openV2(file).db.close();
+  check('…and the next open writes a whole one and clears the staged copy',
+    snapshotHolds(db2.preV2SnapshotPath(file)) && !existsSync(`${db2.preV2SnapshotPath(file)}.tmp`));
+}
+{
+  // A snapshot that does not match its source — a full disk, a bad sector — stops the conversion.
+  const file = freshFile('snapshot-bad.db');
+  const before = bytes(file);
+  conv.setConversionHookForTests((step) => {
+    if (step === 'snapshot') writeFileSync(`${db2.preV2SnapshotPath(file)}.tmp`, Buffer.alloc(8192));
+  });
+  /** @type {any} */
+  let err = null;
+  try {
+    openV2(file).db.close();
+  } catch (e) {
+    err = e;
+  }
+  conv.setConversionHookForTests(null);
+  check('a snapshot that fails its check stops the conversion', err && /unverändert/.test(err.message), err?.message ?? 'converted');
+  check('…the file stays byte-identical, with no snapshot and no staged copy left',
+    sameBytes(before, bytes(file)) && !existsSync(db2.preV2SnapshotPath(file)) && !existsSync(`${db2.preV2SnapshotPath(file)}.tmp`));
+}
+{
+  // A v1 file imported over a converted season: the earlier snapshot is its own way back.
+  const file = freshFile('reimport.db');
+  openV2(file).db.close();
+  const snapPath = db2.preV2SnapshotPath(file);
+  const first = bytes(snapPath);
+  const incoming = freshFile('reimport-incoming.db');
+  {
+    const db = lib.openDb(incoming);
+    db.exec("INSERT INTO artists (name) VALUES ('Mit dem Import')");
+    db.close();
+  }
+  for (const suffix of ['-wal', '-shm']) rmSync(file + suffix, { force: true });
+  copyFileSync(incoming, file);
+  openV2(file).db.close();
+  const dated = readdirSync(tmp).filter((f) => f.startsWith('reimport.db.pre-core-v2-') && f.endsWith('.bak'));
+  check('a second conversion of the same season leaves the first snapshot as it was', sameBytes(first, bytes(snapPath)));
+  check('…and writes its own, dated, holding the file it converted', dated.length === 1 && snapshotHolds(join(tmp, dated[0] ?? ''), v1Counts.artists + 1), dated.join(', '));
 }
 
 rmSync(tmp, { recursive: true, force: true });

@@ -1,4 +1,7 @@
-import { pragma, type Database, type SqlValue } from '../lib/sqlite';
+import { closeSync, existsSync, fsyncSync, openSync, renameSync, rmSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { fileStamp } from '../../../shared/time';
+import { openDb, pragma, type Database, type SqlValue } from '../lib/sqlite';
 import {
   canonLayout,
   flatBereiche,
@@ -81,7 +84,7 @@ export interface ConversionReport {
 }
 
 /** Named steps a gate can hook to throw (a failing conversion) or to kill the process (a crash). */
-export type ConversionStep = 'pre-lock' | 'v1-chain' | 'converted' | 'verify';
+export type ConversionStep = 'pre-lock' | 'v1-chain' | 'converted' | 'verify' | 'snapshot';
 let testHook: ((step: ConversionStep, db: Database) => void) | null = null;
 export function setConversionHookForTests(fn: ((step: ConversionStep, db: Database) => void) | null): void {
   testHook = fn;
@@ -91,8 +94,11 @@ export function setConversionHookForTests(fn: ((step: ConversionStep, db: Databa
  * Run the frozen v1 chain and the conversion as one transaction and stamp generation 2. Throws a
  * German message after rolling back; the file is then exactly as it was before the call. Returns
  * null when another connection converted the file between the caller's check and the lock.
+ *
+ * `snapshotPath` is where the way back goes (null: no snapshot, the in-memory dry runs). No
+ * conversion commits without one written and verified for exactly the content it replaces.
  */
-export function upgradeToV2(db: Database): ConversionReport | null {
+export function upgradeToV2(db: Database, snapshotPath: string | null = null): ConversionReport | null {
   testHook?.('pre-lock', db);
   // Outside the transaction, where the pragma takes effect; the chain's own toggles are no-ops inside.
   pragma(db, 'foreign_keys = OFF');
@@ -111,6 +117,7 @@ export function upgradeToV2(db: Database): ConversionReport | null {
     testHook?.('converted', db);
     testHook?.('verify', db);
     verify(db, expect);
+    if (snapshotPath) writeSnapshot(db, snapshotPath);
     // Inside the transaction: the stamp commits with the conversion or not at all.
     pragma(db, `user_version = ${V2_GENERATION}`);
     db.exec('COMMIT');
@@ -123,6 +130,99 @@ export function upgradeToV2(db: Database): ConversionReport | null {
     );
   } finally {
     pragma(db, 'foreign_keys = ON');
+  }
+}
+
+/**
+ * The file as it was before this conversion, beside it. Written while the conversion holds the
+ * write lock, so nothing can change in between, through a second connection, which still reads the
+ * last committed (generation-1) state. Staged under a temporary name, checked against the source
+ * table by table, fsynced, and only then renamed into place: a kill, a full disk or a power cut
+ * leaves at most a stray temporary file, never a snapshot that only looks like one.
+ *
+ * A snapshot already at `target` that is whole stays untouched — it is an older way back (a file
+ * imported over a converted season converts again) — and this one gets a dated name beside it.
+ * One that is not whole (an interrupted write of an earlier build) is replaced.
+ */
+function writeSnapshot(db: Database, target: string): string {
+  const file = (pragma(db, 'database_list') as Array<{ name: string; file: string }>).find((d) => d.name === 'main')?.file;
+  if (!file) throw new Error('keine Datei für die Sicherungskopie');
+  const staged = `${target}.tmp`;
+  removeWithSidecars(staged);
+  try {
+    const reader = openDb(file, { readonly: true });
+    let want: string;
+    try {
+      want = tableCounts(reader);
+      reader.prepare('VACUUM INTO ?').run(staged);
+    } finally {
+      reader.close();
+    }
+    testHook?.('snapshot', db);
+    const written = openDb(staged, { readonly: true });
+    try {
+      if (pragma(written, 'integrity_check', { simple: true }) !== 'ok' || tableCounts(written) !== want) {
+        throw new Error('die Sicherungskopie vor der Umstellung stimmt nicht mit der Datei überein');
+      }
+    } finally {
+      written.close();
+    }
+    const fd = openSync(staged, 'r+');
+    try {
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    const final = existsSync(target) && wholeSnapshot(target) ? target.replace(/\.bak$/, `-${fileStamp()}.bak`) : target;
+    // A leftover journal beside the name would be replayed into the new file on its first open.
+    for (const suffix of ['-journal', '-wal', '-shm']) rmSync(final + suffix, { force: true });
+    renameSync(staged, final);
+    syncDir(dirname(final));
+    return final;
+  } catch (err) {
+    removeWithSidecars(staged);
+    throw err;
+  }
+}
+
+/** Every table's row count, in one comparable string. */
+function tableCounts(db: Database): string {
+  const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all() as Array<{ name: string }>;
+  return tables.map((t) => `${t.name}=${(db.prepare(`SELECT COUNT(*) AS n FROM "${t.name}"`).get() as { n: number }).n}`).join(' ');
+}
+
+/** Whether a snapshot on disk is a whole Auftakt database, not the remains of an interrupted write. */
+function wholeSnapshot(path: string): boolean {
+  if (existsSync(`${path}-journal`) || existsSync(`${path}-wal`)) return false;
+  try {
+    const db = openDb(path, { readonly: true });
+    try {
+      return (
+        pragma(db, 'integrity_check', { simple: true }) === 'ok' &&
+        !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'settings'").get()
+      );
+    } finally {
+      db.close();
+    }
+  } catch {
+    return false;
+  }
+}
+
+function removeWithSidecars(path: string): void {
+  for (const suffix of ['', '-journal', '-wal', '-shm']) rmSync(path + suffix, { force: true });
+}
+
+/** The rename is durable only once its directory is; Windows cannot open a directory and needs none. */
+function syncDir(dir: string): void {
+  let fd: number | undefined;
+  try {
+    fd = openSync(dir, 'r');
+    fsyncSync(fd);
+  } catch {
+    /* not supported here */
+  } finally {
+    if (fd !== undefined) closeSync(fd);
   }
 }
 
