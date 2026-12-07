@@ -1156,7 +1156,9 @@ export function useTemplateWriter(): (typeId: ID, next: Bereich[], label: string
           message: `${frozen.length === 1 ? 'Eine Seite behält' : `${frozen.length} Seiten behalten`} ihr bisheriges Layout — sonst wären dort Einträge verschwunden.`,
         });
       }
-      let token = answer.token ?? null;
+      // No token: the server normalised the write back to the stored template, so nothing changed.
+      if (!answer.token) return true;
+      let token: string | null = answer.token;
       push({
         label,
         apply: async () => {
