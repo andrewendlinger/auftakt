@@ -3963,6 +3963,20 @@ one of the two. A page without that name puts its first own text into the slot, 
 a page with no text keeps the empty slot. A link list fills an otherwise empty Links slot the same
 way.
 
+**A kind the season never used stays out of its templates** (decided 2026-12-08). The upgrade
+rehearsal found one real season that is the customer's handbook — how-to texts, links, contacts,
+meeting notes — with not a single event, not even a trashed one. The new templates would have put an
+empty „Keine Termine." box on all nine of its pages and a 468 px „Nächste Termine" on its root. So the
+conversion leaves an item kind (Aufgaben, Termine, Kontakte, Dokumente, their roll-ups included) out
+of a season's stored templates when the season never had one row of it, trashed rows counted: one
+trashed event is a season that used Termine, and its restore needs the Bereich. Views and Notizen
+are not counted. What is left re-packs so no half row stays blank — a run of short Bereiche keeps its
+two columns, and where one empties, the rest alternate over both, left first: Kontakte | Dokumente
+at 6 + 6, and on the root Aufmerksamkeit 7 | Dokumente 5 in the row Nächste Termine left. Pages
+following the template simply follow the smaller one, so none gets an own layout from this. Only the
+conversion does it: a fresh season and „Neue Saison" start with the full templates, and the Bereich
+comes back through edit mode or Einstellungen › Seitentypen.
+
 **Left out on purpose:**
 
 - **Per-page column visibility** (WP-59's `task_columns`): the real data showed it unused. `enabled`

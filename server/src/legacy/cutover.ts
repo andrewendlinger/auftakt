@@ -1,4 +1,4 @@
-import { canonLayout, CONTENT_KINDS, flatBereiche, readingOrder, type Bereich, type BereichKind, type ContentKind } from '../lib/bereiche';
+import { canonLayout, CONTENT_KINDS, flatBereiche, GRID_COLUMNS, readingOrder, type Bereich, type BereichKind, type ContentKind } from '../lib/bereiche';
 import { defaultTemplate, type BuiltinType } from '../schema';
 import { V1_LABEL_DEFAULTS, V1_SPECS, type V1PageKind } from './translateLayout';
 
@@ -7,7 +7,8 @@ import { V1_LABEL_DEFAULTS, V1_SPECS, type V1PageKind } from './translateLayout'
  * onto its type's new template. `translateLayout` first says what each page shows today; this
  * step keeps of that only what the template has no Bereich for — the page's own texts and link
  * lists, and items of a kind the template lacks — appended below the template in today's order.
- * Views the template lacks (Statistik, roll-ups) go; „+ Bereich" brings them back.
+ * Views the template lacks (Statistik, roll-ups) go; „+ Bereich" brings them back. An item kind
+ * the season never had a row of is left out of its templates (`withoutKinds`).
  *
  * The Projekt text slot takes a name on at least half of the season's Projekt pages; a page
  * without that name puts its first own text there instead, under its own title, so no page shows
@@ -38,6 +39,8 @@ export interface CutoverInput {
   pages: readonly CutoverPage[];
   labels: ReadonlyMap<string, string>;
   plurals: Readonly<Record<string, string>>;
+  /** Item kinds the season never had a single row of, trashed ones included. */
+  unused: ReadonlySet<ContentKind>;
 }
 
 export interface CutoverReport {
@@ -64,6 +67,8 @@ export interface CutoverReport {
   recurringWithoutSlot: Record<PageType, number>;
   /** Link lists that took their page's otherwise empty Links slot. */
   listsInSlot: Record<PageType, number>;
+  /** Item kinds the season never used, left out of its templates; and the Bereiche that took, per type. */
+  omitted: { kinds: ContentKind[]; bereiche: Record<PageType, number> };
 }
 
 export interface CutoverResult {
@@ -116,6 +121,37 @@ export function cutoverTemplate(type: PageType, labels: ReadonlyMap<string, stri
     }
     out.push(rename ? { ...rest, title: rename } : rest);
   }
+  return out.map((b, y) => ({ ...b, y }));
+}
+
+/**
+ * `template` without its Bereiche of the `unused` kinds, roll-ups included. A run of short
+ * Bereiche between full-width ones keeps its two columns; where one of them is left empty, what
+ * remains alternates over both, left first, so no half row stays blank. `y` is renumbered.
+ */
+export function withoutKinds(template: readonly Bereich[], unused: ReadonlySet<BereichKind>): Bereich[] {
+  const out: Bereich[] = [];
+  let run: Bereich[] = [];
+  const flush = (): void => {
+    if (!run.length) return;
+    const leftX = Math.min(...run.map((b) => b.x));
+    const left = run.find((b) => b.x === leftX)!;
+    const right = run.find((b) => b.x !== leftX);
+    const kept = run.filter((b) => !unused.has(b.kind));
+    const bothUsed = kept.some((b) => b.x === leftX) && kept.some((b) => b.x !== leftX);
+    if (!right || bothUsed) out.push(...kept);
+    else kept.forEach((b, i) => out.push({ ...b, x: (i % 2 ? right : left).x, w: (i % 2 ? right : left).w }));
+    run = [];
+  };
+  for (const b of readingOrder(template)) {
+    if (b.w < GRID_COLUMNS) {
+      run.push(b);
+      continue;
+    }
+    flush();
+    if (!unused.has(b.kind)) out.push(b);
+  }
+  flush();
   return out.map((b, y) => ({ ...b, y }));
 }
 
@@ -181,6 +217,7 @@ export function cutover(input: CutoverInput): CutoverResult {
     slotsFilled: 0,
     recurringWithoutSlot: { festival: 0, kuenstler: 0, projekt: 0 },
     listsInSlot: { festival: 0, kuenstler: 0, projekt: 0 },
+    omitted: { kinds: CONTENT_KINDS.filter((k) => input.unused.has(k)), bereiche: { festival: 0, kuenstler: 0, projekt: 0 } },
   };
   const textsInOrder = (p: CutoverPage): Array<{ id: number; key: string; name: string }> =>
     readingOrder(p.faithful)
@@ -193,15 +230,20 @@ export function cutover(input: CutoverInput): CutoverResult {
   // ---- templates, their text slots named after the season's recurring texts
   const templates = {} as Record<PageType, Bereich[]>;
   const slotKey: Record<PageType, Map<string, string>> = { festival: new Map(), kuenstler: new Map(), projekt: new Map() };
+  const omit = (full: Bereich[], type: PageType): Bereich[] => {
+    const kept = withoutKinds(full, input.unused);
+    report.omitted.bereiche[type] = full.length - kept.length;
+    return kept;
+  };
   for (const type of TYPES) {
     const names = recurringNames(input.pages.filter((p) => p.type === type && p.live).map((p) => textsInOrder(p).map((t) => t.name)));
     const hasSlot = defaultTemplate(type).some((b) => b.kind === 'notiz');
     if (!hasSlot) {
       report.recurringWithoutSlot[type] = names.length;
-      templates[type] = cutoverTemplate(type, labels, []);
+      templates[type] = omit(cutoverTemplate(type, labels, []), type);
       continue;
     }
-    templates[type] = cutoverTemplate(type, labels, names.map((n) => n.title));
+    templates[type] = omit(cutoverTemplate(type, labels, names.map((n) => n.title)), type);
     const slots = flatBereiche(templates[type]).filter((b) => b.kind === 'notiz');
     names.forEach((n, i) => slotKey[type].set(n.key, slots[i]!.key));
     report.slots[type] = names.length;

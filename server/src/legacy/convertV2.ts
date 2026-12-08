@@ -543,6 +543,8 @@ function convert(db: Database, generationFound: number): { report: ConversionRep
     ),
     labels,
     plurals: { kuenstler: kuenstlerName, projekt: BUILTIN_TYPES.find((t) => t.key === 'projekt')!.plural },
+    // A kind with no row at all, not even in the trash, would give every page an empty Bereich.
+    unused: new Set(ITEM_TABLES.filter((t) => items[t].length === 0).map((t) => KIND_OF[t])),
   });
   const templates = cut.templates;
   report.hiddenContent.inTemplate = hidden.filter((h) => templates[h.type].some((b) => b.kind === h.kind)).reduce((sum, h) => sum + h.rows, 0);
