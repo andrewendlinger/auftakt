@@ -25,14 +25,13 @@ import type { TaskOrder, TaskScope } from './query';
 const TASK_ORDER = 'ORDER BY (t.status = ?) ASC, t.sort_order ASC, t.id ASC';
 
 /**
- * For the readers that never apply a sort rule and are not the task table: the Archiv page, the
- * .xlsx export and the print sheets all render `listTasks` output verbatim.
+ * For a reader that never applies a sort rule and is not the task table: the Archiv page renders
+ * `listTasks` output verbatim.
  *
  * `sort_order` is meaningful only *inside* one page's list — a hand-dragged list holds 0..n-1
  * while a composer-only one holds 0, -1, -2 — so a reader that spans several pages gets them
- * interleaved by position-within-their-own-list, which on the one-pager and in the export put a
- * task due tomorrow below one due in six months. Those readers ask for a deadline order instead,
- * which is what they had before WP-32 took the due keys out of the baseline.
+ * interleaved by position-within-their-own-list, which puts a task due tomorrow below one due in
+ * six months. Such a reader asks for a deadline order instead (WP-32).
  *
  * Priority stays out: it is a hidden column, and „unsichtbare Spalte sortiert nicht" is the rule
  * this ordering exists under too.

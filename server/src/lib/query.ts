@@ -45,7 +45,7 @@ export type TaskOrder = (typeof TASK_ORDERS)[number];
 
 /**
  * Parse `?order=`: absent/empty → `'table'`, an unknown value → 400, validated like `scopeParam`
- * because the `'due'` callers (Archiv, Export, Druckbögen) are the ones nobody re-checks.
+ * because the `'due'` caller (the Archiv) is the one nobody re-checks.
  */
 export function orderParam(v: unknown): TaskOrder {
   if (v == null || v === '') return 'table';

@@ -104,13 +104,11 @@ export interface TreeIndex {
   children(id: number): number[];
   /** The live pages also shown under this one. */
   shownUnder(id: number): number[];
-  /** `rollupScope` over this snapshot, in `walk` order. */
-  scope(id: number): number[];
   /**
-   * The scope in reading order, depth-first, each page once: under its home parent whenever that
-   * is in scope, else at its first reference position.
+   * `rollupScope` over this snapshot, in reading order: depth-first, each page once, under its home
+   * parent whenever that is in scope, else at its first reference position.
    */
-  walk(id: number): Array<{ id: number; depth: number }>;
+  scope(id: number): number[];
 }
 
 export function treeIndex(db: Database): TreeIndex {
@@ -140,17 +138,17 @@ export function treeIndex(db: Database): TreeIndex {
     for (const p of seen) for (const n of [...(kids.get(p) ?? []), ...(shown.get(p) ?? [])]) seen.add(n);
     return seen;
   };
-  const walk = (id: number): Array<{ id: number; depth: number }> => {
+  const walk = (id: number): number[] => {
     const inScope = reach(id);
     const under = new Map<number, number[]>();
     const placed = new Set([id]);
-    const order = (): Array<{ id: number; depth: number }> => {
-      const out: Array<{ id: number; depth: number }> = [];
-      const visit = (p: number, depth: number): void => {
-        out.push({ id: p, depth });
-        for (const c of under.get(p) ?? []) visit(c, depth + 1);
+    const order = (): number[] => {
+      const out: number[] = [];
+      const visit = (p: number): void => {
+        out.push(p);
+        for (const c of under.get(p) ?? []) visit(c);
       };
-      visit(id, 0);
+      visit(id);
       return out;
     };
     const put = (host: number, p: number): void => {
@@ -168,7 +166,7 @@ export function treeIndex(db: Database): TreeIndex {
     // Left over: a home in scope that is reached only through its own page's references, so no
     // home position is reachable — the first reference position takes it instead.
     while (placed.size < inScope.size) {
-      const host = order().find((x) => (shown.get(x.id) ?? []).some((r) => !placed.has(r)))!.id;
+      const host = order().find((x) => (shown.get(x) ?? []).some((r) => !placed.has(r)))!;
       put(host, shown.get(host)!.find((r) => !placed.has(r))!);
     }
     return order();
@@ -176,8 +174,7 @@ export function treeIndex(db: Database): TreeIndex {
   return {
     children: (id) => kids.get(id) ?? [],
     shownUnder: (id) => shown.get(id) ?? [],
-    scope: (id) => walk(id).map((p) => p.id),
-    walk,
+    scope: walk,
   };
 }
 

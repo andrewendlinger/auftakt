@@ -20,8 +20,6 @@ import { dashboardRouter } from './routes/dashboard';
 import { deletedRouter, trashRouter } from './routes/deleted';
 import { searchRouter } from './routes/search';
 import { settingsRouter } from './routes/settings';
-import { exportRouter } from './routes/export';
-import { printRouter } from './routes/print';
 import { imagesRouter } from './routes/images';
 import { seasonsRouter } from './routes/seasons';
 import { landingRouter } from './routes/landing';
@@ -128,12 +126,12 @@ app.get('/api/health', (_req, res) => {
 });
 
 // --- Per-window seasons: establish the request's season context ---
-// A window sends its pinned season as X-Auftakt-Season (?season= for <a href> downloads); none
-// means the registry default. A season that no longer exists answers 410, not 404 — row-level
-// 404s mean something to the client and nothing else uses 410. Every response echoes the
-// resolved id, which a pinless window adopts; races are bounded, see DECISIONS.md
-// („Cross-window season races are bounded, not closed", PR50-08). Mounted after /api/health,
-// which waitForServer polls before any season exists client-side.
+// A window sends its pinned season as X-Auftakt-Season (?season= where no header can go: an
+// `<img src>`, main's own requests); none means the registry default. A season that no longer
+// exists answers 410, not 404 — row-level 404s mean something to the client and nothing else uses
+// 410. Every response echoes the resolved id, which a pinless window adopts; races are bounded, see
+// DECISIONS.md („Cross-window season races are bounded, not closed", PR50-08). Mounted after
+// /api/health, which waitForServer polls before any season exists client-side.
 app.use('/api', (req: Request, res: Response, next: NextFunction) => {
   const raw = req.get('x-auftakt-season') ?? (typeof req.query.season === 'string' ? req.query.season : undefined);
   const reg = listSeasons();
@@ -172,8 +170,6 @@ app.use('/api/usage', usageRouter);
 app.use('/api/dashboard', dashboardRouter);
 app.use('/api/search', searchRouter);
 app.use('/api/settings', settingsRouter);
-app.use('/api/export', exportRouter);
-app.use('/api/print', printRouter);
 app.use('/api/images', imagesRouter);
 app.use('/api/seasons', seasonsRouter);
 app.use('/api/landing', landingRouter);
