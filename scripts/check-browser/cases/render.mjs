@@ -661,6 +661,40 @@ export async function runRender(fixtures) {
     clickable(byEnter) && resting(afterEscape) && onMore,
     `${JSON.stringify(byEnter)} · ${JSON.stringify(afterEscape)} · Fokus auf ⋯ ${onMore}`,
   );
+  // Keyboard focus on an action shows the toolbar, however it got there: a key never acts on a
+  // button nobody can see. Shift+Tab from that ⋯ comes from inside the cell, past `ActionsCell`'s open.
+  /** Where focus is (which action, or outside), and the toolbar's opacity and pointer-events. */
+  const focusAt = (tr) =>
+    tr
+      .evaluate((row, sels) => {
+        const a = document.activeElement;
+        const bar = row.querySelector('[data-row-actions]');
+        const at = bar?.contains(a) ? sels.findIndex((sel) => a?.matches(sel)) : -1;
+        return { at, visible: a?.matches(':focus-visible') ?? false, opacity: bar ? getComputedStyle(bar).opacity : null, events: bar ? getComputedStyle(bar).pointerEvents : null };
+      }, ACTIONS)
+      .catch(() => null);
+  const shownAt = (f, at) => !!f && f.at === at && f.opacity === '1' && f.events === 'auto';
+  await lp.keyboard.press('Shift+Tab');
+  const onBin = await until(() => focusAt(longTr), (f) => shownAt(f, 3), 3000);
+  check('L3: Shift+Tab von ⋯ auf 🗑 zeigt die Werkzeugleiste, klickbar', shownAt(onBin, 3), JSON.stringify(onBin));
+  // A colour picked by keyboard hands focus back to the swatch: it must stay on a control in view.
+  await lp.keyboard.press('Shift+Tab');
+  await lp.keyboard.press('Enter');
+  const keyGrid = await shown(lp.locator('button[data-color]').first(), 3000);
+  const keyPatch = lp
+    .waitForResponse((r) => r.request().method() === 'PATCH' && new URL(r.url()).pathname === `/api/tasks/${longRow.id}`, { timeout: 8000 })
+    .catch(() => null);
+  await lp.keyboard.press('ArrowRight');
+  await lp.keyboard.press('Enter');
+  const keyPicked = !!(await keyPatch);
+  const onSwatch = await until(() => focusAt(longTr), (f) => shownAt(f, 2), 3000);
+  await lp.keyboard.press('Tab');
+  const thenBin = await until(() => focusAt(longTr), (f) => shownAt(f, 3), 3000);
+  check(
+    'L3: nach einer Farbwahl per Tastatur steht der Fokus auf einer sichtbaren Aktion — und Tab weiter auf 🗑 ebenso',
+    keyGrid && keyPicked && shownAt(onSwatch, 2) && shownAt(thenBin, 3),
+    `Raster ${keyGrid}, PATCH ${keyPicked} · ${JSON.stringify(onSwatch)} · ${JSON.stringify(thenBin)}`,
+  );
   // Escape out of a mouse-opened colour grid hands focus back as keyboard focus: what shows then
   // must take a click, and what takes no click must not show.
   await taskAction(longTr, 'button[aria-label="Farbe wählen"]');

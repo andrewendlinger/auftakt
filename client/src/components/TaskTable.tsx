@@ -146,13 +146,14 @@ const TD_FIT: Record<ColumnFit, string> = {
 /**
  * The row's actions as a toolbar unfolding leftwards from the ⋯ in the narrow last column. Not on
  * row hover: there it would cover the last data column's first line wherever the pointer is.
- * Shown only in states that also make it clickable, and only ones the user just entered: hover of
- * that column (mouse only — Tailwind gates `group-hover` on `(hover: hover)`), `data-open`
- * (`ActionsCell`), or one of its popovers open. Never on focus alone: focus a mouse leaves on ⇄,
- * the swatch or 🗑 held it open over the cell, and the next click on the cell's value hit 🗑.
+ * Shown only in states that also make it clickable: hover of that column (mouse only — Tailwind
+ * gates `group-hover` on `(hover: hover)`), `data-open` (`ActionsCell`), one of its popovers open,
+ * or keyboard focus inside — whatever `data-open` says, so a key never acts on a hidden button.
+ * `:focus-visible`, not `focus-within`: focus a mouse leaves on ⇄, the swatch or 🗑 held it open
+ * over the cell, and the next click on the cell's value hit 🗑.
  */
 const ROW_ACTIONS =
-  'pointer-events-none absolute right-1 top-2 z-10 flex items-center gap-0.5 rounded-lg bg-white opacity-0 shadow-sm ring-1 ring-black/5 transition group-hover/actions:pointer-events-auto group-hover/actions:opacity-100 data-open:pointer-events-auto data-open:opacity-100 has-[[aria-expanded=true]]:pointer-events-auto has-[[aria-expanded=true]]:opacity-100';
+  'pointer-events-none absolute right-1 top-2 z-10 flex items-center gap-0.5 rounded-lg bg-white opacity-0 shadow-sm ring-1 ring-black/5 transition group-hover/actions:pointer-events-auto group-hover/actions:opacity-100 data-open:pointer-events-auto data-open:opacity-100 has-focus-visible:pointer-events-auto has-focus-visible:opacity-100 has-[[aria-expanded=true]]:pointer-events-auto has-[[aria-expanded=true]]:opacity-100';
 
 /**
  * Which edges of the table's scroller hide columns. Sideways scrolling is the last resort (many
@@ -989,8 +990,6 @@ function DataCell({ row, columnId }: TaskCellProps) {
 /**
  * Trailing row actions: add subtask, move, colour, delete — a ⋯ at rest, the toolbar on demand
  * (`ROW_ACTIONS`; docs/DECISIONS.md „The task table fits its Bereich").
- */
-/**
  * The ⋯ is a button, so touch and keyboard can open the toolbar without hover. Open: a click on ⋯,
  * or keyboard focus (`:focus-visible`) entering the actions from outside. Closed: ⋯ again, a
  * pointerdown outside the cell, Escape (focus back to ⋯), an action, or focus leaving the cell.

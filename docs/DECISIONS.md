@@ -4062,11 +4062,11 @@ hovered or focused.** Three forms were weighed:
   (`:focus-visible`) entering it. It closes on ⋯ again, a pointerdown outside the cell, Escape
   (focus back to ⋯), an action, or focus leaving the cell. It also stays up while its swatch or
   move menu is open.
-  The rule throughout: the toolbar shows only in a state that also makes it clickable, and only
-  one the user just entered. Focus alone never shows it. Focus a mouse leaves behind (the swatch's
-  `pick`, the delete dialog's return to 🗑) once held it open with `focus-within`, and the next
-  click on the cell's value deleted the task. A keyboard-only `:focus-visible` rule then showed it
-  without taking clicks.
+  The rule throughout: the toolbar shows only in a state that also makes it clickable. Keyboard
+  focus on an action (`:focus-visible`) shows it whatever the open state says, so Shift+Tab back
+  from ⋯ or a colour picked by keyboard never leaves a key acting on a hidden button. Focus a
+  mouse leaves behind never shows it: the swatch's `pick` and the delete dialog's return to 🗑 once
+  held it open with `focus-within`, and the next click on the cell's value deleted the task.
 
 **Sideways scrolling is the last resort, and it shows.** When the minimums cannot fit, for example
 with the demo's four custom columns, the table scrolls inside its Bereich as before. The side that
