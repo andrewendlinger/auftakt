@@ -7,7 +7,7 @@ Diese Datei beginnt mit der ersten Version, die nach dem 16. August 2026 erschie
 Versionen und die technische Historie stehen auf der
 [Releases-Seite](https://github.com/andrewendlinger/auftakt/releases).
 
-## 0.13.0 — 8. Dezember 2026
+## 0.13.1 — 8. Dezember 2026
 
 - 🗂️ **Unterseiten und Seitenleiste**
   Jede Seite, z. B. ein Künstler, kann jetzt eigene Unterseiten haben.
@@ -19,6 +19,7 @@ Versionen und die technische Historie stehen auf der
 <details>
 <summary>Außerdem</summary>
 
+- Ein-Pager und Excel-Export wurden entfernt.
 - Auftakt startet direkt auf der Seite der aktuellen Saison.
 - Text lässt sich durchstreichen, und aus „-->“ wird „→“.
 - Weitere kleine Verbesserungen.
