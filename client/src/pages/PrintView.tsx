@@ -144,7 +144,8 @@ function Sheet({
     <div className={first ? '' : 'mt-10 border-t border-dashed border-neutral-200 pt-8'} data-print-sheet={page.id}>
       <PrintHeader
         accent={accent}
-        kicker={[season, type?.name, ...outer].filter(Boolean).join(' · ')}
+        // The root is the season itself: the season's name, no type.
+        kicker={[season, page.parent_id !== null && type?.name, ...outer].filter(Boolean).join(' · ')}
         title={page.name}
         badges={
           page.code || page.status ? (

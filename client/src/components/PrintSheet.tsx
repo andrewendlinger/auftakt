@@ -131,7 +131,9 @@ export function PrintHeader({
           wide one would push this column past the sheet and off the paper, with `max-width: 100%`
           resolving against a box that had already grown. */}
       <div className="min-w-0">
-        <div className="text-xs uppercase tracking-widest text-neutral-400">{kicker}</div>
+        <div className="text-xs uppercase tracking-widest text-neutral-400" data-print-kicker>
+          {kicker}
+        </div>
         {badges && <div className="mt-1 flex items-center gap-2">{badges}</div>}
         <h1 className="text-3xl font-bold text-neutral-900">{title}</h1>
         {children}

@@ -85,6 +85,48 @@ export async function runTemplates(fixtures) {
     `${capped} · „${label}“ · ${all}/${upcoming}`,
   );
 
+  // The root is the season itself: no type label in its header or on its Ein-Pager, while a
+  // Künstler page keeps its own. The kicker's first text node is the type's name (docs/VERIFYING.md).
+  {
+    const typeName = async (key) => (await api(V('/types'))).find?.((x) => x.key === key)?.name ?? '';
+    const [festivalName, artistName] = [await typeName('festival'), await typeName('kuenstler')];
+    const kickerText = (page, id) =>
+      page.locator(`[data-page="${id}"] [data-kicker]`).first().evaluate((el) => el.firstChild?.textContent?.trim() ?? '').catch(() => '');
+    const artistKicker = await until(() => kickerText(t, 24), (s) => s === artistName, 5000);
+    const rootPage = (await api(V('/pages'))).find?.((p) => p.parent_id === null);
+    await gotoPage(t, rootPage?.id);
+    const rootHeader = t.locator(`[data-page="${rootPage?.id}"] [data-page-header]`);
+    const rootSeen = {
+      name: ((await rootHeader.locator('[data-page-name]').textContent().catch(() => '')) ?? '').trim(),
+      kickers: await rootHeader.locator('[data-kicker]').count(),
+      icon: await rootHeader.locator(`[data-page-drag="${rootPage?.id}"]`).count(),
+      marker: await rootHeader.locator('[data-template-marker]').count(),
+    };
+    check(
+      'the root page’s header: its name, icon and template marker, but no type label',
+      festivalName !== '' && rootSeen.name === rootPage?.name && rootSeen.kickers === 0 && rootSeen.icon === 1 && rootSeen.marker === 1,
+      JSON.stringify({ ...rootSeen, type: festivalName }),
+    );
+    check('…while a Künstler page’s header keeps its type label (page 24)', artistKicker === artistName && artistName !== '', artistKicker || 'keine Zeile');
+    const sheetKicker = async (id) => {
+      const sheet = await open(context, '/');
+      await pin(sheet, templatesSeason.id, `/print/p/${id}`);
+      const text = await until(
+        () => sheet.locator(`[data-print-sheet="${id}"] [data-print-kicker]`).first().textContent().catch(() => ''),
+        (s) => !!s,
+        8000,
+      );
+      await sheet.close();
+      return (text ?? '').trim();
+    };
+    const [rootSheet, artistSheet] = [await sheetKicker(rootPage?.id), await sheetKicker(24)];
+    check(
+      '…and on the Ein-Pager: the root’s sheet is headed by the season alone, a Künstler’s by season · type',
+      rootSheet === templatesSeason.label && artistSheet === `${templatesSeason.label} · ${artistName}`,
+      `${rootSheet} | ${artistSheet}`,
+    );
+  }
+
   // ======================================================================== BH · adopt
   console.log('\nBH · Als Vorlage übernehmen');
   // Page 2 gets an own layout by losing its (empty) Kontakte; page 7, a follower, holds contact 5.
@@ -240,7 +282,8 @@ export async function runTemplates(fixtures) {
   await t.locator('[data-new-type-name]').fill(typeName);
   const created = nextWrite(t, 'POST', '/types');
   await clickIfThere(t.locator('[data-create-type]'));
-  const made = (await created)?.answer;
+  const createdRes = await created;
+  const made = createdRes?.answer;
   const tab = t.locator(`[data-type-tab="${made?.key ?? 'kein-solcher-typ'}"]`);
   // Asked in the other window: the new type reaches it without a reload.
   await clickIfThere(w4.locator('[data-new-page]'));
@@ -248,6 +291,23 @@ export async function runTemplates(fixtures) {
   await w4.keyboard.press('Escape');
   check('„Neuer Typ“ adds a tab and an entry in „+ Seite“', (await shown(tab)) && offered.includes(typeName), offered.replace(/\n/g, ' | '));
   await clickIfThere(tab);
+  const stored = typeof made?.template === 'string' ? jsonOr(made.template) : null;
+  const notiz = Array.isArray(stored) ? stored.find((b) => b.kind === 'notiz') : undefined;
+  const spans = await until(
+    () =>
+      t.evaluate(() => {
+        const grid = document.querySelector('[data-grid]')?.getBoundingClientRect().width;
+        const tile = document.querySelector('[data-tile="notiz1"]')?.getBoundingClientRect().width;
+        return grid && tile ? `${Math.round(tile)}/${Math.round(grid)}` : '';
+      }),
+    (x) => /^(\d+)\/\1$/.test(x),
+    5000,
+  );
+  check(
+    '…whose template starts with a Notiz across the full width',
+    notiz?.x === 0 && notiz?.w === 12 && /^(\d+)\/\1$/.test(spans),
+    `${Array.isArray(stored) ? stored.map((b) => `${b.key}:${b.x}+${b.w}`).join(' ') : made?.template} · ${spans}`,
+  );
   const removed = nextWrite(t, 'DELETE', `/types/${made?.id}`);
   await clickIfThere(t.locator('[data-delete-type]'));
   check('…and an unused type can be deleted', (await removed)?.status === 200 && (await gone(tab, 5000)));

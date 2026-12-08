@@ -1227,6 +1227,15 @@ in `scripts/check-browser/browser.mjs`; call the helper rather than re-deriving 
 21. **Unterseiten cards are drop targets only**; page order is the sidebar's.
 22. **The Festival template has no Statistik**: CCL-04 is read on a page's Statistik Bereich
     (page 3).
+23. **A navigation can land between a route's render and its effects.** React Router commits every
+    navigation as a transition, so the URL moves first and the new view's effects run a task after
+    its commit. A `goto` in that gap used to be undone: the new page's rename-state drop replaced
+    the newer entry with its own path (`useDropNavState` now leaves an entry that is no longer its
+    own). Measured on BA's hover „+" before the fix: red 14 of 28 runs under
+    `CHECK_BROWSER_CPU_THROTTLE=4`, with `gotoPage(a, 22)` returning `false` and `madeFrom` reading
+    the page made before it — keep `gotoPage`'s boolean in the assertion. To land in the gap on
+    purpose, navigate from a `MutationObserver` on the sidebar's `aria-selected`: it runs at the end
+    of the commit task, before the effects.
 
 - **The row ⇄ opens a menu only when another season exists.** `[data-move-row]` opens
   `[data-panel="row-move"]` (`move-to`, `copy-season`, `move-season`) when the registry has other
@@ -2354,7 +2363,9 @@ lives on the root page 20. So „task 29 on `#/project/7`" is task 29 on `#/p/7`
   passes. The season cards on `#/saisons` label their counts with fixed words and do not follow.
 - **The page kicker (`[data-kicker]`) has no ✎ and no `[data-label]`.** It renders the type's name
   and then the code badge, so read its first text node — and read `textContent`, since it is
-  CSS-uppercased. Rename the type on „Seitentypen", or by `PATCH /api/types/:id`.
+  CSS-uppercased. Rename the type on „Seitentypen", or by `PATCH /api/types/:id`. **The root page
+  has none** (it is the season, not a page of its type): count it, never `evaluate` it there, which
+  waits out the timeout. Its Ein-Pager's kicker (`[data-print-kicker]`) is the season's name alone.
 - **An empty Bereich's remove button (`[data-remove="<key>"]`, edit mode) removes it at once** — no
   dialog, a toast „… entfernt" with Rückgängig. Only a Bereich with entries opens
   `[data-remove-bereich-dialog]`, so a script that waits for the dialog after removing an empty one

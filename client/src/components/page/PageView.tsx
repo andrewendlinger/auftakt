@@ -1,6 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { useLocation } from 'react-router-dom';
 import { api } from '../../api/client';
 import type { ID, Page, TreePage } from '../../api/types';
 import {
@@ -8,6 +8,7 @@ import {
   fetchHoldings,
   useAdoptTemplate,
   useCurrentSeasonId,
+  useDropNavState,
   useErrorToast,
   useLayoutWriter,
   useMoveBereich,
@@ -78,13 +79,10 @@ export function PageView({
     };
   }, [gone, qc, pageId]);
   const location = useLocation();
-  const navigate = useNavigate();
   const [deleting, setDeleting] = useState(false);
   // A page made by „+ Unterseite" lands with its name open for typing — once.
   const [renaming, setRenaming] = useState(() => !!(location.state as PageNavState | null)?.rename);
-  useEffect(() => {
-    if ((location.state as PageNavState | null)?.rename) navigate(location.pathname, { replace: true, state: null });
-  }, [location, navigate]);
+  useDropNavState(!!(location.state as PageNavState | null)?.rename);
 
   const type = page ? tree.types.get(page.type_id) : undefined;
   const layout = useMemo(() => effectiveLayout(page, type), [page, type]);
@@ -435,10 +433,13 @@ function PageHeader({
             {pageIcon(tree, treePage)}
           </span>
           <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-2 text-xs font-semibold uppercase tracking-wider text-neutral-500" data-kicker>
-              {type?.name}
-              {page.code && <CodeBadge code={page.code} color={color} />}
-            </div>
+            {/* The root is the season itself, not a page of its type: no type label above its name. */}
+            {(page.parent_id !== null || page.code) && (
+              <div className="flex flex-wrap items-center gap-2 text-xs font-semibold uppercase tracking-wider text-neutral-500" data-kicker>
+                {page.parent_id !== null && type?.name}
+                {page.code && <CodeBadge code={page.code} color={color} />}
+              </div>
+            )}
             {editingName ? (
               <InlineInput
                 value={page.name}

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { keepPreviousData, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { QueryClient, QueryKey } from '@tanstack/react-query';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { api, inSeason, surfaces, type TransferBody } from './api/client';
 import type {
   AcrossResult,
@@ -1715,4 +1716,20 @@ export function useTransferPayload(): (
     },
     [run, registry],
   );
+}
+
+/**
+ * Drop a navigation's one-shot state (`{ rename: true }`, `{ columns: true }`) once its view has
+ * read it, so a reload or Back onto that entry does not act on it again.
+ */
+export function useDropNavState(present: boolean): void {
+  const location = useLocation();
+  const navigate = useNavigate();
+  useEffect(() => {
+    // The router commits a navigation as a transition, so the window may already be on a newer
+    // entry; replacing that one by this path would pull the user back here.
+    if (present && (window.history.state as { key?: string } | null)?.key === location.key) {
+      navigate(location.pathname, { replace: true, state: null });
+    }
+  }, [present, location, navigate]);
 }
