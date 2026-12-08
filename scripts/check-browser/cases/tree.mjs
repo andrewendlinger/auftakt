@@ -149,17 +149,45 @@ export async function runTree(fixtures) {
     await a.keyboard.press('Escape');
     return Number.isNaN(id) || `#/p/${id}` === from ? null : api(T(`/pages/${id}`));
   };
-  await gotoPage(a, 22);
+  // Not on 22 means the window was pulled back to the page made above, and `madeFrom` reads that.
+  const on22 = await gotoPage(a, 22);
+  const before = new URL(a.url()).hash;
   await rowAction(treeRow(a, 27), '[data-new-subpage-of="27"]');
   await clickIfThere(a.locator('[data-new-page-type="projekt"]'));
   const underRow = await madeFrom('#/p/22');
   check(
     'a tree row’s hover „+“ makes the page under that row, not under the open one',
-    underRow?.parent_id === 27 && (await treeRow(a, underRow.id).getAttribute('data-depth').catch(() => null)) === '2',
-    `${underRow?.id} unter ${underRow?.parent_id}`,
+    on22 && underRow?.parent_id === 27 && (await treeRow(a, underRow.id).getAttribute('data-depth').catch(() => null)) === '2',
+    `${on22 ? '' : `auf ${before} statt #/p/22 — `}${underRow?.id} unter ${underRow?.parent_id}`,
   );
   await refRow(a, 24, 12).hover();
   check('…and a reference row has none', (await refRow(a, 24, 12).locator('[data-new-subpage-of]').count()) === 0);
+
+  // The router commits a route as a transition and runs its effects a task later. Navigating from
+  // an observer of that commit lands in the gap every time instead of by timing (trap 23).
+  await gotoPage(a, 22);
+  await a.evaluate(() => {
+    const selected = () => document.querySelector('[role="treeitem"][aria-selected="true"]')?.getAttribute('data-tree-row');
+    const mo = new MutationObserver(() => {
+      const id = selected();
+      if (!id || id === '22') return;
+      mo.disconnect();
+      document.documentElement.dataset.leftNew = id;
+      location.hash = '#/p/20';
+    });
+    mo.observe(document.querySelector('[data-sidebar]') ?? document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['aria-selected'] });
+  });
+  await clickIfThere(a.locator('[data-new-subpage]'));
+  await clickIfThere(a.locator('[data-new-page-type="projekt"]'));
+  const stayed = await shown(pageView(a, 20), 8000);
+  const left = Number(await a.evaluate(() => document.documentElement.dataset.leftNew ?? NaN));
+  const leftPage = left > 0 ? await api(T(`/pages/${left}`)) : null;
+  const hash = new URL(a.url()).hash;
+  check(
+    '…and leaving the new page before its view has settled is not undone by its rename state',
+    leftPage?.parent_id === 22 && stayed && hash === '#/p/20',
+    `${left > 0 ? `Seite ${left} unter ${leftPage?.parent_id} verlassen` : 'neue Seite nie gerendert'}, Fenster auf ${hash}`,
+  );
 
   await a.goto(`${UI}/#/einstellungen`);
   await clickIfThere(a.locator('[data-new-page]'));

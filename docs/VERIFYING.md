@@ -1227,6 +1227,15 @@ in `scripts/check-browser/browser.mjs`; call the helper rather than re-deriving 
 21. **Unterseiten cards are drop targets only**; page order is the sidebar's.
 22. **The Festival template has no Statistik**: CCL-04 is read on a page's Statistik Bereich
     (page 3).
+23. **A navigation can land between a route's render and its effects.** React Router commits every
+    navigation as a transition, so the URL moves first and the new view's effects run a task after
+    its commit. A `goto` in that gap used to be undone: the new page's rename-state drop replaced
+    the newer entry with its own path (`useDropNavState` now leaves an entry that is no longer its
+    own). Measured on BA's hover „+" before the fix: red 14 of 28 runs under
+    `CHECK_BROWSER_CPU_THROTTLE=4`, with `gotoPage(a, 22)` returning `false` and `madeFrom` reading
+    the page made before it — keep `gotoPage`'s boolean in the assertion. To land in the gap on
+    purpose, navigate from a `MutationObserver` on the sidebar's `aria-selected`: it runs at the end
+    of the commit task, before the effects.
 
 - **The row ⇄ opens a menu only when another season exists.** `[data-move-row]` opens
   `[data-panel="row-move"]` (`move-to`, `copy-season`, `move-season`) when the registry has other
