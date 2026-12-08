@@ -41,7 +41,7 @@ export interface BereichProps {
   /** Rendered pixel width — a Gruppe lays its children side by side only when there is room. */
   width: number;
   inGroup?: boolean;
-  /** False while the tile has a fixed height (the grid knows it before the layout does). */
+  /** False while the tile has a height cap (the grid knows it before the layout does). */
   auto?: boolean;
   /** Opens „+ Unterseite" anchored at a button — the Unterseiten empty state offers it. */
   onNewPage: (anchor: DOMRect, typeKey?: string) => void;
@@ -84,7 +84,7 @@ export function Frame({
   title: string;
   controls?: ReactNode;
   inGroup?: boolean;
-  /** False while the tile has a fixed height — during a resize gesture that differs from `b.h`. */
+  /** False while the tile has a height cap — during a resize gesture that differs from `b.h`. */
   auto?: boolean;
   drop?: FrameDrop;
   children: ReactNode;
@@ -176,7 +176,7 @@ export function Frame({
       {...dropProps}
       data-bereich={b.key}
       className={`relative flex flex-col rounded-2xl shadow-sm ring-1 ring-black/5 ${b.kind === 'gruppe' ? 'bg-neutral-50' : 'bg-white'} ${
-        fixed ? 'h-full' : ''
+        fixed ? 'min-h-0' : ''
       } ${ring}`}
     >
       {hint}

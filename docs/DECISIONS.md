@@ -3996,3 +3996,30 @@ comes back through edit mode or Einstellungen › Seitentypen.
 For the stored model this supersedes „Cascading the soft-delete — deferred", „Season scope parity"
 (WP-47), „Spalten je Kontext" (WP-51), „Sichtbarkeit wird lokal" (WP-59), „The saved layout is a
 second store" and the tombstone half of „One 🗑, one outcome" (WP-45).
+
+## A Bereich's fixed height is a cap (2026-12-08)
+
+A Bereich's `h` used to be its height. The Festival template's „Nächste Termine" carries `h 468`, so
+a season without events showed a 468 px box saying „Keine Termine." and pushed everything below it
+down by the empty space. Now `h` is the most a Bereich may take. Shorter content shrinks the box,
+and the grid flows the measured height, so the Bereiche below move up. Longer content behaves as
+before: the body scrolls, and a capped list ends on whole rows followed by „alle N anzeigen"
+(`useFitCount`). The box then ends below `h` by less than a row, where it used to stop at `h` with a
+gap under the last row.
+
+**This changes arrangements customers already have.** Every stored `h` is reread as a cap, so a
+fixed-height Bereich whose content is shorter shrinks on the next start, and what sits below it
+moves up. Nothing is rewritten, and „↕ automatisch" still removes the cap. The release notes name it.
+
+**What the resize gesture does with a cap.** The corner starts from the box as shown. Dragging it
+down past the content sets a larger cap but does not grow the box, which is now the whole point of
+a cap. A box below its cap keeps its `h` exactly on a sideways drag; otherwise a width change would
+have lowered the cap to whatever the content happened to need that day. The edit chrome says „Höhe
+begrenzt" and „Höhe bis N px" instead of „Feste Höhe" and „Höhe fest". Making short content line up
+with a taller neighbour („rails line up") no longer works, because an empty Bereich no longer keeps
+its height.
+
+`useFitCount` starts over on a new tile width or a new cap (`data-fixed`), no longer on any change
+to its scroller's size. Under a cap the scroller's height follows the rows the hook drops, and its
+width moves with its own scrollbar, so starting over on either would never settle. Case BC2 pins the
+empty box, the neighbour moving up, the sideways resize, and the full box still capped.

@@ -53,6 +53,13 @@ describe('keys and new Bereiche', () => {
     const short = (x: Bereich) => (x.key === 'grp' ? 50 : 300);
     expect(freeColumn(layout, 4, short)).toBe(6);
   });
+
+  it('counts a capped Bereich at the height it shrank to, not at its cap', () => {
+    // Kontakte capped at 900 but measuring 50: the left half is the low one.
+    const capped = patchBereich(layout, 'kon', { h: 900 });
+    const measured = (x: Bereich) => (x.key === 'kon' ? 50 : 300);
+    expect(freeColumn(capped, 4, measured)).toBe(0);
+  });
 });
 
 describe('Gruppe edits', () => {
