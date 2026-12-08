@@ -2608,7 +2608,7 @@ corrections to the ones above.
   **NULL** — 8 of the customer's 10 projects have none, so „every project wears a status pill" was
   a demo artefact, and this is the page to check what a missing pill does to a header. Its `code`
   is NULL too — the only Projekt without a Kürzel, so „Kürzel hinzufügen" in the page bar's ⋯ is
-  eyeballed here and editing one on its sibling 10 („EW1"). And **every row that hangs off it sits at `sort_order = 0`** (6 tasks, 8 contacts, 2 live
+  eyeballed here, beside its sibling 10 („EW1"), which keeps one; check:browser BA2 edits 12's („KA1"). And **every row that hangs off it sits at `sort_order = 0`** (6 tasks, 8 contacts, 2 live
   widgets, 3 links), because two of his three seasons are exactly that: one distinct ordinal in
   every table (bar a single task), zero — and even the season he works in daily has twelve groups
   of live tasks sharing one, the largest fourteen deep. List order there is the id tiebreak and
