@@ -3903,6 +3903,16 @@ in `texts`, searchable and trashable, and the layout holds only its heading.
 and 6, so the new templates' 8 + 4 and 7 + 5 rails need no other unit. `y` is an order key of a
 masonry flow, not a row: a short Bereich lets the next one in its column move up.
 
+**Long content gets the full width** (Andre's call, 2026-12-08: „stuff with lot of content should be
+full width by default, unless its always super short sentences or only couple of words like
+contacts etc."). Aufgaben and Notizen start at 12 columns, in the templates and when added later;
+Termine, Kontakte and Dokumente share a row or stack in a rail. An upgrade rehearsal on the real
+data found the task table clipped on every page with tasks, at each of the customer's screen sizes:
+8 of 12 columns in the 1240 px page column is 779 px, for a table that needs 1091–1207. The data
+draws the line: Notiz texts run to 4k characters with 20 % of their lines over 90, task comments
+reach a p90 line of 137 characters, while Termine (p90 56), Kontakte (51) and link labels (30) stay
+short.
+
 **One batch per delete** (C4). A delete stamps everything it takes — a page's whole subtree and
 every row on it — with one batch, and a restore brings the batch back whole. That is the cure
 „Cascading the soft-delete" deferred: a live row now always has live ancestors, so every read is

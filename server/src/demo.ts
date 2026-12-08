@@ -1089,13 +1089,13 @@ const ROOT_LAYOUT = extend(defaultTemplate('festival'), [
 /** Own layouts — every other page follows its type's template (layout NULL). */
 const OWN_LAYOUTS: Record<number, Bereich[]> = {
   // Artist 1: a text of its own beside the template.
-  [artistPage(1)]: extend(defaultTemplate('kuenstler'), [{ key: 'cs3', kind: 'notiz', x: 0, w: 8, title: 'Reiseplanung' }]),
+  [artistPage(1)]: extend(defaultTemplate('kuenstler'), [{ key: 'cs3', kind: 'notiz', x: 0, w: 12, title: 'Reiseplanung' }]),
   // Artist 2: its arrival is an artist-level event, which the Künstler template has no list for.
   [artistPage(2)]: extend(defaultTemplate('kuenstler'), [
     { key: 'termine', kind: 'termine', x: 0, w: 8, title: 'Wichtige Termine', config: { rollup: true } },
   ]),
   // Project 1: an extra link list.
-  1: extend(defaultTemplate('projekt'), [{ key: 'cs4', kind: 'links', x: 8, w: 4, title: 'Werbematerial' }]),
+  1: extend(defaultTemplate('projekt'), [{ key: 'cs4', kind: 'links', x: 0, w: 6, title: 'Werbematerial' }]),
   // Project 3: arranged by hand — tasks first, the two lists side by side.
   3: [
     { key: 'aufgaben', kind: 'aufgaben', x: 0, w: 12, y: 0 },
