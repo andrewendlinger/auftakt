@@ -16,7 +16,7 @@ export function notesPreview(md: string | null | undefined, lines = 3, cut = fal
   const want = cut ? lines + 1 : lines;
   const push = (text: string) => {
     for (const raw of text.split('\n')) {
-      const line = decode(raw).replace(/\s+/g, ' ').trim();
+      const line = decode(stripTags(raw)).replace(/\s+/g, ' ').trim();
       if (line && out.length < want) out.push(line);
     }
   };
@@ -30,7 +30,7 @@ export function notesPreview(md: string | null | undefined, lines = 3, cut = fal
         push(cells(t.header));
         for (const row of t.rows) push(cells(row));
       } else if (t.type === 'code') push(t.text);
-      else if (t.type === 'html') push(stripTags(t.text));
+      else if (t.type === 'html') push(htmlText(t.text));
       else if ('tokens' in t && t.tokens) push(inline(t.tokens));
     }
   };
@@ -83,14 +83,28 @@ function inline(tokens: readonly Token[]): string {
   for (const t of tokens) {
     if (t.type === 'image') continue;
     if (t.type === 'br') s += '\n';
-    else if (t.type === 'html') s += stripTags(t.text);
+    else if (t.type === 'html') s += htmlText(t.text);
     else if ('tokens' in t && t.tokens) s += inline(t.tokens);
     else if ('text' in t && typeof t.text === 'string') s += t.text;
   }
   return s;
 }
 
-const stripTags = (html: string) => html.replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]*>/g, '');
+const htmlText = (html: string) => stripTags(html.replace(/<br\s*\/?>/gi, '\n'));
+
+/**
+ * Tag-like runs out, until none is left: one pass over `<scr<script>ipt>` leaves a `<script>`. Also
+ * run on whole lines, since dropping an inline tag token joins the text tokens around it into one.
+ */
+function stripTags(text: string): string {
+  let s = text;
+  let was: string;
+  do {
+    was = s;
+    s = s.replace(/<\/?[a-z!?][^>]*>/gi, '');
+  } while (s !== was);
+  return s;
+}
 
 const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
 

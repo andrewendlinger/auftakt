@@ -34,6 +34,14 @@ describe('notesPreview', () => {
     expect(notesPreview('&bogus; bleibt')).toBe('&bogus; bleibt');
   });
 
+  it('leaves no tag behind, nested ones included', () => {
+    for (const md of ['<scr<script>ipt>alert(1)</script> fertig', '<div><scr<script>ipt>x</scr</script>ipt></div>']) {
+      expect(notesPreview(md, 10)).not.toMatch(/<\/?[a-z]/i);
+    }
+    expect(notesPreview('<scr<script>ipt>alert(1)</script> fertig')).toBe('alert(1) fertig');
+    expect(notesPreview('Einlass < 19 Uhr, a > b, <3')).toBe('Einlass < 19 Uhr, a > b, <3');
+  });
+
   it('reads a table cell like any text: marks, links and images', () => {
     const md = '| **Zeit** | [Ort](https://x.example) |\n|---|---|\n| 14:00 | ![Plan](auftakt-image://a.png) Saal &amp; Foyer |';
     expect(notesPreview(md)).toBe('Zeit · Ort\n14:00 · Saal & Foyer');
