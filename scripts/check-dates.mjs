@@ -1,8 +1,8 @@
 /**
  * Regression guard for the date/timestamp convention: every stored timestamp and every date
  * window is naive local time. One `toISOString()` or bare `date('now')` reports the wrong calendar
- * day between local midnight and the UTC offset, and archive, the export's „Erledigt am", backup
- * folder names and the purge countdown inherit it. A standalone script by decision
+ * day between local midnight and the UTC offset, and archive, „Erledigt am", backup folder names
+ * and the purge countdown inherit it. A standalone script by decision
  * (docs/DECISIONS.md „No test framework — REVERSED"): it re-runs the whole server under two `TZ`
  * values, a process boundary rather than a test case.
  *
