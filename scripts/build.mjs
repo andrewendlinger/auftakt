@@ -22,14 +22,16 @@ const common = {
   sourcesContent: false,
 };
 
-// Server → single ESM file with no externals: SQLite is Node's built-in `node:sqlite`, which
-// esbuild leaves as an import like every other `node:` module. The createRequire banner lets any
-// bundled CJS deps work.
+// Server → single ESM file: SQLite is Node's built-in `node:sqlite`, which esbuild leaves as an
+// import like every other `node:` module. The createRequire banner lets any bundled CJS deps work.
+// The one external, `@aws-sdk/client-s3`, is unzipper's optional S3 source (reached through
+// ExcelJS's stream reader, which the export never uses): it is required lazily and never installed.
 await build({
   ...common,
   entryPoints: ['server/src/index.ts'],
   outfile: 'server/dist/index.mjs',
   format: 'esm',
+  external: ['@aws-sdk/client-s3'],
   banner: {
     js: "import{createRequire as ___cr}from'module';const require=___cr(import.meta.url);",
   },
