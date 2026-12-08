@@ -37,9 +37,7 @@ function MdLinkText({ href, title, children }: ComponentPropsWithoutRef<'a'>) {
  * registry default — the wrong picture, or none, in a window pinned to another season. Stored
  * Markdown stays season-free (`lib/imageRef.ts`).
  *
- * No `loading="lazy"`: Chromium does not reliably load lazy images below the fold when printing, and
- * both print sheets render Markdown. The fallback explains a reference whose image did not travel
- * (a note pasted from another season).
+ * The fallback explains a reference whose image did not travel (a note pasted from another season).
  */
 type MdImageProps = ComponentPropsWithoutRef<'img'> & ExtraProps;
 

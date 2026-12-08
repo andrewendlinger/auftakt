@@ -182,7 +182,7 @@ export function FeedbackDialog({ onClose }: { onClose: () => void }) {
               rows={4}
               maxLength={FEEDBACK_NOTE_MAX}
               className="resize-y"
-              placeholder="z. B. „Beim Drucken bleibt das Blatt leer.“"
+              placeholder="z. B. „Nach dem Verschieben fehlt eine Aufgabe.“"
               value={note}
               onChange={(e) => setNote(e.target.value)}
             />

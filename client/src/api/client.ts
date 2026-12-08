@@ -32,7 +32,6 @@ import type {
   PageTypeCreate,
   PageTypeUpdate,
   PageUpdate,
-  PrintData,
   SearchResults,
   SeasonCreate,
   SeasonCreated,
@@ -89,8 +88,8 @@ function seasonHeader(): Record<string, string> {
  * landing page. No echo to pin from — the middleware rejects before setting it.
  *
  * **Any request that skips this is a request the app cannot recover from.** That was PR50-04:
- * the .xlsx export was a plain `<a href>`, so its 410 arrived as a navigation instead, and the
- * window sat on the raw JSON with no pin cleared and no way back.
+ * a plain `<a href>` to the API took its 410 as a navigation instead, and the window sat on the
+ * raw JSON with no pin cleared and no way back.
  */
 function applySeason(res: Response): void {
   if (res.status === 410) seasonGone();
@@ -126,40 +125,10 @@ async function http<T>(method: string, path: string, body?: unknown): Promise<T>
   return (await res.json()) as T;
 }
 
-/** `attachment; filename="auftakt-aufgaben.xlsx"` → the name, so the server keeps owning it. */
-function dispositionName(header: string | null): string | undefined {
-  return /filename="?([^";]+)"?/i.exec(header ?? '')?.[1];
-}
-
 /**
- * Fetch a file and hand it to the browser's download machinery — the same layer as every other
- * request, on purpose: `seasonHeader()` routes it and `applySeason()` recovers it. The
- * alternative, a plain `<a href>` to the endpoint, cannot send a header and has no recovery at
- * all; a 410 answer is JSON with no `Content-Disposition`, so Chromium renders it and the
- * Electron window — no address bar, no Back, and Reload re-fetches the same `no-store` 410 —
- * is stranded until it is closed (PR50-04).
- */
-async function download(path: string, fallbackName: string): Promise<void> {
-  const res = await fetch(BASE + path, { headers: seasonHeader() });
-  applySeason(res);
-  if (!res.ok) throw await failure(res);
-  const url = URL.createObjectURL(await res.blob());
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = dispositionName(res.headers.get('content-disposition')) ?? fallbackName;
-  // Attached before the click: a detached anchor is not reliably actionable, and revoking on
-  // the next task rather than inline keeps the URL alive until the download has taken it.
-  document.body.append(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 0);
-}
-
-/**
- * The one query-string encoder. Module-private again since the .xlsx export stopped building
- * its own URL: it was the only outside caller, and the second copy it once carried disagreed
- * about which values are droppable (SHL-30). Keep it that way — a URL built out there is a URL
- * built without `seasonHeader()`.
+ * The one query-string encoder, module-private: a second copy once disagreed about which values
+ * are droppable (SHL-30), and a URL built outside this module is a URL built without
+ * `seasonHeader()`.
  */
 function qs(params?: Record<string, unknown>): string {
   if (!params) return '';
@@ -195,9 +164,6 @@ export const api = {
    */
   dashboard: (pageId: ID, below: boolean) =>
     http<DashboardData>('GET', `/dashboard${qs({ page_id: pageId, below: below ? 1 : undefined })}`),
-  /** The task export (M4-C wires it up); the filename comes back in `Content-Disposition`. */
-  exportTasks: (params: { page_id?: ID; below?: 1; scope?: 'live' | 'archive' | 'all' }) =>
-    download(`/export/tasks.xlsx${qs(params)}`, 'auftakt-aufgaben.xlsx'),
   getSettings: () => http<Settings>('GET', '/settings'),
   /**
    * `rev` names the generation the patch was computed from: the server answers 409 (carrying the
@@ -300,8 +266,8 @@ export const api = {
 };
 
 /* ────────────────────────────────────────────────────────────────────────────────────────────
- * Seasons and surfaces (M4-C) — reads of *another* season, the cross-season transfer, search and
- * the Ein-Pager. Apart from `api` so the two milestones' additions never touch the same lines.
+ * Seasons and surfaces (M4-C) — reads of *another* season, the cross-season transfer and search.
+ * Apart from `api` so the two milestones' additions never touch the same lines.
  * ──────────────────────────────────────────────────────────────────────────────────────────── */
 
 /**
@@ -357,8 +323,6 @@ export function inSeason(season: ID) {
 
 export const surfaces = {
   search: (q: string) => http<SearchResults>('GET', `/search${qs({ q })}`),
-  print: (id: ID, unterseiten?: boolean) =>
-    http<PrintData>('GET', `/print/${id}${qs({ unterseiten: unterseiten === undefined ? undefined : unterseiten ? 1 : 0 })}`),
   /** Aged-done tasks, by deadline — the Archiv. */
   archive: () => http<Task[]>('GET', `/tasks${qs({ scope: 'archive', order: 'due' })}`),
 };

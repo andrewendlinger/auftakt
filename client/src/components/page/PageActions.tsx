@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
@@ -6,7 +6,7 @@ import { api } from '../../api/client';
 import type { ID, TreePage } from '../../api/types';
 import { pickArtistColor } from '../../lib/colors';
 import { cascadeText } from '../../lib/deletedTypes';
-import { POPOVER_LAYER, useAnchoredPopover } from '../../lib/popover';
+import { POPOVER_LAYER } from '../../lib/popover';
 import type { PageTree } from '../../lib/pageTree';
 import { useGuardedAction, useInvalidateAll, useUndoableDelete } from '../../hooks';
 import { Modal } from '../fields';
@@ -151,121 +151,5 @@ export function DeletePageDialog({ tree, page, onClose }: { tree: PageTree; page
       </p>
       <p className="mt-2 text-sm text-neutral-500">Gleich danach lässt sich das mit „Rückgängig“ zurückholen.</p>
     </Modal>
-  );
-}
-
-/* ---------- the page's own tools: Ein-Pager, Excel (M4-C) ---------- */
-
-interface MenuEntry {
-  key: string;
-  label: string;
-  onSelect: () => void;
-  /** Starts a new group with a divider above. */
-  divided?: boolean;
-}
-
-/** A button that opens a short list of entries — Excel's two scopes. */
-function MenuButton({
-  label,
-  title,
-  entries,
-  ...rest
-}: { label: ReactNode; title: string; entries: MenuEntry[] } & Record<`data-${string}`, unknown>) {
-  const { open, pos, anchorRef, menuRef, toggle, closePopover } = useAnchoredPopover<HTMLButtonElement, HTMLDivElement>();
-  return (
-    <>
-      <button
-        {...rest}
-        ref={anchorRef}
-        type="button"
-        title={title}
-        aria-haspopup="menu"
-        aria-expanded={open}
-        onClick={toggle}
-        className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium text-neutral-600 transition hover:bg-neutral-100"
-      >
-        {label}
-      </button>
-      {open &&
-        pos &&
-        createPortal(
-          <>
-            <div className={`fixed inset-0 ${POPOVER_LAYER}`} onClick={closePopover} />
-            <div
-              ref={menuRef}
-              role="menu"
-              className={`fixed ${POPOVER_LAYER} overflow-y-auto rounded-xl bg-white p-1 shadow-xl ring-1 ring-black/10`}
-              style={{ left: pos.left, top: pos.top, minWidth: Math.max(pos.minWidth, 220), maxHeight: pos.maxHeight }}
-            >
-              {entries.map((e) => (
-                <div key={e.key}>
-                  {e.divided && <div className="my-1 border-t border-neutral-100" />}
-                  <button
-                    type="button"
-                    role="menuitem"
-                    data-menu-entry={e.key}
-                    className="w-full rounded-lg px-2.5 py-1.5 text-left text-sm text-neutral-700 hover:bg-neutral-100"
-                    onClick={() => {
-                      closePopover();
-                      e.onSelect();
-                    }}
-                  >
-                    {e.label}
-                  </button>
-                </div>
-              ))}
-            </div>
-          </>,
-          document.body,
-        )}
-    </>
-  );
-}
-
-/**
- * The page bar's tools: the Ein-Pager and the Excel export (with „inkl. Unterseiten" where there
- * are any). „nach Saison …" is in the page's ⋯ (`PageMenu`), beside „Verschieben nach …".
- */
-export function PageTools({ tree, page }: { tree: PageTree; page: TreePage }) {
-  const navigate = useNavigate();
-  const guard = useGuardedAction();
-  const [busy, setBusy] = useState(false);
-  const hasSub = (tree.children.get(page.id)?.length ?? 0) > 0;
-
-  // Disabled while out: the server builds the workbook synchronously and that stalls every
-  // window, so a second click would queue a second stall with nothing on screen.
-  const exportTasks = async (below: boolean) => {
-    if (busy) return;
-    setBusy(true);
-    try {
-      await guard('Der Export konnte nicht erstellt werden.', () =>
-        api.exportTasks({ page_id: page.id, ...(below ? { below: 1 as const } : {}) }),
-      );
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <>
-      <Btn variant="ghost" data-print-page title="Ein-Pager drucken oder als PDF speichern" onClick={() => navigate(`/print/p/${page.id}`)}>
-        🖨 Ein-Pager
-      </Btn>
-      {hasSub ? (
-        <MenuButton
-          data-export-page
-          title="Aufgaben als Excel-Datei"
-          label={busy ? 'Export …' : '⬇ Excel'}
-          entries={[
-            { key: 'export-page', label: 'Nur diese Seite', onSelect: () => void exportTasks(false) },
-            { key: 'export-below', label: 'inkl. Unterseiten', onSelect: () => void exportTasks(true) },
-          ]}
-        />
-      ) : (
-        <Btn variant="ghost" data-export-page title="Aufgaben als Excel-Datei" disabled={busy} onClick={() => void exportTasks(false)}>
-          {busy ? 'Export …' : '⬇ Excel'}
-        </Btn>
-      )}
-    </>
   );
 }

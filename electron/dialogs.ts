@@ -20,7 +20,7 @@ import {
  * `dialog.*` is called from this file only (WP-60, WP-73); the one exception is the pre-ready
  * `showErrorBox`, whose first argument already is its title.
  */
-export function alive(win: BrowserWindow | null): win is BrowserWindow {
+function alive(win: BrowserWindow | null): win is BrowserWindow {
   return win !== null && !win.isDestroyed();
 }
 

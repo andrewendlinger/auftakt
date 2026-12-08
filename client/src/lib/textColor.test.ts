@@ -41,7 +41,7 @@ describe('the palette and the stylesheet', () => {
   /**
    * The reason this palette is not `ColorSwatchPicker`'s: those sixteen colour a *dot*, and as
    * text on white its yellow reads at 1.9:1. 4.5:1 is WCAG AA for body text, and the note surfaces
-   * are white everywhere — cards, table cells, the print sheet.
+   * are white everywhere — cards and table cells.
    */
   it('keeps every tone readable on white', () => {
     for (const { id, label } of TEXT_COLORS) {

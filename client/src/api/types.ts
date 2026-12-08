@@ -692,7 +692,7 @@ export interface ImageUploaded {
 }
 
 /* ────────────────────────────────────────────────────────────────────────────────────────────
- * Seasons and surfaces (M4-C): the cross-season transfer, „Neue Saison", search and the Ein-Pager.
+ * Seasons and surfaces (M4-C): the cross-season transfer, „Neue Saison" and search.
  * ──────────────────────────────────────────────────────────────────────────────────────────── */
 
 /** What a page copy takes along — the server's `DEFAULT_INCLUDE` where a field is absent. Termine never come. */
@@ -737,33 +737,4 @@ export interface SearchResults {
   links: Array<Pick<LinkItem, 'id' | 'page_id' | 'label' | 'url'>>;
   /** A Notiz's text, with the heading it shows on its page. */
   texts: Array<{ id: ID; page_id: ID; bereich_key: string; title: string }>;
-}
-
-/** One Unterseiten row of a printed sheet: the page, with its roll-up's task numbers. */
-export type PrintSubpage = Pick<Page, 'id' | 'type_id' | 'parent_id' | 'name' | 'code' | 'status' | 'color'> &
-  TaskStats & { children: number };
-
-/** One Bereich of a printed sheet, as `lib/print.ts` builds it. */
-export type PrintBereich = {
-  key: string;
-  title: string | null;
-  /** Rows from the pages below are in it. */
-  rollup: boolean;
-} & (
-  | { kind: 'aufgaben' | 'aufmerksamkeit'; rows: Task[] }
-  | { kind: 'termine'; rows: EventItem[] }
-  | { kind: 'kontakte'; rows: Contact[] }
-  | { kind: 'links'; rows: LinkItem[] }
-  | { kind: 'unterseiten'; rows: PrintSubpage[] }
-  | { kind: 'notiz'; body: string | null }
-  | { kind: 'statistik'; stats: TaskStats }
-  | { kind: 'gruppe'; children: PrintBereich[] }
-);
-
-/** `GET /api/print/:id?unterseiten=` — the page's sheet, and with „mit Unterseiten" every page below in reading order. */
-export interface PrintData {
-  page_id: ID;
-  has_unterseiten: boolean;
-  unterseiten: boolean;
-  sheets: Array<{ page: Page; depth: number; bereiche: PrintBereich[] }>;
 }

@@ -38,13 +38,6 @@ declare global {
       importDatabase?: (seasonId?: number) => void;
       chooseBackupDir?: () => void;
       /**
-       * Save the calling window's page as a PDF (WP-71), replacing `window.print()`, which on
-       * Windows opens a printer list. `title` is only a proposed name: main slugs it and the
-       * dialog picks the directory, so the renderer never names a path (X-02). Resolves when the
-       * save is over, however it ended — every dialog on this path is main's.
-       */
-      savePdf?: (title: string) => Promise<void>;
-      /**
        * Main→renderer: the registry-wide backup folder changed. A pure signal to refetch; returns
        * its unsubscribe. The sole listener is in `main.tsx`, sharing the BroadcastChannel one's
        * coalesced invalidate.

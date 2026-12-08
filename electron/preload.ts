@@ -7,8 +7,6 @@ contextBridge.exposeInMainWorld('auftakt', {
   exportDatabase: (seasonId?: number) => ipcRenderer.invoke('export-db', seasonId),
   importDatabase: (seasonId?: number) => ipcRenderer.invoke('import-db', seasonId),
   chooseBackupDir: () => ipcRenderer.invoke('choose-backup-dir'),
-  // „Als PDF speichern" (WP-71): main printToPDFs this window; the title only becomes a filename.
-  savePdf: (title: string) => ipcRenderer.invoke('save-pdf', title),
   getVersion: () => ipcRenderer.invoke('get-version'),
   checkForUpdates: (refresh: boolean) => ipcRenderer.invoke('check-updates', refresh),
   installUpdate: () => ipcRenderer.invoke('install-update'),

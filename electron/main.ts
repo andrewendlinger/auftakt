@@ -10,16 +10,15 @@ import {
 } from 'electron';
 import { enableCompileCache } from 'node:module';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { writeFile } from 'node:fs/promises';
 import { cpus, freemem, homedir, totalmem, release, version as osVersionName } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { fileStamp, localDay, localStamp } from '../shared/time';
+import { fileStamp, localStamp } from '../shared/time';
 import { buildDockMenu, buildMenu } from './menu';
 import { activatePlan } from './activate';
 import { backupDirProblem, runStartupBackup } from './backup';
 import { WINDOW_MINIMUM, WINDOW_PREFERRED, cascadeBounds, fittedSize } from './cascade';
-import { exportFileName, sheetFileName } from './exportName';
+import { exportFileName } from './exportName';
 import { readSeasonTerms } from './seasonTerms';
 import {
   HEALTH_TIMEOUT_MS,
@@ -50,7 +49,7 @@ import {
   uniqueBundleName,
   type SystemFacts,
 } from './diagnostics';
-import { alive, messageBox, messageBoxSync, openDialog, saveDialog } from './dialogs';
+import { messageBox, messageBoxSync, openDialog, saveDialog } from './dialogs';
 import { checkForUpdates, downloadAndInstallUpdate, startSilentStartupCheck } from './updater';
 
 // No `process.setSourceMapsEnabled(true)` here: Node decides on a file's source map while
@@ -516,37 +515,6 @@ async function exportDatabase(seasonId: number | undefined, win: BrowserWindow |
     });
   } catch (err) {
     await messageBox(win, { type: 'error', message: `Export fehlgeschlagen: ${(err as Error).message}` });
-  }
-}
-
-/**
- * „Als PDF speichern" on a print sheet (WP-71): renders the asking window with printToPDF and
- * writes it where the save dialog says — `window.print()` offers only a printer list on Windows.
- * See docs/DECISIONS.md „Der Ein-Pager wird gespeichert, nicht gedruckt". `title` is untrusted
- * and only becomes a slugged filename; the directory is the user's choice (X-02).
- *
- * Print media, so the sheet's `@media print` applies — the same Blink path the browser gate's
- * `page.pdf()` asserts on. `pageSize: 'A4'` because the default is Letter. `printBackground`
- * stays false: `print-color-adjust: exact` on `.print-page` carries the colours (SHL-11). Margins
- * come from `@page` in index.css, which wins over options.
- */
-async function savePdf(title: unknown, win: BrowserWindow | null): Promise<void> {
-  if (!alive(win)) return;
-  const r = await saveDialog(win, {
-    title: 'Ein-Pager als PDF speichern',
-    defaultPath: sheetFileName(typeof title === 'string' ? title : '', localDay()),
-    filters: [{ name: 'PDF', extensions: ['pdf'] }],
-  });
-  // The window may have closed while its save dialog was open.
-  if (r.canceled || !r.filePath || !alive(win)) return;
-  try {
-    await writeFile(r.filePath, await win.webContents.printToPDF({ pageSize: 'A4' }));
-  } catch (err) {
-    // Success needs no confirmation (the save dialog named the file); failure must be said.
-    await messageBox(win, {
-      type: 'error',
-      message: `Der Ein-Pager konnte nicht gespeichert werden: ${(err as Error).message}`,
-    });
   }
 }
 
@@ -1237,10 +1205,6 @@ ipcMain.handle('import-db', (e, seasonId: unknown) =>
   importDatabase(asSeasonId(seasonId), BrowserWindow.fromWebContents(e.sender)),
 );
 ipcMain.handle('choose-backup-dir', (e) => chooseBackupDir(BrowserWindow.fromWebContents(e.sender)));
-// The sender's window is the page rendered and the dialog's parent — never liveWindow() (PR50-03).
-ipcMain.handle('save-pdf', (e, title: unknown) =>
-  savePdf(title, BrowserWindow.fromWebContents(e.sender)),
-);
 ipcMain.handle('get-version', () => app.getVersion());
 ipcMain.handle('check-updates', (_e, refresh: boolean) => checkForUpdates(refresh));
 // The sender's window gets the download progress (WP-60).

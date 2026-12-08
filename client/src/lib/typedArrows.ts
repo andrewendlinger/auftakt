@@ -5,8 +5,7 @@
  *
  * The two halves keep one contract. Only *typing* replaces — a `-->` that arrives by paste, import
  * or restore stays as written — and Backspace straight after the swap gives the typed characters
- * back. The arrows are ordinary characters, so storage, reading view, search and both PDFs need
- * nothing.
+ * back. The arrows are ordinary characters, so storage, reading view and search need nothing.
  */
 export const TYPED_ARROWS = [
   { typed: '-->', arrow: '→' },

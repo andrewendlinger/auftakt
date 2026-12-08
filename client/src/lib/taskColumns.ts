@@ -33,7 +33,7 @@ export function customColId(id: string): number | null {
 /**
  * **The one visibility rule**: `custom_columns.enabled`. v2 columns are season-wide and pages
  * carry no visibility of their own. Every reader of „does this column render" goes through this —
- * the table, the sort rules in effect, print and export.
+ * the table and the sort rules in effect.
  */
 export function columnVisible(col: CustomColumn): boolean {
   return col.enabled !== 0;

@@ -239,7 +239,7 @@ export function EventEditor({
         ))}
 
         {/* What the two checkboxes used to say, said by the dialog instead: rendered from the
-            payload above through the same `formatEventWhen` the list and the print sheets use. */}
+            payload above through the same `formatEventWhen` the list uses. */}
         <div className="col-span-2 -mt-1 flex items-start justify-between gap-3">
           {timeProblem ? (
             <p className="text-xs text-red-600">{timeProblem}</p>

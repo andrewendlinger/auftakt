@@ -33,8 +33,8 @@ import { ImageIcon, IndentIcon, LinkIcon, ListIcon, OutdentIcon, QuoteIcon, Smil
 const EmojiPickerLazy = lazy(() => import('./EmojiPickerLazy'));
 
 /**
- * WYSIWYG editor whose value in and out is a Markdown string, so `Markdown.tsx`, the PDF routes and
- * stored content are untouched (WP-Q); the dialect is `../lib/richtext.ts`, guarded by
+ * WYSIWYG editor whose value in and out is a Markdown string, so `Markdown.tsx` and stored content
+ * are untouched (WP-Q); the dialect is `../lib/richtext.ts`, guarded by
  * `npm run check:markdown`. `onBlur` fires once when focus truly leaves (toolbar, link bar and emoji
  * picker don't count); `onKeyDown` runs before the editor's keymap so callers keep Esc-cancel. Tab
  * indents, and ⌘↵ blurs and then calls `onSubmit` (WP-49).

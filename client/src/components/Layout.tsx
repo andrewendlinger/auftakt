@@ -63,7 +63,7 @@ export function Layout() {
 
   return (
     <div className="flex h-full flex-col">
-      <header className="z-40 flex h-12 shrink-0 items-center gap-3 bg-neutral-900 px-3 text-white shadow-md no-print">
+      <header className="z-40 flex h-12 shrink-0 items-center gap-3 bg-neutral-900 px-3 text-white shadow-md">
         <button
           type="button"
           onClick={() => setHidden((h) => !h)}
@@ -191,4 +191,13 @@ export function LegacyRedirect({ kind }: { kind: 'artist' | 'project' }) {
   const origin = `${kind}:${id}`;
   const page = [...tree.byId.values()].find((p) => p.origin === origin);
   return page ? <Navigate to={`/p/${page.id}`} replace /> : <MissingPage />;
+}
+
+/**
+ * `#/print/…` from when a page had a print sheet: the same address without `print/`, so
+ * `print/p/7` opens page 7 and `print/artist/1` resolves through `LegacyRedirect`.
+ */
+export function StalePrintRedirect() {
+  const { '*': rest } = useParams();
+  return <Navigate to={`/${rest ?? ''}`} replace />;
 }
