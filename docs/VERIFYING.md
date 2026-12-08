@@ -824,8 +824,9 @@ verified by hand, and the gate itself is written from this list.
   blames the driver's own `click()` scroll, and that was only half of it: the second half needs no
   driver at all, which is why `scrollSettled` could not cover it and why the same case went red
   again after #156. The task table's wrapper is `overflow-x-auto` (`TaskTable.tsx:614`), and an
-  open `InlineInput` is **wider than the value it commits** — `min-w-48` for a text cell, `w-40`
-  for the date one. So the moment an editor closes, the table gets 70–150 px narrower; and because
+  open date `InlineInput` is **wider than the date it commits** (a custom text cell's editor no
+  longer is: it lies over its own value as a sizer, so case AN·7 drives the date cell). So the
+  moment such an editor closes, the table gets ~70 px narrower; and because
   `InlineInput` only closes when its write's blanket `invalidate()` resolves
   (`InlineInput`'s `write` → `useUndoablePatch` in `hooks.ts`), on a run with this gate's ~25 open windows that
   arrives *seconds* after the server already has the value. A case that waits on the API — as AM's

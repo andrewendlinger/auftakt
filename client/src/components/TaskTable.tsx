@@ -1346,6 +1346,9 @@ function CustomCell({
   return <EditableTextCell value={raw} done={done} onCommit={(v) => onCommit(v)} />;
 }
 
+/** A custom text cell's box, at rest and as the sizer under its editor. */
+const TEXT_CELL = 'inline-block min-w-24 text-left text-sm';
+
 function EditableTextCell({
   value,
   done,
@@ -1358,21 +1361,29 @@ function EditableTextCell({
   const [editing, setEditing] = useState(false);
   if (editing) {
     return (
-      // `empty: 'raw'` — clearing a custom text column stores the empty value, it is not a no-op.
-      <InlineInput
-        empty="raw"
-        value={value}
-        onCommit={onCommit}
-        onDone={() => setEditing(false)}
-        errorMessage="Die Änderung konnte nicht gespeichert werden."
-        className={`w-full min-w-24 ${INLINE_INPUT}`}
-      />
+      // The rest view's text stays as an invisible sizer under the input, so the column keeps its
+      // width: an input's own intrinsic width (20 characters) widened it on the click that opened it.
+      <div className="relative">
+        <span aria-hidden className={`invisible ${TEXT_CELL}`}>
+          {value || '—'}
+        </span>
+        {/* `empty: 'raw'` — clearing a custom text column stores the empty value, it is not a no-op. */}
+        <InlineInput
+          empty="raw"
+          value={value}
+          onCommit={onCommit}
+          onDone={() => setEditing(false)}
+          errorMessage="Die Änderung konnte nicht gespeichert werden."
+          // Up by its border and padding, so its text sits on the rest view's first line.
+          className={`absolute inset-x-0 -top-[5px] w-full ${INLINE_INPUT}`}
+        />
+      </div>
     );
   }
   return (
     <button
       // `doneCell` is empty on an open row, which is where the cell's own colour belongs.
-      className={`min-w-20 text-left text-sm ${
+      className={`${TEXT_CELL} ${
         doneCell(done, !!value) || 'text-neutral-700 hover:text-neutral-900'
       }`}
       onClick={() => setEditing(true)}

@@ -563,14 +563,22 @@ export async function runRender(fixtures) {
       }))
       .catch(() => null);
   const resting = (b) => !!b && b.opacity === '0' && b.events === 'none';
-  /** Click the middle of `tr`'s last value; whether its editor opened, and the row survived. */
+  /** Click the middle of `tr`'s last value; whether its editor opened, the row survived, and the column's width before and in the editor. */
   const clickValue = async (tr, id) => {
     const cell = tr.locator('td:nth-last-child(2)');
+    const width = () => cell.evaluate((td) => Math.round(td.getBoundingClientRect().width * 10) / 10);
+    const before = await width();
     const box = await cell.locator('button').boundingBox();
     if (box) await lp.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
     const opened = await shown(cell.locator('input'), 3000);
+    const editing = await width();
     if (opened) await lp.keyboard.press('Escape');
-    return { opened, status: (await send('GET', W(`/tasks/${id}`))).status, dialog: await topDialog(lp).getByText('Aufgabe löschen').count() };
+    return {
+      opened,
+      status: (await send('GET', W(`/tasks/${id}`))).status,
+      dialog: await topDialog(lp).getByText('Aufgabe löschen').count(),
+      widths: [before, editing],
+    };
   };
   await clickIfThere(longTr.locator('button[aria-label="Farbe wählen"]'));
   const coloured = lp
@@ -589,6 +597,11 @@ export async function runRender(fixtures) {
   );
   // A fresh load, so this path starts clean whatever the one above left behind.
   await lp.reload();
+  check(
+    'L3: „Person“ ist beim Bearbeiten so breit wie in Ruhe — die Spalte springt nicht',
+    pickClick.opened && Math.abs(pickClick.widths[0] - pickClick.widths[1]) <= 0.5,
+    `${pickClick.widths.join(' → ')} px`,
+  );
   const parentTr = lp.locator(`tr[data-task-id="${parentRow.id}"]`);
   await shown(parentTr);
   await taskAction(parentTr, 'button[title="Löschen"]');
