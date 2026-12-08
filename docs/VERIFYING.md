@@ -644,6 +644,11 @@ verified by hand, and the gate itself is written from this list.
   `opacity` for that. And to ask whether the toolbar is *in the way* of the cell under it, move the
   mouse there with `page.mouse.move`, not `hover()`: a toolbar that is in the way fails `hover()`
   as a thrown timeout instead of a red (case L3).
+- **Focus is not „keyboard focus".** After a mouse click, the `.focus()` that `ColorSwatchPicker`'s
+  `pick` or a closing `Modal` makes does not match `:focus-visible` in Chromium; after Escape or
+  Tab it does. So a mouse-driven repro must read `matches(':focus-visible')`, not
+  `document.activeElement`, and must click with the mouse — `locator.focus()` plus Enter is the
+  keyboard path and shows the toolbar by design (case L3).
 - **Do not wait for a dialog by its heading when the card behind it carries the same words.**
   „Feedback & Diagnose" is the card's `<h2>` and the dialog's `<h3>`, so
   `getByRole('heading', { name: 'Feedback & Diagnose' })` is a strict-mode violation that reads as

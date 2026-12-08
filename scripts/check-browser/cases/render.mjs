@@ -535,6 +535,71 @@ export async function runRender(fixtures) {
   check('L3: …und Enter auf „Unteraufgabe hinzufügen“ öffnet das Eingabefeld', await shown(subComposer, 3000));
   await lp.keyboard.press('Escape');
   await gone(subComposer);
+
+  // Unfolded, the toolbar covers the last column's value: it must hide it, not show through.
+  await longTr.locator('td:last-child').hover();
+  const solid = await until(
+    () => longTr.locator('[data-row-actions]').evaluate((bar) => `${getComputedStyle(bar).opacity} ${getComputedStyle(bar).backgroundColor}`),
+    (x) => x.startsWith('1 '),
+    3000,
+  );
+  check('L3: aufgeklappt ist die Werkzeugleiste deckend weiß', solid === '1 rgb(255, 255, 255)', solid);
+
+  // Focus a mouse leaves behind must not hold the toolbar open over the last column: `pick()` hands
+  // it back to the swatch's trigger, the Modal back to 🗑. The click on the value would hit 🗑.
+  /** The toolbar of `tr` — shown, clickable — and whether the focus left in it counts as keyboard focus. */
+  const barOf = (tr) =>
+    tr
+      .locator('[data-row-actions]')
+      .evaluate((bar) => ({
+        opacity: getComputedStyle(bar).opacity,
+        events: getComputedStyle(bar).pointerEvents,
+        focused: bar.contains(document.activeElement) ? (document.activeElement?.matches(':focus-visible') ? 'sichtbar' : 'still') : 'außerhalb',
+      }))
+      .catch(() => null);
+  const resting = (b) => !!b && b.opacity === '0' && b.events === 'none';
+  /** Click the middle of `tr`'s last value; whether its editor opened, and the row survived. */
+  const clickValue = async (tr, id) => {
+    const cell = tr.locator('td:nth-last-child(2)');
+    const box = await cell.locator('button').boundingBox();
+    if (box) await lp.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    const opened = await shown(cell.locator('input'), 3000);
+    if (opened) await lp.keyboard.press('Escape');
+    return { opened, status: (await send('GET', W(`/tasks/${id}`))).status, dialog: await topDialog(lp).getByText('Aufgabe löschen').count() };
+  };
+  await clickIfThere(longTr.locator('button[aria-label="Farbe wählen"]'));
+  const coloured = lp
+    .waitForResponse((r) => r.request().method() === 'PATCH' && new URL(r.url()).pathname === `/api/tasks/${longRow.id}`, { timeout: 8000 })
+    .catch(() => null);
+  await clickIfThere(lp.locator('button[data-color]').first());
+  await coloured;
+  await lp.mouse.move(2, 2);
+  const afterPick = await until(() => barOf(longTr), resting, 3000);
+  check('L3: nach einer Farbwahl mit der Maus fällt die Werkzeugleiste zurück — der Fokus hält sie nicht offen', resting(afterPick), JSON.stringify(afterPick));
+  const pickClick = await clickValue(longTr, longRow.id);
+  check(
+    'L3: …und ein Klick auf „Person“ trifft die Zelle, nicht 🗑 — die Aufgabe bleibt',
+    pickClick.opened && pickClick.status === 200,
+    JSON.stringify(pickClick),
+  );
+  // A fresh load, so this path starts clean whatever the one above left behind.
+  await lp.reload();
+  const parentTr = lp.locator(`tr[data-task-id="${parentRow.id}"]`);
+  await shown(parentTr);
+  await taskAction(parentTr, 'button[title="Löschen"]');
+  const asked = topDialog(lp).getByText('Aufgabe löschen');
+  await shown(asked, 3000);
+  await clickIfThere(topDialog(lp).getByRole('button', { name: 'Abbrechen' }));
+  await gone(asked, 3000);
+  await lp.mouse.move(2, 2);
+  const afterCancel = await until(() => barOf(parentTr), resting, 3000);
+  const cancelClick = await clickValue(parentTr, parentRow.id);
+  check(
+    'L3: ebenso nach „Abbrechen“ im Löschen-Dialog, der den Fokus an 🗑 zurückgibt',
+    resting(afterCancel) && cancelClick.opened && cancelClick.status === 200 && cancelClick.dialog === 0,
+    `${JSON.stringify(afterCancel)} · ${JSON.stringify(cancelClick)}`,
+  );
+
   await lp.close();
 
   // L4 · four custom columns cannot fit 1074 px. Asserted: that this really is the overflow case;

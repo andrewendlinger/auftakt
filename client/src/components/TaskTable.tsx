@@ -146,10 +146,12 @@ const TD_FIT: Record<ColumnFit, string> = {
  * The row's actions as a toolbar unfolding leftwards from the ⋯ in the narrow last column — on
  * hover of that column, on keyboard focus inside it, and while one of its popovers is open.
  * Not on row hover: there it would cover the last data column's first line wherever the pointer
- * is on the row. `pointer-events-none` until shown, so it never takes a click meant for that cell.
+ * is on the row. Clickable only while hovered or a popover is open, so it never takes a click
+ * meant for that cell. `:focus-visible`, not `focus-within`: focus a mouse leaves on ⇄, the swatch
+ * or 🗑 held it open, and the next click on the cell's value hit 🗑.
  */
 const ROW_ACTIONS =
-  'pointer-events-none absolute right-1 top-2 flex items-center gap-0.5 rounded-lg bg-white/95 opacity-0 shadow-sm ring-1 ring-black/5 transition group-hover/actions:pointer-events-auto group-hover/actions:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100 has-[[aria-expanded=true]]:pointer-events-auto has-[[aria-expanded=true]]:opacity-100';
+  'pointer-events-none absolute right-1 top-2 z-10 flex items-center gap-0.5 rounded-lg bg-white opacity-0 shadow-sm ring-1 ring-black/5 transition group-hover/actions:pointer-events-auto group-hover/actions:opacity-100 has-focus-visible:opacity-100 has-[[aria-expanded=true]]:pointer-events-auto has-[[aria-expanded=true]]:opacity-100';
 
 /**
  * Which edges of the table's scroller hide columns. Sideways scrolling is the last resort (many

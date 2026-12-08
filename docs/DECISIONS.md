@@ -4055,8 +4055,13 @@ hovered or focused.** Three forms were weighed:
 - *On hover of the ⋯ column* — chosen. A faint ⋯ shows on every row and brightens on row hover,
   like the ⠿. The toolbar covers the end of the row only while the pointer is on the ⋯ or the
   toolbar. The ⋯ stays at the toolbar's right end, so the pointer that opened it is on no button.
-  The order is the old one, so Tab walks ＋, ⇄, swatch and 🗑 from the last value, and focus inside
-  shows the toolbar. It stays up while its swatch or move menu is open (`aria-expanded`).
+  The order is the old one, so Tab walks ＋, ⇄, swatch and 🗑 from the last value, and keyboard
+  focus inside (`:focus-visible`) shows the toolbar. Focus a mouse leaves behind does not: the
+  swatch's `pick` and the delete dialog's return refocus a button, and with `focus-within` that
+  held the toolbar open, so the next click on the cell's value deleted the task. It stays up while
+  its swatch or move menu is open (`aria-expanded`).
+  Accepted on touch: a tap on the ⋯ opens the toolbar only through the browser's sticky hover, so
+  an action takes two taps and the toolbar stays open until the next tap elsewhere.
 
 **Sideways scrolling is the last resort, and it shows.** When the minimums cannot fit, for example
 with the demo's four custom columns, the table scrolls inside its Bereich as before. The side that
