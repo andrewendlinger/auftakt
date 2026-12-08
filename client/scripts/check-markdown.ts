@@ -340,8 +340,7 @@ const corpus: Record<string, string> = {
   // Zwei Wächter: sie halten vorher wie nachher. Der erste bricht, sobald der Escape jemals auf
   // seine *eigene* Ausgabe feuert — WP-62s Fehlerbild, ein Backslash pro Speicherung ohne Grenze.
   // Der zweite bricht, sobald er auf die Textknoten heruntergezogen wird: dort stünde er innerhalb
-  // des Farb-Spans, wo kein Block beginnen kann, und wäre in jeder Sicherung und im .xlsx-Export
-  // zu sehen.
+  // des Farb-Spans, wo kein Block beginnen kann, und wäre in jeder Sicherung zu sehen.
   typedBackslashPlus: '\\\\+ Punkt',
   markerInColour: '<span class="tc-rot">+ Punkt A</span>',
   // WP-37. Before the image node existed, every one of these came back out of the editor as its

@@ -266,7 +266,7 @@ export async function runElectron(fixtures) {
   await topDialog(u).getByRole('button', { name: 'Text ergänzen' }).click();
   const backToForm = await until(() => u.locator('textarea').count(), (n) => n === 1, 5000);
   check('„Text ergänzen“ bringt das Feld zurück, leer wie es war', backToForm === 1 && (await u.locator('textarea').nth(0).inputValue()) === '');
-  await u.locator('textarea').nth(0).fill('Der Druckbogen bleibt leer — auch nach einem Neustart.');
+  await u.locator('textarea').nth(0).fill('Nach dem Verschieben fehlt eine Aufgabe — auch nach einem Neustart.');
   await u.evaluate(() => {
     /** @type {any} */ (window).__holdSave = true;
   });
@@ -277,7 +277,7 @@ export async function runElectron(fixtures) {
   // around this text, so the renderer sends the words and nothing else.
   check(
     'ein ergänzter Text schreibt eine zweite Datei, die genau ihn trägt',
-    held.length === 2 && held[1].report === 'Der Druckbogen bleibt leer — auch nach einem Neustart.',
+    held.length === 2 && held[1].report === 'Nach dem Verschieben fehlt eine Aufgabe — auch nach einem Neustart.',
     `${held.length} Dateien · ${String(held[1]?.report ?? '').slice(0, 40)}`,
   );
   // The button says so rather than only greying out: the write races a 2 s GPU timeout, and the

@@ -1,6 +1,7 @@
 /**
- * AY · the old URLs: `#/dashboard`, `#/artist/:id`, `#/project/:id` and the print twins land on the
- * tree's routes by the page's `origin`, by a `replace` (Seitenbaum trap 19).
+ * AY · the old URLs: `#/dashboard`, `#/artist/:id` and `#/project/:id` land on the tree's routes by
+ * the page's `origin`, by a `replace` (Seitenbaum trap 19); a `#/print/…` from the retired print
+ * sheet lands on the same address without `print/`.
  *
  * Read-only, so it runs on HOME.
  */
@@ -43,10 +44,10 @@ export async function runRoutes(fixtures) {
   await w.goBack();
   check('…and Back skips the replaced legacy hash', await landed('/p/21'), await hash());
 
-  const printArtist = await lands('/print/artist/1', '/print/p/21');
-  check('#/print/artist/1 → #/print/p/21', printArtist && (await shown(w.locator('[data-print-sheets]'))), await hash());
-  const printProject = await lands('/print/project/1', '/print/p/1');
-  check('#/print/project/1 → #/print/p/1', printProject && (await shown(w.locator('[data-print-sheets]'))), await hash());
+  const printPage = await lands('/print/p/1', '/p/1');
+  check('#/print/p/1 → #/p/1, the page itself', printPage && (await shown(pageView(w, 1))), await hash());
+  const printArtist = await lands('/print/artist/1', '/p/21');
+  check('#/print/artist/1 → #/p/21, through the legacy redirect', printArtist && (await shown(pageView(w, 21))), await hash());
 
   // A trashed page (project 9) and an id that never existed: the missing page, and no loop.
   const missing = w.getByText('Seite nicht gefunden');

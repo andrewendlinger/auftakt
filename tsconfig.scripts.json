@@ -14,19 +14,19 @@
   // `strictNullChecks` is on since WP-76 (2026-08-26), and it is the one flag here that was not
   // free. It cost 73 errors, and none of them was an annotation asked for by a typechecker with
   // nothing better to do: each was a real read of something that can be absent — a `find()`, a
-  // `querySelector`, `getWorksheet('Aufgaben')`, `.pop()` on a split, a helper one scenario file
-  // hands the next — in the scripts that decide whether a release ships. All 73 are now explicit,
-  // and each says what a miss means *there*:
+  // `querySelector`, `.pop()` on a split, a helper one scenario file hands the next — in the
+  // scripts that decide whether a release ships. All 73 are now explicit, and each says what a
+  // miss means *there*:
   //
   //   a throw    where a miss means the gate itself has come apart and every assertion after it
   //              would be measuring the wrong thing — a season copy that was never taken and is
-  //              about to be opened by name, an .xlsx with no „Aufgaben" sheet, a scenario file
-  //              reading a helper a reordered run never handed it, a tsx helper that printed
-  //              nothing. A gate that stops and names the reason is behaving correctly; one that
-  //              carries on into `undefined is not a function` twenty lines later is not.
+  //              about to be opened by name, a scenario file reading a helper a reordered run
+  //              never handed it, a tsx helper that printed nothing. A gate that stops and names
+  //              the reason is behaving correctly; one that carries on into `undefined is not a
+  //              function` twenty lines later is not.
   //   a narrow   only where absence is a legitimate outcome the assertion already reads — no
-  //              `activeElement` is `at: -1`, „the focus trap let go"; a print fixture that lost
-  //              its coloured runs fails its own check instead of throwing out of the case.
+  //              `activeElement` is `at: -1`, „the focus trap let go"; a done-row fixture that
+  //              drifted fails its own checks instead of throwing out of the case.
   //
   // Nothing was widened to `any`, no assertion was added, removed or reworded, and no `check()`
   // changed its verdict — `check:browser` and `check:boot` pin their totals and both still hold
@@ -47,14 +47,11 @@
   //                              beside its own `length === 1`, `clocks[i - 1]` behind an
   //                              `i === 0 ||`, `plan[plan.length - 1]`), so unlike the 73 above it
   //                              buys guards against cases that cannot arise. Measured, not taken.
-  //   noUnusedLocals               3 errors, and all three are the same TypeScript quirk: the
-  //                              local `require` from `createRequire` reads as unused, because
-  //                              tsc treats `require(...)` as a module reference rather than as
-  //                              a call to that binding. Renaming it silences the diagnostic and
-  //                              *loses* the typing `paths` below exists for — verified: with a
-  //                              differently-named binding, `new ExcelJS.Workbook().nonsense()`
-  //                              stops being an error. So the flag stays off rather than the
-  //                              types going.
+  //   noUnusedLocals               3 errors (re-measured 2026-12-08), each a genuinely unused
+  //                              local in a gate script. The TypeScript quirk that once kept the
+  //                              flag off — a `createRequire` binding read as unused — left with
+  //                              check-api's ExcelJS import; turning it on means removing those
+  //                              three first, which is a change of its own.
   //   useUnknownInCatchVariables   3 errors — `err.message` on an `unknown`, on failure paths.
   //   noImplicitOverride           1 error, in `client/src/`, which this project only reaches
   //                              through `client/scripts/check-markdown.ts`'s imports.
@@ -64,12 +61,6 @@
   // is a module.
   //
   // If these files are ever converted to TypeScript, turn `strict` on with them.
-  // `paths` because the gate scripts `createRequire` their heavy dependencies out of
-  // `server/node_modules` rather than carrying a second copy at the root — check-api reads its
-  // .xlsx back with the same ExcelJS the export route writes it with. tsc resolves those
-  // `require()` calls statically and looks only where *it* would look, so without this the root
-  // typecheck fails on a module that resolves perfectly at runtime. SQLite needs no entry: the
-  // gates take it from `node:sqlite` (scripts/lib/sqlite.mjs).
   "compilerOptions": {
     "target": "ES2022",
     // `DOM` for `check:browser`: the callbacks it hands to `page.evaluate` are compiled here but
@@ -79,11 +70,6 @@
     "lib": ["ES2023", "DOM"],
     "module": "ESNext",
     "moduleResolution": "Bundler",
-    // Relative, and with no `baseUrl`: TypeScript 7 removed that option outright, and resolves
-    // these against the tsconfig's own directory instead.
-    "paths": {
-      "exceljs": ["./server/node_modules/exceljs"]
-    },
     "strict": false,
     "noImplicitAny": false,
     "strictNullChecks": true,

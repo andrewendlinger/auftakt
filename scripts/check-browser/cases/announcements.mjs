@@ -298,8 +298,7 @@ export async function runAnnouncements(fixtures) {
   // new-style entry contributes exactly one block. The count survives only because the marker
   // pulls **every** entry into the card. If the file is ever trimmed to a single new-style entry
   // this goes red, which is the point: it must say so out loud rather than let the next check
-  // pass for the wrong reason. A fixture fact, like the print case's row count, and it lives in
-  // docs/VERIFYING.md as one.
+  // pass for the wrong reason. A fixture fact, and it lives in docs/VERIFYING.md as one.
   const blocks = await v2.locator('.announcement-body > p, .announcement-body > ul, .announcement-body > ol').count();
   check('die Karte trägt mehrere Blöcke — sonst prüft der nächste Fall nichts', blocks >= 2, `${blocks} Blöcke`);
   check(

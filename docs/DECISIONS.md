@@ -310,6 +310,8 @@ longest of them. Not changed here: the export is a data handover rather than a r
 teaching it to strip Markdown is a decision about every column that carries prose — starting with
 what „strip" should mean for a link.
 
+> 2026-12-08: removed with the Ein-Pager and the Excel export — see „The Ein-Pager and the Excel export are removed (2026-12-08)".
+
 **The palette is not `ColorSwatchPicker`'s.** Those sixteen colour a *dot* beside a list entry,
 where lightness is decoration; as text on white its yellow reads at 1.9:1 and cannot be read at
 all. Eight darker tones instead, every one ≥ 4.5:1 against white, pinned by `textColor.test.ts` —
@@ -436,6 +438,8 @@ sheets that span pages — an artist export covers that artist's projects, each 
 its own, so a built-in dropped by the artist page's map would take the column away from rows whose
 project shows it. „This project has these columns" lives in the custom block, and that is the half
 that moves. The rule is asserted in `check:api` by reading the workbook back, in both directions.
+
+> 2026-12-08: removed with the Ein-Pager and the Excel export — see „The Ein-Pager and the Excel export are removed (2026-12-08)".
 
 **A season copy carries the override for free, with one benign exposure.** `task_columns` rides
 `COPY_COLS` with its entity. Its keys are `colId`s, so built-ins survive the copy's match-by-`key`
@@ -968,6 +972,8 @@ quick to assess.
 
 ## uuid GHSA-w5hq-g745-h8pq — unreachable, and not upgradable (2026-08-11)
 
+> 2026-12-08: resolved by removal — `exceljs`, and with it `uuid@8.3.2`, left `server/` with the Excel export; see „The Ein-Pager and the Excel export are removed (2026-12-08)".
+
 `npm audit` reports a **moderate** on `uuid` in `server/`, and it will keep reporting it. The
 alert (Dependabot #65, CVE-2026-41907) is a missing buffer bounds check in `uuid`'s `v3`, `v5` and
 `v6` generators when the optional `buf` argument is supplied.
@@ -1200,6 +1206,8 @@ the print sheets render `listTasks` output verbatim and span several lists at on
 ordinal interleaves them and prints a task due tomorrow below one due in six months. They get
 `TASK_ORDER_DUE` — the pre-WP-32 ordering minus priority, which is a hidden column and stays out
 under the same rule as everywhere else.
+
+> 2026-12-08: the .xlsx export and the print sheets are removed; the Archiv is the one `order=due` reader left — see „The Ein-Pager and the Excel export are removed (2026-12-08)".
 
 **A new and an upgraded season do diverge**, and that is the accepted cost of not migrating: show
 the Fällig column in both and the old season's dormant `due` rule wakes up while the new one has no
@@ -1842,6 +1850,8 @@ Deliberately **not** converted, beyond the beside-a-word rule:
 - **`⠿`, the drag handle.** It is `aria-hidden` and Braille-derived, which is why it reads as
   texture rather than as a symbol — and every reorderable list in the app is trained on that exact
   shape (WP-35).
+
+> 2026-12-08: „🖨 Ein-Pager (PDF)", „⬇ Excel" and the print sheets' `☐` are gone — see „The Ein-Pager and the Excel export are removed (2026-12-08)".
 
 The font chain is the other half. `--font-sans` named six text faces and no emoji face, so the
 emoji that remain — and every emoji a user picks or types — were drawn by the browser's
@@ -3077,6 +3087,8 @@ proof.
   It did earn its keep on the way past, finding a `const server` in `check-backup` that nothing had
   read since the process group moved into `lib/`.
 
+  > 2026-12-08: the ExcelJS `require` and its `paths` entry left with the Excel export, and the quirk with them; `tsconfig.scripts.json` carries the re-measured count — see „The Ein-Pager and the Excel export are removed (2026-12-08)".
+
   The split bought some of the same value for free in any case: the fifteen scenario files are now
   checked against a declared `Fixtures` type, where a mistyped key used to be an `undefined` twenty
   assertions later.
@@ -3327,6 +3339,8 @@ titles, so the default is inert there. Do not re-propose renaming the app or the
 directory to fix casing anywhere; a wrongly-cased surface gets its own label, never a rename.
 
 ## Der Ein-Pager wird gespeichert, nicht gedruckt (2026-08-26, WP-71)
+
+> 2026-12-08: removed with the Ein-Pager and the Excel export — see „The Ein-Pager and the Excel export are removed (2026-12-08)".
 
 Decided by Andre after the 2026-08-25 customer visit: the print sheet's one button is
 **„Als PDF speichern"**, backed by `webContents.printToPDF()` plus the native save dialog
@@ -3646,6 +3660,8 @@ resolver) and the landing page's season-card stat (cross-season, while `labels` 
 `artist.kontakte` („Künstler-Kontakte") keeps its own ✎ and does not follow — it is a section
 heading with its own edit surface, not a stray literal.
 
+> 2026-12-08: the Excel export header is gone with the export — see „The Ein-Pager and the Excel export are removed (2026-12-08)".
+
 `project.kicker` („Projekt") and `artist.projekte` („Projekte") are the same structural split and
 were **left alone**: the two German words genuinely differ, so there is no shared word to join.
 
@@ -3728,6 +3744,8 @@ line with leading spaces and a marker (`    - vier`) is prose to the editor and 
 card *today* — the two halves already disagree — and after the first save of such a note both show
 prose. It needs an import or a pre-WP-49 note to exist at all, and the direction is the honest one,
 since the editor is what the author was looking at while typing.
+
+> 2026-12-08: the .xlsx export is removed, so the first consequence no longer applies — see „The Ein-Pager and the Excel export are removed (2026-12-08)".
 
 **Why 110 corpus cases never found it.** Render-equality is structurally blind here: stored
 `+ Punkt A` renders as a list, the round-trip writes `- Punkt A`, which renders identically, and
@@ -4073,3 +4091,40 @@ with the demo's four custom columns, the table scrolls inside its Bereich as bef
 hides columns now carries a shadow over the table's full height (`[data-scroll-cue]`), because an
 overlay scrollbar shows nothing at rest and a column cut at the tile's edge looked like the end of
 the table. Case L4 pins it.
+
+## The Ein-Pager and the Excel export are removed (2026-12-08)
+
+Decided by Andre on 2026-12-08, verbatim: „also lets drop the pdf print and excel sheet. nobody
+asked for that. lets completly drop it."
+
+Both are gone completely, not hidden behind a setting:
+
+- **The Ein-Pager**: the page bar's „🖨 Ein-Pager", the `#/print/p/:id` sheet (`PrintView`,
+  `PrintSheet`, `lib/printTasks`), `GET /api/print/:id` (`routes/print.ts`, `lib/print.ts`), the
+  „Als PDF speichern" bridge (`savePdf` in the preload, the `save-pdf` channel, `printToPDF` and
+  `sheetFileName` in `electron/`), and every `@media print`, `@page` and `no-print` rule. Nothing
+  else in the app prints, so no print stylesheet is left.
+- **The Excel export**: the page bar's „⬇ Excel" with its „inkl. Unterseiten" menu,
+  `api.exportTasks` and the download helper behind it, `GET /api/export/tasks.xlsx`
+  (`routes/export.ts`), and the `exceljs` dependency. The `unzipper` override (#277) went with it,
+  since ExcelJS was the only package pulling unzipper in, and so did the esbuild external for
+  `@aws-sdk/client-s3`, which only unzipper required. 88 packages left `server/package-lock.json`.
+
+**What stays.** The backup is not the Excel export: „Datenbank exportieren / importieren",
+`/api/backup/export` and `exportFileName` in `electron/exportName.ts` are untouched, and so is the
+diagnostics file on the desktop (WP-54).
+
+**A stale `#/print/…` address** (a bookmark, a restored window) redirects to the same address
+without `print/` (`StalePrintRedirect`): `#/print/p/7` opens page 7, and a pre-tree
+`#/print/artist/:id` continues through `LegacyRedirect`. Browser case AY asserts both.
+
+**The gates lost only what these features had.** The browser gate dropped areas E (the Excel export
+carries the window's season), N–N5 (the sheets on paper, the page break, the way on and off the
+sheet, the PDF bridge, the Ein-Pager with Unterseiten) and BG's sheet-kicker check; `check:api`
+dropped its export and print blocks. Where a print or export response was only the *observer* of
+something that still exists, the assertion moved to another reader instead of going: a roll-up's
+reading order is read from `/api/dashboard`'s `scope`, and a moved task's custom value from
+`/api/tasks`.
+
+Older entries that decided something about the Ein-Pager, the print sheets or the .xlsx carry a
+one-line pointer here; their text is left as it was.

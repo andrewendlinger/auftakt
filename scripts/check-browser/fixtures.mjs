@@ -27,15 +27,11 @@
  * @property {Array<{ release: (v?: unknown) => void }>} heldRoutes every request a case has parked
  * @property {(what: string) => Promise<any>} cloneSeason a further clone of HOME as seeded, for a case that needs one of its own
  * @property {(what: string) => Promise<any>} emptySeason a further empty season
- * @property {number} PAGE_BREAK_FIRST
- * @property {number[]} PAGE_BREAK_TRIES
  *
- * @property {any} data B–E · clone · the broadcast and season-switch cases
+ * @property {any} data B–D · clone · the broadcast and season-switch cases
  * @property {any} trash I · clone · the delete path may empty it
  * @property {any} sorted J–K, AT–AW · clone · the reorder cases shuffle it
- * @property {any} sheets N, N3 · clone · page 1 loses its status pill
  * @property {any} menuToast L2 · clone · disposable: page 1 loses tasks to raise the toast under test (#175)
- * @property {any} printed N2 · empty · a task list of a tuned length (`pageBreak`)
  * @property {any} config O–R3 · clone · the settings cases rewrite it
  * @property {any} subtree X–Z · clone · the subtask tree is cut about in it
  * @property {any} toolbox AA–AC · clone · the two short notes are marked up in it
@@ -50,7 +46,6 @@
  * @property {any} trashSeason BS–BT · clone · its Papierkorb is restored and purged
  * @property {any} quelle BO–BR · clone · the source of every transfer
  * @property {any} ziel BO–BR · clone · the target, picked by `[data-target-season]` (trap 14)
- * @property {{ seasonId: number, page: any, resize: (n: number) => Promise<number> }} pageBreak N2 · the Projekt page under `printed`'s root
  *
  * Handed over rather than built here, so they are optional on the object the prologue makes:
  * each is present from the moment its own file has run, which is always before its first reader.

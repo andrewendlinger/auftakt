@@ -27,7 +27,6 @@
  *   check-browser/browser.mjs    Chromium, its windows, and every locator and gesture helper
  *   check-browser/bridge.mjs     the preload bridge, stubbed to record instead of act
  *   check-browser/probes.mjs     what a case asks the page about itself
- *   check-browser/pdf.mjs        reading a `page.pdf()` back
  *   check-browser/fixtures.mjs   the type of what crosses a scenario file's boundary
  *   check-browser/cases/*.mjs    the assertions — one file per surface, in `SCENARIOS` below
  */
@@ -76,10 +75,10 @@ import { runTrash } from './check-browser/cases/trash.mjs';
  * @type {Array<{ name: string, run: (f: import('./check-browser/fixtures.mjs').Fixtures) => Promise<void>, checks: number | null, needs?: string[] }>}
  */
 const SCENARIOS = [
-  { name: 'seasons', run: runSeasons, checks: 21 },
+  { name: 'seasons', run: runSeasons, checks: 17 },
   { name: 'tasks', run: runTasks, checks: 7 },
   { name: 'records', run: runRecords, checks: 37 },
-  { name: 'render', run: runRender, checks: 194 },
+  { name: 'render', run: runRender, checks: 158 },
   { name: 'settings', run: runSettings, checks: 59 },
   { name: 'keyboard', run: runKeyboard, checks: 35 },
   { name: 'electron', run: runElectron, checks: 41 },
@@ -94,7 +93,7 @@ const SCENARIOS = [
   { name: 'routes', run: runRoutes, checks: 10 },
   { name: 'tree', run: runTree, checks: 27 },
   { name: 'grid', run: runGrid, checks: 37 },
-  { name: 'templates', run: runTemplates, checks: 27 },
+  { name: 'templates', run: runTemplates, checks: 26 },
   { name: 'moves', run: runMoves, checks: 30 },
   { name: 'transfer', run: runTransfer, checks: 59 },
   { name: 'trash', run: runTrash, checks: 21 },
@@ -203,58 +202,6 @@ async function cloneSeason(what) {
   return season;
 }
 
-/**
- * How many tasks the first status group starts with, and the lengths case N2 tries around it —
- * symmetric, because the page boundary can drift either way (a Chromium metric, a line of sheet
- * chrome). Nearest first, so the normal run stops at 0.
- */
-const PAGE_BREAK_FIRST = 56;
-const PAGE_BREAK_TRIES = [0, 1, -1, 2, -2, 3, -3];
-
-/**
- * The Projekt sheet's page-break fixture: one Projekt page under the root whose open tasks fall
- * into two status groups, the first sized so the second group's header lands on a page boundary.
- * Built over the API into an empty season, not into `demo.ts`: the geometry must be predictable —
- * nothing that wraps, and every line height an explicit Tailwind value, so a tuned count survives
- * CI fonts. The page carries **no status**, or its pill would share the colour the case finds the
- * „In Progress" heading by.
- */
-async function fillPageBreakFixture(seasonId) {
-  const q = scoped(seasonId);
-  // Never the literals: headings, colours and values are the Status column's options.
-  const columns = await api(q('/custom-columns'));
-  const status = columns.find((c) => c.kind === 'builtin' && c.key === 'status');
-  const open = JSON.parse(status?.options ?? '[]').filter((o) => !o.done);
-  if (open.length < 2) throw new Error(`Statusspalte hat keine zwei offenen Optionen: ${status?.options}`);
-  const projekt = (await api(q('/types'))).find?.((t) => t.key === 'projekt');
-  const root = (await api(q('/pages'))).find?.((p) => p.parent_id === null);
-  if (!projekt || !root) throw new Error('Druck-Saison: Typ „projekt“ oder Wurzelseite fehlt');
-
-  const page = (
-    await send('POST', q('/pages'), { type_id: projekt.id, parent_id: root.id, name: 'Seitenumbruch', code: 'DB1', color: '#0b5fe9' })
-  ).body;
-  const add = (title, value) => send('POST', q('/tasks'), { page_id: page.id, title, status: value });
-  /** @type {number[]} */
-  const firstGroup = [];
-  for (let i = 0; i < PAGE_BREAK_FIRST; i++) {
-    firstGroup.push((await add(`Aufgabe ${String(i + 1).padStart(2, '0')}`, open[0].value)).body.id);
-  }
-  // The group under test is small: a header stranded above six rows is the shape the customer met.
-  for (let i = 0; i < 6; i++) await add(`Nachlauf ${i + 1}`, open[1].value);
-
-  /** Take the first group to exactly `n` rows; shrinking is a soft delete, as the sheet filters. */
-  const resize = async (n) => {
-    while (firstGroup.length > n) {
-      await send('DELETE', q(`/tasks/${firstGroup.pop()}`));
-    }
-    while (firstGroup.length < n) {
-      firstGroup.push((await add(`Aufgabe ${String(firstGroup.length + 1).padStart(2, '0')}`, open[0].value)).body.id);
-    }
-    return firstGroup.length;
-  };
-  return { seasonId, page, resize };
-}
-
 try {
   const { browser: chrome, context } = await launch();
   browser = chrome;
@@ -266,12 +213,8 @@ try {
   // I and J: the delete and the reorder.
   const trash = await cloneSeason('Löschen');
   const sorted = await cloneSeason('Reihenfolge');
-  // N: prints demo rows with one changed (page 1 loses its status pill).
-  const sheets = await cloneSeason('Bögen');
   // L2 (#175): disposable — its deletes are never undone.
   const menuToast = await cloneSeason('Menü-Toast');
-  // N2: **not** a clone — a task list of a tuned length (`fillPageBreakFixture`).
-  const printed = await emptySeason('Druck');
   // O–R3 rewrite settings, from the seeded values.
   const config = await cloneSeason('Einstellungen');
   // X–Z write in the subtask tree. W writes nothing.
@@ -296,7 +239,6 @@ try {
   // BO–BR: two clones, so a transfer finds every id on both sides.
   const quelle = await cloneSeason('Quelle');
   const ziel = await cloneSeason('Ziel');
-  const pageBreak = await fillPageBreakFixture(printed.id);
 
   /**
    * Everything that crosses a scenario file's boundary. Handed only *forwards*: the prologue's
@@ -312,14 +254,10 @@ try {
     heldRoutes,
     cloneSeason,
     emptySeason,
-    PAGE_BREAK_FIRST,
-    PAGE_BREAK_TRIES,
     data,
     trash,
     sorted,
-    sheets,
     menuToast,
-    printed,
     config,
     subtree,
     toolbox,
@@ -334,7 +272,6 @@ try {
     trashSeason,
     quelle,
     ziel,
-    pageBreak,
   };
 
   /** What each file asserted, for the summary — and for writing its `checks` line. */

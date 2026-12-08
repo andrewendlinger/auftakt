@@ -259,12 +259,11 @@ try {
     const patched = await api('PATCH', `/pages/${artist.id}`, { notes: 'x' });
     check('updated_at is stamped on the local day (CCL-05)', patched.updated_at.slice(0, 10) === localDay(), patched.updated_at);
 
-    // erledigt_am (SDL-07) — and the export renders exactly this slice
+    // erledigt_am (SDL-07)
     const task = await api('POST', '/tasks', { title: 'TZ-Aufgabe', page_id: artist.id });
     const done = await api('PATCH', `/tasks/${task.id}`, { status: doneValue });
     check('erledigt_am is the space format (SRV-08/SDB-07)', SPACE_STAMP.test(done.erledigt_am), done.erledigt_am);
     check('erledigt_am lands on the local calendar day (SDL-07)', done.erledigt_am.slice(0, 10) === localDay(), done.erledigt_am);
-    check('the .xlsx "Erledigt am" slice agrees', done.erledigt_am.slice(0, 10) === localDay());
 
     // The other way into the done status: retiring a status reassigns its tasks in one UPDATE,
     // which stamps erledigt_am in SQL rather than through localStamp(). Compared to the wall clock,
