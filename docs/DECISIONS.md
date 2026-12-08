@@ -1279,8 +1279,10 @@ that is 3.6 + 432.9 + 167 ms — about 600 ms, a fifth of the envelope, with no 
 is the right trade, because those frames are structurally expensive and judging them aborts
 healthy runs, but it should not be described as „one extra frame".
 
-**Every boot now files a report, because the first field stutter was unfalsifiable.** The first
-launch after a local install visibly hitched once — and left nothing to read: `data-boot` and
+**Every boot now files a report, because the first field stutter was unfalsifiable.** (A possible
+cause, and why no cleared-cache launch ever reproduced it: „The first start under a new Chromium
+compiles the GPU's shaders mid-gesture", 2026-12-08.) The first launch after a local install
+visibly hitched once — and left nothing to read: `data-boot` and
 `data-abort` die with the overlay node, so there was no way to tell whether the watchdog had
 aborted, whether the gesture had played at all, or which frame was late. The overlay now folds
 what the watchdog measured into a small JSON report in its single exit path — outcome, the door
@@ -2926,6 +2928,67 @@ never the benefit.
 `check-browser.mjs`'s and `check-backup.mjs`'s, left as copies on purpose and named at the foot of
 the file: a `scripts/lib/` extraction should move all four gates at once, and one gate importing
 another's internals would make this one fail for reasons that have nothing to do with the gesture.
+
+---
+
+## The first start under a new Chromium compiles the GPU's shaders mid-gesture, and is accepted (2026-12-08)
+
+The first start after updating 0.12.0 → 0.13.0 on Andre's Mac aborted (`cross / abort:hitch`,
+exempt head frames of 754 and 1050 ms, then a judged 74.9 ms), the second played with a 191.7 ms
+tail hitch, the third was clean. Three one-time things coincided on that start — the v1→v2
+conversion, the „Was ist neu" card, cold caches — and the cause is none of the app's own.
+
+**It is macOS's Metal shader cache.** The GPU process compiles a pipeline the first time
+something is drawn with it, and macOS caches the result per helper bundle id in
+`$(getconf DARWIN_USER_CACHE_DIR)com.auftakt.app.helper/` — outside userData. A new Chromium
+brings new shaders, so that cache is cold on its first start; this update also moved the GPU
+process from `Auftakt Helper (GPU).app` to `Auftakt Helper.app` (Electron 43 → 45), so the cache
+was not stale but empty. The gesture is the first thing that draws: its compiles land in its own
+head frames while the clocks run on, more land mid-swing, and the watchdog aborts — correctly —
+into the freeze-and-fade.
+
+The rates — packaged 0.13.0, a fresh `--user-data-dir` per launch, variants interleaved, Andre's
+0.12.0 data as the fixture:
+
+| launch | Metal cache warm | Metal cache emptied first |
+|---|---|---|
+| conversion + card + stale 0.12.0 Chromium caches | 4/4 `play/done` | 3/3 `abort:hitch` |
+| card only | 4/4 `play/done` | 3/3 `abort:hitch` |
+| conversion only | 4/4 `play/done` (one 200 ms tail) | — |
+| stale Chromium caches only | 4/4 `play/done` | 3/3 `abort:hitch` |
+| none of them | 4/4 `play/done` | 5/5 `abort:hitch` |
+
+Emptied, the head stalled 0.6–1.75 s on every launch while `MTLCompilerService` burned ~2.3 s
+of CPU; on the launch after, ~0.1 s. The conversion runs inside `startServer`, before the window
+loads anything, and costs ~30–50 ms of cream. Chromium's own caches in userData
+(`GraphiteDawnCache`, `GPUPersistentCache`) decide nothing here: stale ones played clean, warm
+ones aborted beside an emptied Metal cache.
+
+**Skipping the gesture on a predicted-cold start was measured not to help.** Metal compiles only
+what is drawn. A cold start that drew the app but not the gesture (reduced motion) left the
+gesture's shaders cold: the next start aborted 3/3 and the one after hitched in its tail 3/3. A
+skip moves the stutter one start later.
+
+**The coldest launch PR #35 could produce was never cold.** The first field hitch was closed
+without a mitigation on 2026-08-11 because that launch played smoothly — but
+`scripts/clear-boot-caches.mjs` only ever cleared userData. It now knows Electron 45's renamed
+caches and empties the Metal cache behind `--os-metal`; the recipe is in `docs/VERIFYING.md`.
+
+**The decision: accept it.** Once per Chromium change — every Electron major, and presumably a
+Mac's first install — start 1 falls back to the designed freeze-and-fade and start 2 may hitch,
+in its tail or with a later abort; from start 3 the gesture plays. Who sees it depends on the
+Chromium a customer comes from: 0.12.2 already shipped Electron 45.5 (Chrome 156.0.8078.109),
+0.13.0 ships 45.6.1 (…129), and whether a patch step keeps the cache warm is not measured.
+
+**Parked: warming the shaders behind the cream.** On a predicted-cold start (main compares
+`process.versions.chrome` with a marker in userData), skip the gesture and draw it imperceptibly
+during the static hold — visibly to the compositor, since occluded content is never rastered —
+so the compiles land where nothing moves, then cross-fade. The only shape that could make starts
+1 and 2 clean. Its costs: ~1.5–2.5 s more cream on that start, a tax on a slow start against
+this line's own rule; it reopens WP-61's declined raster pre-warm in a cold-only form; and it is
+unproven that a near-invisible draw compiles the same pipelines — opacity changes the blend
+state, and the reveal's composite needs warming too. A measurement round on a packaged build
+comes before any design call.
 
 ---
 

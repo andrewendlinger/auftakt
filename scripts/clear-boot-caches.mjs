@@ -18,13 +18,19 @@
  * corruption hazard, and a running dev server means the measurement would be wrong anyway
  * (docs/VERIFYING.md, "A running dev server hijacks a packaged app").
  *
- * Honesty note: this reproduces cold Chromium/V8 state. It does not reproduce macOS
- * Gatekeeper's first-open assessment of a freshly quarantined bundle — re-installing from
- * the .dmg is the faithful (heavier) repro when the cache-cold run comes up clean.
+ * On macOS the userData caches do not decide a cold start: the GPU process's compiled shaders
+ * live in macOS's Metal cache, outside userData, and with that cache warm a launch plays
+ * clean however empty userData is (docs/DECISIONS.md „The first start under a new Chromium
+ * compiles the GPU's shaders mid-gesture"). `--os-metal` empties it too. Opt-in, because it
+ * is keyed by bundle id and therefore shared with the installed app and every local build.
  *
- *   node scripts/clear-boot-caches.mjs [profil-verzeichnis]
+ * Gatekeeper's first-open assessment of a freshly quarantined bundle is not reproduced —
+ * re-installing from the .dmg is the faithful (heavier) repro for that.
+ *
+ *   node scripts/clear-boot-caches.mjs [--os-metal] [--dry-run] [profil-verzeichnis]
  */
-import { existsSync, rmSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, readdirSync, rmSync } from 'node:fs';
 import net from 'node:net';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -33,12 +39,52 @@ const CACHE_DIRS = [
   'Cache', // HTTP disk cache — the asset bytes themselves
   'Code Cache', // renderer V8 code cache — the warm half of the immutable-/assets/ optimisation
   'GPUCache',
-  'DawnGraphiteCache', // Metal shader caches — likely the largest share of first-run raster jank
+  'DawnGraphiteCache', // the Dawn/Graphite caches up to Electron 43 …
   'DawnWebGPUCache',
+  'GraphiteDawnCache', // … and their Electron 45 name
+  'GPUPersistentCache', // new with Electron 45
   'Shared Dictionary',
   'blob_storage',
   'v8-cache', // enableCompileCache dir — the main process's server-bundle compile (main.ts)
 ];
+
+/**
+ * Whose Metal cache `--os-metal` empties: the helper that hosts the GPU process. That moved from
+ * the `(GPU)` helper to the plain one between Electron 43 and 45, so both are listed. Must match
+ * electron-builder.yml's appId.
+ */
+const GPU_HELPER_IDS = ['com.auftakt.app.helper', 'com.auftakt.app.helper.GPU'];
+/** Metal's per-app cache folders. Emptied, not removed — the state the rates were measured in. */
+const METAL_DIRS = ['com.apple.metal', 'com.apple.metalfe', 'com.apple.gpuarchiver'];
+
+const USAGE = `Aufruf: node scripts/clear-boot-caches.mjs [--os-metal] [--dry-run] [profil-verzeichnis]
+
+  profil-verzeichnis  userData eines Starts mit --user-data-dir=… (Standard: die installierte App)
+  --os-metal          macOS: zusätzlich den Metal-Shader-Cache der GPU-Hilfsprozesse leeren.
+                      Erst damit ist ein Start auf macOS wirklich kalt. Der Cache liegt außerhalb
+                      von userData und gilt pro Bundle-ID — er betrifft auch die installierte App
+                      und jeden lokalen Build: deren nächster Start ist ebenfalls kalt.
+  --dry-run, -n       nur auflisten, nichts löschen
+  --help, -h          diese Hilfe`;
+
+const args = process.argv.slice(2);
+const flags = new Set(args.filter((a) => a.startsWith('-')));
+const known = new Set(['--os-metal', '--dry-run', '-n', '--help', '-h']);
+const unknown = [...flags].filter((f) => !known.has(f));
+if (unknown.length > 0) {
+  console.error(`Unbekannte Option: ${unknown.join(' ')}\n\n${USAGE}`);
+  process.exit(2);
+}
+if (flags.has('--help') || flags.has('-h')) {
+  console.log(USAGE);
+  process.exit(0);
+}
+const dryRun = flags.has('--dry-run') || flags.has('-n');
+const osMetal = flags.has('--os-metal');
+if (osMetal && process.platform !== 'darwin') {
+  console.error('--os-metal gibt es nur auf macOS.');
+  process.exit(2);
+}
 
 function userDataDir() {
   switch (process.platform) {
@@ -64,8 +110,9 @@ function portAnswers(port) {
   });
 }
 
+// A dry run deletes nothing, so neither hazard the refusal guards against applies.
 const port = Number(process.env.AUFTAKT_PORT) || 4317;
-if (await portAnswers(port)) {
+if (!dryRun && (await portAnswers(port))) {
   console.error(
     `Etwas antwortet auf :${port} — Auftakt oder ein Dev-Server läuft noch.\n` +
       'App beenden und Dev-Server stoppen (lsof -ti tcp:4317 -ti tcp:5317 | xargs kill), dann erneut.',
@@ -76,22 +123,39 @@ if (await portAnswers(port)) {
 // An explicit profile path overrides the installed app's userData — a packaged app started with
 // `--user-data-dir=…` keeps its caches there, and that profile deserves the same allowlist rather
 // than a second copy of it somewhere else.
-const dir = process.argv[2] ?? userDataDir();
+const dir = args.find((a) => !a.startsWith('-')) ?? userDataDir();
 if (!existsSync(dir)) {
   console.error(`Kein userData-Verzeichnis unter ${dir} — war die App je installiert und gestartet?`);
   process.exit(1);
 }
 
-let cleared = 0;
+// One list for both modes, so a dry run shows exactly what a real run deletes.
+/** @type {{ label: string, paths: string[] }[]} */
+const targets = [];
 for (const name of CACHE_DIRS) {
   const target = join(dir, name);
-  if (!existsSync(target)) continue;
-  rmSync(target, { recursive: true, force: true });
-  console.log(`gelöscht: ${name}`);
-  cleared += 1;
+  if (existsSync(target)) targets.push({ label: name, paths: [target] });
 }
-console.log(
-  cleared > 0
-    ? `${cleared} Cache-Verzeichnis(se) entfernt — der nächste Start ist wieder ein Erststart.`
-    : 'Nichts zu löschen — die Caches waren schon leer.',
-);
+if (osMetal) {
+  const cacheRoot = execFileSync('getconf', ['DARWIN_USER_CACHE_DIR'], { encoding: 'utf8' }).trim();
+  for (const id of GPU_HELPER_IDS) {
+    for (const name of METAL_DIRS) {
+      const target = join(cacheRoot, id, name);
+      if (!existsSync(target)) continue;
+      const entries = readdirSync(target).map((e) => join(target, e));
+      if (entries.length > 0) targets.push({ label: `${target} (Inhalt)`, paths: entries });
+    }
+  }
+}
+
+for (const { label, paths } of targets) {
+  if (!dryRun) for (const p of paths) rmSync(p, { recursive: true, force: true });
+  console.log(`${dryRun ? 'würde löschen' : 'gelöscht'}: ${label}`);
+}
+if (targets.length === 0) console.log('Nichts zu löschen — die Caches waren schon leer.');
+else if (!dryRun) console.log(`${targets.length} Cache-Verzeichnis(se) geleert.`);
+if (osMetal) {
+  console.log('Der Metal-Cache gilt pro Bundle-ID: auch der nächste Start der installierten App ist kalt.');
+} else if (process.platform === 'darwin') {
+  console.log('Hinweis: Der Metal-Shader-Cache bleibt warm — ohne --os-metal ist das auf macOS kein echter Erststart.');
+}

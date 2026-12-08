@@ -396,15 +396,32 @@ verified by hand, and the gate itself is written from this list.
   Auftakt` drops environment variables, so launch the binary directly —
   `AUFTAKT_BOOT_TRACE=1 /Applications/Auftakt.app/Contents/MacOS/Auftakt` — and tracing has
   overhead of its own, so a traced run *attributes* a stall rather than timing it honestly.
-- **Re-creating a first launch: `node scripts/clear-boot-caches.mjs`.** Deletes exactly the
-  packaged app's Chromium/V8 cache directories from userData (`Cache`, `Code Cache`, `GPUCache`,
-  the two `Dawn*Cache` shader caches, `Shared Dictionary`, `blob_storage`, `v8-cache`) —
-  allowlist-only, because the same directory holds the live database and `Local Storage`
-  (emoji-picker state, the boot report copy). It refuses while anything answers on `:4317`, so
-  quit the app and kill dev servers first (`lsof -ti tcp:4317 -ti tcp:5317 | xargs kill`). The
-  evidence pair for the boot log is one cleared+traced launch, then one warm launch. This
-  reproduces cold caches, not macOS Gatekeeper's first-open pass over a quarantined bundle —
-  re-install from the `.dmg` for the faithful worst case.
+- **Re-creating a first launch: `node scripts/clear-boot-caches.mjs --os-metal`.** Two layers,
+  and on macOS only the second decides. The script deletes the packaged app's Chromium/V8 cache
+  directories from userData (`Cache`, `Code Cache`, `GPUCache`, the Dawn/Graphite shader caches
+  under their Electron 43 and 45 names, `GPUPersistentCache`, `Shared Dictionary`,
+  `blob_storage`, `v8-cache`) — allowlist-only, because the same directory holds the live
+  database and `Local Storage` (emoji-picker state, the boot report copy). `--os-metal` also
+  empties macOS's Metal shader cache for the GPU helper, `$(getconf
+  DARWIN_USER_CACHE_DIR)com.auftakt.app.helper/` (and the older `….helper.GPU`). It lives outside
+  userData and is keyed by bundle id, so it is the installed app's cache too, and every local
+  build's: their next start is cold as well. `--dry-run` lists without deleting; a profile path
+  clears a `--user-data-dir` profile instead of the installed app's userData. It refuses while
+  anything answers on `:4317`, so quit the app and kill dev servers first (`lsof -ti tcp:4317
+  -ti tcp:5317 | xargs kill`). The evidence pair for the boot log is one cleared+traced launch,
+  then one warm launch. This reproduces cold caches, not macOS Gatekeeper's first-open pass over
+  a quarantined bundle — re-install from the `.dmg` for the faithful worst case.
+- **On macOS an empty userData is not a cold launch — the Metal cache is.** A fresh
+  `--user-data-dir` profile, or userData with every cache deleted, plays the gesture clean as
+  long as the GPU helper's Metal cache is warm; emptied, the same launch aborts every time
+  (docs/DECISIONS.md „The first start under a new Chromium compiles the GPU's shaders
+  mid-gesture"). It warms by what is drawn, not by launches: a launch that skipped or aborted
+  the gesture leaves its later frames' shaders cold, so the *next* launch hitches too — about
+  three launches to warm fully, and every cold sample needs its own `--os-metal`. To measure
+  beside the installed app, give each launch its own profile and port —
+  `open -n -a /Applications/Auftakt.app --env AUFTAKT_PORT=<n> --args --user-data-dir=<dir>`
+  (`--env` passes what plain `open -a` drops) — and end it by its PID: `osascript … quit`
+  names the app and quits the user's instance too.
 - **`document.getAnimations()` returns all twelve animations during the hold, not `[]`** — paused is
   not idle, and a paused animation with a fill is still in effect and still enumerated. What
   distinguishes the hold is `playState`: every one reads `paused` except `bootBail`, the dead man's
