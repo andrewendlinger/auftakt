@@ -4023,3 +4023,43 @@ its height.
 to its scroller's size. Under a cap the scroller's height follows the rows the hook drops, and its
 width moves with its own scrollbar, so starting over on either would never settle. Case BC2 pins the
 empty box, the neighbour moving up, the sideways resize, and the full box still capped.
+
+## The task table fits its Bereich; a row's actions unfold from its ⋯ (2026-12-08)
+
+The upgrade rehearsal found that the full-width Aufgaben Bereich was not enough. At the customer's
+1426×670 laptop window (125 %) the tile is 1074 px, and the real tables — the built-ins, one custom
+text column, comments up to ~500 characters — still needed 1091–1207. The width went to fixed
+minimums, not to content: Aufgabe 192 px, Kommentar 256, and 142 for four always-visible row
+buttons.
+
+**Text columns share what is left; everything else is as wide as its content.** Aufgabe, Kommentar
+and a custom text column have no width of their own, so the table gives them the room the other
+columns leave, and they wrap; status, priority, dates, checkboxes and selects are `w-px`. Their
+minimums came down to 144 and 192 px — not below 192 for Kommentar, because its Markdown may break
+anywhere (`.prose-md`), and narrower it split „Verwendungsnachweis" mid-word on the demo's page 10.
+`max-w-md` stays on Aufgabe and Kommentar: it is what keeps a
+500-character comment from taking all the spare width from the title, and the comment's editor and
+reading view must keep one width so a double click lands the caret where it was (WP-56). The table
+built for the gate (case L3: the built-ins with Priorität and Fällig, „Person", a 510-character
+comment) now needs 1010 px.
+
+**The row actions are a toolbar that unfolds from a ⋯ in a 32 px column, when that column is
+hovered or focused.** Three forms were weighed:
+
+- *On row hover*, the app's `HOVER_ACTIONS`. Measured in case L3, the toolbar then lies over the last
+  data column's first line wherever the pointer is on the row, and a click on the „Person" value
+  landed on „Farbe wählen". The last column is where a custom column sits, and the customer's one
+  custom column is the one they edit.
+- *An overflow menu.* It never covers anything, but ＋ and 🗑, used on every planning pass, would
+  become two clicks each, and the swatch grid would become a popover inside a menu.
+- *On hover of the ⋯ column* — chosen. A faint ⋯ shows on every row and brightens on row hover,
+  like the ⠿. The toolbar covers the end of the row only while the pointer is on the ⋯ or the
+  toolbar. The ⋯ stays at the toolbar's right end, so the pointer that opened it is on no button.
+  The order is the old one, so Tab walks ＋, ⇄, swatch and 🗑 from the last value, and focus inside
+  shows the toolbar. It stays up while its swatch or move menu is open (`aria-expanded`).
+
+**Sideways scrolling is the last resort, and it shows.** When the minimums cannot fit, for example
+with the demo's four custom columns, the table scrolls inside its Bereich as before. The side that
+hides columns now carries a shadow over the table's full height (`[data-scroll-cue]`), because an
+overlay scrollbar shows nothing at rest and a column cut at the tile's edge looked like the end of
+the table. Case L4 pins it.

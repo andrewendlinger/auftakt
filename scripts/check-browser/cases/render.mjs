@@ -1,10 +1,10 @@
 /**
- * L, L2, M, N–N5 · the two pure render assurances: the smallest window (incl. the toast/menu
+ * L–L4, M, N–N5 · the two pure render assurances: the smallest window (incl. the toast/menu
  * layer, #175), and paper — the Ein-Pager of one page and of a page with its Unterseiten.
  */
 
 import { stubElectron } from '../bridge.mjs';
-import { NARROW, PLACEHOLDER_SELECT_PX, cardWith, clickIfThere, gone, open, pin, ready, scrollSettled, shown, tile, toast, topDialog, until, windowContext } from '../browser.mjs';
+import { NARROW, PLACEHOLDER_SELECT_PX, cardWith, clickIfThere, gone, open, pin, ready, scrollSettled, shown, taskAction, tile, toast, topDialog, until, windowContext } from '../browser.mjs';
 import { UI } from '../config.mjs';
 import { painted, paintedAt, paintedTimes, printPdf, sheet, where, withoutPrintRule } from '../pdf.mjs';
 import { overflowReport, sweepWithProbe } from '../probes.mjs';
@@ -13,7 +13,7 @@ import { api, layoutOf, scoped, send } from '../stack.mjs';
 
 /** @param {import('../fixtures.mjs').Fixtures} fixtures */
 export async function runRender(fixtures) {
-  const { PAGE_BREAK_FIRST, PAGE_BREAK_TRIES, chrome, context, heldRoutes, menuToast, pageBreak, sheets } = fixtures;
+  const { PAGE_BREAK_FIRST, PAGE_BREAK_TRIES, chrome, context, emptySeason, heldRoutes, menuToast, pageBreak, sheets } = fixtures;
   // ======================================================================== L · the smallest window
   //
   // WP-55 took the window minimum from 1024×680 to 624×560 so two of them fit side by side, and
@@ -310,8 +310,7 @@ export async function runRender(fixtures) {
     const row = tp.locator('table tbody tr[data-task-id]').last();
     if (!(await shown(row, 3000))) return false;
     await row.scrollIntoViewIfNeeded().catch(() => {});
-    await row.hover().catch(() => {});
-    if (!(await clickIfThere(row.locator('button[title="Löschen"]').first()))) return false;
+    if (!(await taskAction(row, 'button[title="Löschen"]'))) return false;
     await clickIfThere(topDialog(tp).getByRole('button', { name: /^(Löschen|Nur diese Aufgabe)$/ }), 3000);
     return shown(toast(tp, /Rückgängig/), 3000);
   };
@@ -413,6 +412,171 @@ export async function runRender(fixtures) {
   );
   await tp.close();
   await tctx.close();
+
+  // ======================================================================== L3, L4 · the table in its Bereich
+  //
+  // The customer's laptop at 125 %: a 1426×670 window. With the full-width Aufgaben there the
+  // tile is 1074 px, and the real tables — the built-ins, one custom text column, comments of a
+  // few hundred characters, the row actions — still overhung it by 17–133 px. L3 is that table,
+  // built over the API so its columns are exactly those; L4 is the demo's page 1, whose four
+  // custom columns cannot fit, and asserts that the scroll this leaves is not silent.
+  console.log('\nL3, L4 · Die Aufgabentabelle in ihrem Bereich');
+  const LAPTOP = { width: 1426, height: 670 };
+  const lctx = await chrome.newContext({ reducedMotion: 'reduce', viewport: LAPTOP, deviceScaleFactor: 1.25 });
+  const wideSeason = await emptySeason('Breite');
+  const W = scoped(wideSeason.id);
+  const wideCols = await api(W('/custom-columns'));
+  for (const key of ['priority', 'due']) {
+    const col = wideCols.find?.((c) => c.kind === 'builtin' && c.key === key);
+    if (col) await send('PATCH', W(`/custom-columns/${col.id}`), { enabled: 1 });
+  }
+  const person = (await send('POST', W('/custom-columns'), { name: 'Person', type: 'text', sort_order: 100 })).body;
+  const wideRoot = (await api(W('/pages'))).find?.((p) => p.parent_id === null);
+  const wideType = (await api(W('/types'))).find?.((t) => t.key === 'projekt');
+  const widePage = (await send('POST', W('/pages'), { type_id: wideType?.id, parent_id: wideRoot?.id, name: 'Breite' })).body;
+  const LONG_COMMENT =
+    'Ablauf mit der Technik abstimmen: Aufbau ab 14 Uhr, Soundcheck um 17 Uhr, Einlass 19 Uhr. ' +
+    'Backline laut Rider prüfen, zwei Monitorwege mehr als im Vorjahr, Stromanschluss 32 A an der Bühnenseite links. ' +
+    'Catering für acht Personen ab 16 Uhr, davon zwei vegetarisch und eine Person vegan. ' +
+    'Parkplatz für den Sprinter am Bühneneingang reservieren und die Durchfahrtsgenehmigung beim Ordnungsamt beantragen, ' +
+    'die Kopie liegt im Ordner bei den Verträgen. Danach alles noch einmal mit der Produktionsleitung durchgehen.';
+  const addWide = (body) => send('POST', W('/tasks'), { page_id: widePage.id, ...body });
+  const personOf = (name) => ({ custom_values: { [String(person.id)]: name } });
+  const longRow = (await addWide({ title: 'Technischen Ablauf mit dem Haus abstimmen', comment: LONG_COMMENT, ...personOf('Anna Beispiel') })).body;
+  const parentRow = (await addWide({ title: 'Probenplan verschicken', comment: 'Bis Freitag an alle.', ...personOf('Ben') })).body;
+  await addWide({ title: 'Hotelzimmer buchen', parent_id: parentRow.id, ...personOf('Clara Musterfrau') });
+  await addWide({ title: 'Programmheft Korrektur lesen', parent_id: parentRow.id });
+
+  const lp = await open(lctx, '/');
+  await pin(lp, wideSeason.id, `/p/${widePage.id}`);
+  check(
+    'L3: die Seite mit Eingebauten, „Person“ und einem langen Kommentar hat ihre Tabelle',
+    await shown(tile(lp, 'aufgaben').locator(`tr[data-task-id="${longRow.id}"]`)),
+    `${LONG_COMMENT.length} Zeichen Kommentar`,
+  );
+  /** The table's scroller and its cues, read in one layout. */
+  const scrollerOf = (page) =>
+    tile(page, 'aufgaben').evaluate((t) => {
+      const s = /** @type {HTMLElement | null} */ (t.querySelector('div.overflow-x-auto'));
+      const cues = [...t.querySelectorAll('[data-scroll-cue]')].map((c) => c.getAttribute('data-scroll-cue'));
+      return { client: s?.clientWidth ?? 0, scroll: s?.scrollWidth ?? 0, tile: Math.round(t.getBoundingClientRect().width), cues };
+    });
+  const fit = await scrollerOf(lp);
+  check(
+    'L3: bei 1426×670 und 125 % braucht die Tabelle keinen Seitwärts-Scroll',
+    fit.client > 0 && fit.scroll <= fit.client,
+    `scrollWidth ${fit.scroll}, clientWidth ${fit.client}, Kachel ${fit.tile}`,
+  );
+  check('L3: …und zeigt darum keinen Scroll-Hinweis', fit.cues.length === 0, fit.cues.join(', '));
+
+  // The four actions, by what they are rather than by position.
+  const ACTIONS = ['button[title="Unteraufgabe hinzufügen"]', '[data-move-row]', 'button[aria-label="Farbe wählen"]', 'button[title="Löschen"]'];
+  const longTr = lp.locator(`tr[data-task-id="${longRow.id}"]`);
+  /** Each action: shown, inside the scroller and the window, and the element a click there hits. */
+  const reach = () =>
+    longTr.evaluate((tr, sels) => {
+      const scroller = tr.closest('div.overflow-x-auto');
+      const sb = scroller?.getBoundingClientRect();
+      return sels
+        .map((sel) => {
+          const el = /** @type {HTMLElement | null} */ (tr.querySelector(sel));
+          if (!el || !sb) return `${sel}: fehlt`;
+          const r = el.getBoundingClientRect();
+          const bar = el.closest('[data-row-actions]');
+          const lit = bar ? getComputedStyle(bar).opacity === '1' : false;
+          const inside = r.left >= sb.left - 0.5 && r.right <= sb.right + 0.5 && r.right <= window.innerWidth && r.bottom <= window.innerHeight;
+          const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+          const hits = !!hit && (hit === el || el.contains(hit));
+          return lit && inside && hits
+            ? ''
+            : `${sel}: ${lit ? '' : 'unsichtbar '}${inside ? '' : 'abgeschnitten '}${hits ? '' : `verdeckt von ${hit?.tagName}`}`;
+        })
+        .filter(Boolean);
+    }, ACTIONS);
+  await longTr.scrollIntoViewIfNeeded();
+  // At rest the toolbar takes nothing: the last column's value under it gets the click.
+  // A bare mouse move, not `hover()`: a toolbar in the way would fail that as a throw, not a red.
+  const personBtn = longTr.locator('td:nth-last-child(2) button');
+  const pb = await personBtn.boundingBox();
+  if (pb) await lp.mouse.move(pb.x + 3, pb.y + pb.height / 2);
+  const underBar = await personBtn.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    return [r.left + r.width / 2, r.right - 3]
+      .map((x) => document.elementFromPoint(x, r.top + r.height / 2))
+      .filter((hit) => !(hit === el || el.contains(hit)))
+      .map((hit) => `${hit?.tagName} ${hit?.getAttribute('title') ?? ''}`)
+      .join(', ');
+  });
+  check('L3: auf der letzten Spalte nimmt die Werkzeugleiste keinen Klick weg', underBar === '', underBar);
+  await longTr.locator('td:last-child').hover();
+  const byMouse = await until(reach, (r) => r.length === 0, 3000);
+  check('L3: über dem ⋯ stehen alle vier Aktionen sichtbar, ganz und klickbar', byMouse.length === 0, byMouse.join(' · '));
+
+  // The keyboard: Tab from the row's last value walks the four actions, each shown while focused.
+  await lp.mouse.move(2, 2);
+  await personBtn.focus();
+  /** @type {string[]} */
+  const walk = [];
+  for (let i = 0; i < ACTIONS.length; i++) {
+    await lp.keyboard.press('Tab');
+    walk.push(
+      await lp.evaluate((sels) => {
+        const a = /** @type {HTMLElement | null} */ (document.activeElement);
+        const at = sels.findIndex((s) => a?.matches(s));
+        const bar = a?.closest('[data-row-actions]');
+        return `${at}${bar && getComputedStyle(bar).opacity === '1' ? '' : '(unsichtbar)'}`;
+      }, ACTIONS),
+    );
+  }
+  check('L3: Tab erreicht von der letzten Spalte aus alle vier Aktionen, sichtbar und in Reihenfolge', walk.join(' ') === '0 1 2 3', walk.join(' '));
+  for (let i = 0; i < 3; i++) await lp.keyboard.press('Shift+Tab');
+  await lp.keyboard.press('Enter');
+  const subComposer = lp.locator('input[placeholder^="Neue Unteraufgabe"]');
+  check('L3: …und Enter auf „Unteraufgabe hinzufügen“ öffnet das Eingabefeld', await shown(subComposer, 3000));
+  await lp.keyboard.press('Escape');
+  await gone(subComposer);
+  await lp.close();
+
+  // L4 · four custom columns cannot fit 1074 px. Asserted: that this really is the overflow case;
+  // that the hidden side carries a cue over the scroller's full height and the other side none;
+  // and that scrolled to the end the cues swap and the last column and the ⋯ are wholly inside the
+  // scroller — nothing is cut off at either end.
+  const many = await open(lctx, '/p/1');
+  await shown(tile(many, 'aufgaben').locator('tr[data-task-id]'));
+  const atStart = await scrollerOf(many);
+  check(
+    'L4: Seite 1 mit vier eigenen Spalten passt bei 1426×670 nicht — der Fall ist echt',
+    atStart.scroll > atStart.client + 20,
+    `scrollWidth ${atStart.scroll}, clientWidth ${atStart.client}`,
+  );
+  check('L4: am Anfang zeigt nur die rechte Kante einen Scroll-Hinweis', atStart.cues.join() === 'right', atStart.cues.join(', ') || 'keiner');
+  const cueBox = await tile(many, 'aufgaben').evaluate((t) => {
+    const s = t.querySelector('div.overflow-x-auto')?.getBoundingClientRect();
+    const c = t.querySelector('[data-scroll-cue="right"]');
+    const r = c?.getBoundingClientRect();
+    if (!s || !r || !c) return 'fehlt';
+    const painted = getComputedStyle(c).backgroundImage.includes('gradient');
+    return Math.abs(r.right - s.right) <= 1 && Math.abs(r.height - s.height) <= 1 && r.width >= 16 && painted
+      ? ''
+      : `Hinweis ${Math.round(r.left)}–${Math.round(r.right)} × ${Math.round(r.height)}, Scroller bis ${Math.round(s.right)} × ${Math.round(s.height)}, Verlauf ${painted}`;
+  });
+  check('L4: …als Schatten über die ganze Höhe der Tabelle', cueBox === '', cueBox);
+  await tile(many, 'aufgaben').locator('div.overflow-x-auto').evaluate((s) => (s.scrollLeft = s.scrollWidth));
+  const atEnd = await until(() => scrollerOf(many), (r) => r.cues.join() === 'left', 3000);
+  check('L4: ans Ende gescrollt wechselt der Hinweis an die linke Kante', atEnd.cues.join() === 'left', atEnd.cues.join(', ') || 'keiner');
+  const endCut = await tile(many, 'aufgaben').evaluate((t) => {
+    const s = t.querySelector('div.overflow-x-auto')?.getBoundingClientRect();
+    const ths = t.querySelectorAll('thead th');
+    const last = ths[ths.length - 2]?.getBoundingClientRect();
+    const more = t.querySelector('tr[data-task-id] td:last-child > span')?.getBoundingClientRect();
+    if (!s || !last || !more) return 'fehlt';
+    return last.right <= s.right + 0.5 && more.right <= s.right + 0.5
+      ? ''
+      : `letzte Spalte bis ${Math.round(last.right)}, ⋯ bis ${Math.round(more.right)}, Scroller bis ${Math.round(s.right)}`;
+  });
+  check('L4: …und die letzte Spalte und das ⋯ stehen dann ganz im Bild', endCut === '', endCut);
+  await many.close();
+  await lctx.close();
 
   // ======================================================================== M · a done row
   //

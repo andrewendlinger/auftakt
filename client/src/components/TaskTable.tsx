@@ -2,6 +2,7 @@ import {
   createContext,
   useCallback,
   useContext,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -35,7 +36,7 @@ import { Markdown } from './Markdown';
 import { caretPointIn, RichTextEditor, type CaretPoint } from './RichTextEditor';
 import { ColorSwatchPicker } from './ColorSwatchPicker';
 import { CHILD_BAND, TREE, TreeGutterCell, spineColorFor } from './TaskTreeGutter';
-import { PlusIcon, TrashIcon } from './icons';
+import { MoreIcon, PlusIcon, TrashIcon } from './icons';
 import type { ItemMoveRequest } from './page/arrangeCtx';
 import { PillSelect } from './PillSelect';
 import { InlineInput } from './InlineInput';
@@ -121,6 +122,62 @@ interface TaskColumn {
   id: string;
   header: string;
   cell: ComponentType<TaskCellProps>;
+  fit: ColumnFit;
+}
+
+/**
+ * How a column takes width. `text` columns have no width of their own, so the table gives them
+ * what the others leave and they wrap; every other column is `w-px`, i.e. as wide as its content.
+ */
+type ColumnFit = 'text' | 'compact' | 'actions';
+
+const fitOf = (col: CustomColumn): ColumnFit =>
+  col.type === 'title' || col.type === 'comment' || col.type === 'text' ? 'text' : 'compact';
+
+const TH_FIT: Record<ColumnFit, string> = { text: 'px-3', compact: 'w-px px-3', actions: 'w-px px-1' };
+const TD_FIT: Record<ColumnFit, string> = {
+  text: 'px-3 py-2',
+  compact: 'px-3 py-2',
+  // `relative`: the anchor of the row's action toolbar (`ROW_ACTIONS`).
+  actions: 'group/actions relative px-1 py-2',
+};
+
+/**
+ * The row's actions as a toolbar unfolding leftwards from the ⋯ in the narrow last column — on
+ * hover of that column, on keyboard focus inside it, and while one of its popovers is open.
+ * Not on row hover: there it would cover the last data column's first line wherever the pointer
+ * is on the row. `pointer-events-none` until shown, so it never takes a click meant for that cell.
+ */
+const ROW_ACTIONS =
+  'pointer-events-none absolute right-1 top-2 flex items-center gap-0.5 rounded-lg bg-white/95 opacity-0 shadow-sm ring-1 ring-black/5 transition group-hover/actions:pointer-events-auto group-hover/actions:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100 has-[[aria-expanded=true]]:pointer-events-auto has-[[aria-expanded=true]]:opacity-100';
+
+/**
+ * Which edges of the table's scroller hide columns. Sideways scrolling is the last resort (many
+ * custom columns), and an overlay scrollbar shows nothing at rest — so the hidden side gets a shadow.
+ */
+function useScrollEdges() {
+  const ref = useRef<HTMLDivElement>(null);
+  const [edges, setEdges] = useState({ left: false, right: false });
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const read = () => {
+      const left = el.scrollLeft > 1;
+      const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
+      setEdges((e) => (e.left === left && e.right === right ? e : { left, right }));
+    };
+    read();
+    el.addEventListener('scroll', read, { passive: true });
+    // The scroller for its own width, its content for the table's.
+    const ro = new ResizeObserver(read);
+    ro.observe(el);
+    if (el.firstElementChild) ro.observe(el.firstElementChild);
+    return () => {
+      el.removeEventListener('scroll', read);
+      ro.disconnect();
+    };
+  }, []);
+  return { ref, edges };
 }
 
 /**
@@ -557,11 +614,13 @@ export function TaskTable({
         id: colId(col),
         header: col.icon ? `${col.icon} ${col.name}` : col.name,
         cell: DataCell,
+        fit: fitOf(col),
       });
     }
-    cols.push({ id: 'actions', header: '', cell: ActionsCell });
+    cols.push({ id: 'actions', header: '', cell: ActionsCell, fit: 'actions' });
     return cols;
   }, [visibleCols]);
+  const scroll = useScrollEdges();
 
   const cellApi: TaskTableApi = {
     colById,
@@ -632,7 +691,8 @@ export function TaskTable({
   return (
     <TaskTableCtx.Provider value={cellApi}>
     {/* No card of its own: the Bereich around it is the card. */}
-    <div className="overflow-x-auto">
+    <div className="relative">
+    <div ref={scroll.ref} className="overflow-x-auto">
       {/* `min-w-min` = min-width: min-content, which is the table's own minimum — so the add row
           above it stretches to the width the table actually took instead of stopping at the
           container's edge, and scrolling right no longer leaves „Neue Aufgabe" and its bottom
@@ -654,12 +714,12 @@ export function TaskTable({
             <tr className="border-b border-neutral-100 text-left text-xs uppercase tracking-wide text-neutral-400">
               {/* Gutter header. Rendered outside the map so it carries no sort handler. */}
               <th className="p-0" style={{ width: TREE.width, minWidth: TREE.width }} aria-hidden />
-              {columns.map(({ id, header }) => {
+              {columns.map(({ id, header, fit }) => {
                 const active = sort?.id === id;
                 return (
                   <th
                     key={id}
-                    className={`px-3 py-2 font-semibold ${sortableIds.has(id) ? 'cursor-pointer select-none hover:text-neutral-600' : ''}`}
+                    className={`${TH_FIT[fit]} py-2 font-semibold ${sortableIds.has(id) ? 'cursor-pointer select-none hover:text-neutral-600' : ''}`}
                     title={sortableIds.has(id) ? 'Sortieren: aufsteigend → absteigend → Standard' : undefined}
                     onClick={() => toggleSort(id)}
                   >
@@ -755,8 +815,8 @@ export function TaskTable({
                           )
                         }
                       />
-                      {columns.map(({ id, cell: Cell }) => (
-                        <td key={id} className="px-3 py-2">
+                      {columns.map(({ id, cell: Cell, fit }) => (
+                        <td key={id} className={TD_FIT[fit]}>
                           <Cell row={row} columnId={id} />
                         </td>
                       ))}
@@ -840,6 +900,21 @@ export function TaskTable({
         </Modal>
       )}
     </div>
+    {scroll.edges.left && (
+      <div
+        data-scroll-cue="left"
+        aria-hidden
+        className="pointer-events-none absolute inset-y-0 left-0 w-8 bg-linear-to-r from-black/20 to-transparent"
+      />
+    )}
+    {scroll.edges.right && (
+      <div
+        data-scroll-cue="right"
+        aria-hidden
+        className="pointer-events-none absolute inset-y-0 right-0 w-8 bg-linear-to-l from-black/20 to-transparent"
+      />
+    )}
+    </div>
     </TaskTableCtx.Provider>
   );
 }
@@ -908,38 +983,53 @@ function DataCell({ row, columnId }: TaskCellProps) {
   );
 }
 
-/** Trailing row actions: add subtask, move, colour, to another season, delete. */
+/**
+ * Trailing row actions: add subtask, move, colour, delete — a ⋯ at rest, the toolbar on demand
+ * (`ROW_ACTIONS`; docs/DECISIONS.md „The task table fits its Bereich").
+ */
 function ActionsCell({ row }: TaskCellProps) {
   const api = useTaskTableApi();
   const task = row.original;
+  const more = <MoreIcon className="h-4 w-4" />;
   return (
-    <div className="flex items-center justify-end gap-0.5">
-      {/* Subtasks are one level deep, so only a task that is not itself a subtask can get one.
-          The test is `parent_id`, not `row.depth === 0`: depth is a *render position*, and
-          `topLevel` promotes orphans — subtasks whose parent is soft-deleted or archived — to
-          depth 0, so the depth test offered this button on exactly the rows that must not become
-          parents. Restore the parent from „Archiv" afterwards and the list holds a three-level
-          tree the table was never built to render (TTU-15).
-          Kept persistently visible (like the trash icon) so the feature is discoverable. */}
-      {task.parent_id == null && (
-        <IconButton
-          size="sm"
-          title="Unteraufgabe hinzufügen"
-          aria-label="Unteraufgabe hinzufügen"
-          onClick={() => api.startSubtask(task.id)}
-        >
-          <PlusIcon className="h-4 w-4" />
+    <>
+      <span
+        aria-hidden
+        className="flex h-7 w-6 items-center justify-center text-neutral-400 opacity-40 transition-opacity group-hover:opacity-100"
+      >
+        {more}
+      </span>
+      <div data-row-actions className={ROW_ACTIONS}>
+        {/* Subtasks are one level deep, so only a task that is not itself a subtask can get one.
+            The test is `parent_id`, not `row.depth === 0`: depth is a *render position*, and
+            `topLevel` promotes orphans — subtasks whose parent is soft-deleted or archived — to
+            depth 0, so the depth test offered this button on exactly the rows that must not become
+            parents. Restore the parent from „Archiv" afterwards and the list holds a three-level
+            tree the table was never built to render (TTU-15). */}
+        {task.parent_id == null && (
+          <IconButton
+            size="sm"
+            title="Unteraufgabe hinzufügen"
+            aria-label="Unteraufgabe hinzufügen"
+            onClick={() => api.startSubtask(task.id)}
+          >
+            <PlusIcon className="h-4 w-4" />
+          </IconButton>
+        )}
+        <RowMoveButton dense req={api.moveRequest(task)} />
+        <ColorSwatchPicker
+          value={task.color}
+          onChange={(color) => api.commit(task, { color }, 'Farbänderung')}
+        />
+        <IconButton variant="danger" size="sm" title="Löschen" onClick={() => api.requestDelete(task)}>
+          <TrashIcon className="h-4 w-4" />
         </IconButton>
-      )}
-      <RowMoveButton dense req={api.moveRequest(task)} />
-      <ColorSwatchPicker
-        value={task.color}
-        onChange={(color) => api.commit(task, { color }, 'Farbänderung')}
-      />
-      <IconButton variant="danger" size="sm" title="Löschen" onClick={() => api.requestDelete(task)}>
-        <TrashIcon className="h-4 w-4" />
-      </IconButton>
-    </div>
+        {/* Where the resting ⋯ is, so the pointer that opened the toolbar is on no button. */}
+        <span aria-hidden className="flex h-7 w-6 items-center justify-center text-neutral-400">
+          {more}
+        </span>
+      </div>
+    </>
   );
 }
 
@@ -1048,13 +1138,13 @@ function TitleCell({
         onCommit={onCommit}
         onDone={() => setEditing(false)}
         errorMessage="Der Titel konnte nicht gespeichert werden."
-        className={`w-full min-w-48 ${INLINE_INPUT}`}
+        className={`w-full min-w-36 ${INLINE_INPUT}`}
       />
     );
   }
   const title = (
     <button
-      className={`min-w-48 max-w-md text-left ${
+      className={`min-w-36 max-w-md text-left ${
         done ? DONE_STRUCK : isChild ? 'text-neutral-600' : 'font-medium text-neutral-800'
       }`}
       onClick={() => setEditing(true)}
@@ -1153,7 +1243,7 @@ function CommentCell({
         // `max-w-md` and the padding are the reading view's, not decoration: the caret is resolved
         // from the click after this mounts, so a different width would wrap the text elsewhere and
         // a different padding would move it (WP-56).
-        className={`min-h-24 w-full max-w-md min-w-64 ${INLINE_INPUT}`}
+        className={`min-h-24 w-full max-w-md min-w-48 ${INLINE_INPUT}`}
         onBlur={() => {
           setEditing(false);
           if (next() !== (task.comment ?? null)) onCommit(next());
@@ -1182,7 +1272,7 @@ function CommentCell({
   }
   const long = task.comment.length > 140;
   return (
-    <div className="max-w-md min-w-64">
+    <div className="max-w-md min-w-48">
       {/* The strike goes on the wrapper, not on the rendered nodes: text-decoration *does*
           propagate into in-flow block descendants, which is what Markdown produces (p, li,
           blockquote), so one class covers a whole comment however it is formatted. The grey
@@ -1274,7 +1364,7 @@ function EditableTextCell({
         onCommit={onCommit}
         onDone={() => setEditing(false)}
         errorMessage="Die Änderung konnte nicht gespeichert werden."
-        className={`w-40 ${INLINE_INPUT}`}
+        className={`w-full min-w-24 ${INLINE_INPUT}`}
       />
     );
   }

@@ -237,11 +237,11 @@ export function RowMoveButton({ req, dense }: { req: ItemMoveRequest; dense?: bo
   return (
     <>
       {dense ? (
-        <IconButton size="sm" title={title} aria-label={title} aria-haspopup={others ? 'menu' : undefined} data-move-row onClick={onClick}>
+        <IconButton size="sm" title={title} aria-label={title} aria-haspopup={others ? 'menu' : undefined} aria-expanded={others ? !!anchor : undefined} data-move-row onClick={onClick}>
           {icon}
         </IconButton>
       ) : (
-        <Btn variant="ghost" title={title} aria-label={title} aria-haspopup={others ? 'menu' : undefined} data-move-row onClick={onClick}>
+        <Btn variant="ghost" title={title} aria-label={title} aria-haspopup={others ? 'menu' : undefined} aria-expanded={others ? !!anchor : undefined} data-move-row onClick={onClick}>
           {icon}
         </Btn>
       )}
