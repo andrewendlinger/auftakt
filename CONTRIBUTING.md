@@ -212,8 +212,8 @@ or a refactor would move, resize, hide or reorder a Bereich on pages that alread
 template or a saved layout, or change a column order or a sort rule under the user, raise it
 before the work — naming the Bereiche and what the user will see on their next start — never as
 one line inside a longer plan. Two mechanisms make it easy to miss: a page whose `layout` is NULL
-follows its type's template, so a template change rearranges every such page at once; and an
-arriving Bereich is appended at the end (`appendBereich`), which is right for a new one and wrong
+follows its type's template, so a template change rearranges every such page at once (except
+one it would hide content on, which `freezeFollowers` keeps as it was); and an arriving Bereich is appended at the end (`appendBereich`), which is right for a new one and wrong
 for one split out of an existing one. The worked example is „The project page's Kontakte and
 Links are two sections" in `docs/DECISIONS.md`. If such a change ships, `CHANGELOG.md` names it.
 
