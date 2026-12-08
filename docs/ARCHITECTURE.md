@@ -114,7 +114,8 @@ kind stays NULL, and its restore keys it; text sections become `texts`; every so
 trashed owner joining the owner's, and a batch generation 1 would never have purged gets
 `expires = 0`. Layouts are translated faithfully (`legacy/translateLayout.ts`), then **the cut-over**
 (`legacy/cutover.ts`) moves every page onto its type's new template, keeping below it only what the
-template has no Bereich for — decided, see `docs/DECISIONS.md` „The core is a page tree".
+template has no Bereich for; an item kind the season never had a row of is left out of its templates
+(`withoutKinds`), unless the season has no item rows at all — decided, see `docs/DECISIONS.md` „The core is a page tree".
 
 **Never edit `legacy/v1.ts`** — it would change what an old file converts to; `npm run
 check:migrate` guards the conversion with fixture seasons built by the frozen v1 code, never real

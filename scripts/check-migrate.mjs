@@ -1149,6 +1149,137 @@ console.log('\n── 17. A restore keys what the conversion could not');
   db.close();
 }
 
+/* ---------- 18. a kind the season never used ---------- */
+
+// The same season without a single event, not even a trashed one — a handbook season. Its
+// templates leave Termine out, and what is left re-packs so no half row stays blank.
+console.log('\n── 18. A kind the season never used');
+const grid = await import(join(REPO, 'client/src/lib/gridLayout.ts'));
+{
+  const fileW = freshFile('with-events.db');
+  const file = freshFile('no-events.db');
+  {
+    const raw = lib.openDb(file);
+    raw.exec('DELETE FROM links WHERE event_id IS NOT NULL; DELETE FROM events;');
+    raw.close();
+  }
+  const { db: W, report: RW } = openV2(fileW);
+  const { db, report } = openV2(file);
+  const tpl = (d, key) => JSON.parse(one(d, 'SELECT template FROM page_types WHERE key = ?', key).template);
+  const [f, k, p] = ['festival', 'kuenstler', 'projekt'].map((key) => tpl(db, key));
+  check('no template keeps a Termine, the roll-ups included', [f, k, p].every((t) => !flatList(t).some((b) => b.kind === 'termine')), [f, k, p].map(shape).join(' | '));
+  check('Festival: Aufmerksamkeit 7 and Dokumente 5 in the row Nächste Termine left, Künstler 12, Aufgaben 12',
+    shape(f) === 'aufmerksamkeit:aufmerksamkeit@0/7 links:links@7/5 kuenstler:unterseiten@0/12 aufgaben:aufgaben@0/12', shape(f));
+  check('Künstler: Projekte 12, Kontakte 6 + Dokumente 6 side by side, Aufgaben 12',
+    shape(k) === 'projekte:unterseiten@0/12 kontakte:kontakte@0/6 links:links@6/6 aufgaben:aufgaben@0/12', shape(k));
+  check('Projekt: the text slot 12, Kontakte 6 + Dokumente 6 side by side, Aufgaben 12',
+    shape(p) === 'notiz1:notiz@0/12 kontakte:kontakte@0/6 links:links@6/6 aufgaben:aufgaben@0/12', shape(p));
+  check('y is reading order', [f, k, p].every((t) => t.every((b, i) => b.y === i)));
+  // Only place and width move: titles, roll-ups, filters and fixed heights stay the full templates'.
+  const asIn = (t, key) => t.every((b) => {
+    const { x: _x, w: _w, y: _y, ...rest } = b;
+    const { x: _fx, w: _fw, y: _fy, ...full } = tpl(W, key).find((o) => o.key === b.key) ?? {};
+    return json(rest) === json(full);
+  });
+  check('…every other field as in the templates of the same season with its events', asIn(f, 'festival') && asIn(k, 'kuenstler') && asIn(p, 'projekt'));
+
+  // The grid's own flow, at several heights: nothing overlaps, ranks() reads back y, the pairs share a row.
+  const HEIGHTS = [() => 200, (i) => (i % 2 ? 120 : 360), (i) => (i % 2 ? 360 : 90)];
+  const flowed = (t, hOf) => grid.flow(t.map((b, i) => ({ id: b.key, x: b.x, w: b.w, key: b.y, h: b.h ?? hOf(i) })));
+  const sound = (t) => HEIGHTS.every((hOf) => {
+    const placed = flowed(t, hOf);
+    const rank = grid.ranks(placed);
+    const apart = placed.every((a, i) => placed.slice(i + 1).every((b) => a.x + a.w <= b.x || b.x + b.w <= a.x || a.top + a.h <= b.top || b.top + b.h <= a.top));
+    return apart && t.every((b) => rank.get(b.key) === b.y);
+  });
+  check('flowed by the grid: no overlap, and ranks() equals y', [f, k, p].every(sound));
+  const beside = (t, a, b) => HEIGHTS.every((hOf) => {
+    const placed = flowed(t, hOf);
+    const [pa, pb] = [a, b].map((key) => placed.find((x) => x.id === key));
+    return pa.top === pb.top && pa.x + pa.w === pb.x;
+  });
+  check('…Aufmerksamkeit | Dokumente and Kontakte | Dokumente share a row',
+    beside(f, 'aufmerksamkeit', 'links') && beside(k, 'kontakte', 'links') && beside(p, 'kontakte', 'links'));
+
+  const ids = rows(db, 'SELECT id FROM pages ORDER BY id').map((r) => r.id);
+  check('no page shows a Termine, trashed pages included', ids.every((id) => !flatList(layoutOf(db, id)).some((b) => b.kind === 'termine')));
+  const followers = (d) => rows(d, 'SELECT id FROM pages WHERE layout IS NULL ORDER BY id').map((r) => r.id).join();
+  check('the pages that follow their template with events follow it without them — none gets an own layout from this',
+    followers(db) === followers(W) && followers(db) !== '', `${followers(db)} / ${followers(W)}`);
+  const keys = (l) => flatList(l).filter((b) => b.kind !== 'termine').map((b) => `${b.key}:${b.kind}`).join(' ');
+  check('every page keeps the same Bereiche but its Termine', ids.every((id) => keys(layoutOf(db, id)) === keys(layoutOf(W, id))),
+    json(ids.filter((id) => keys(layoutOf(db, id)) !== keys(layoutOf(W, id)))));
+  check('a page with its own layout has it on the re-packed template, a link list in the Links slot included',
+    shape(layoutOf(db, 11)) === `${shape(k)} cs3:notiz@0/12`
+      && shape(layoutOf(db, 9)) === 'projekte:unterseiten@0/12 kontakte:kontakte@0/6 cs5:links@6/6 aufgaben:aufgaben@0/12 cs4:notiz@0/12',
+    `${shape(layoutOf(db, 11))} | ${shape(layoutOf(db, 9))}`);
+  check('report: Termine left out, one template Bereich per type',
+    json(report?.cutover.omitted) === json({ kinds: ['termine'], bereiche: { festival: 1, kuenstler: 1, projekt: 1 } }), json(report?.cutover.omitted));
+  check('…and nothing left out of the season with its events',
+    json(RW?.cutover.omitted) === json({ kinds: [], bereiche: { festival: 0, kuenstler: 0, projekt: 0 } }), json(RW?.cutover.omitted));
+  W.close();
+  db.close();
+}
+
+// One event, and that one trashed: the season has used Termine, so they stay — and the restore
+// finds the Bereich its key names.
+{
+  const file = freshFile('one-trashed-event.db');
+  {
+    const raw = lib.openDb(file);
+    raw.exec(`DELETE FROM links WHERE event_id IS NOT NULL; DELETE FROM events;
+      INSERT INTO events (id, project_id, type, title, start_at, all_day, deleted_at) VALUES (60, 1, 'Termin', 'Abgesagt', '2026-09-02', 1, '${OLD_TRASH}');`);
+    raw.close();
+  }
+  const { db, report } = openV2(file);
+  const trash = await import(join(SRC, 'lib/trash.ts'));
+  const tpl = (key) => JSON.parse(one(db, 'SELECT template FROM page_types WHERE key = ?', key).template);
+  check('a season whose only event is trashed keeps the full templates, Termine included',
+    shape(tpl('festival')) === shape(festival) && shape(tpl('kuenstler')) === shape(kT) && shape(tpl('projekt')) === shape(pT)
+      && json(report?.cutover.omitted.kinds) === '[]',
+    [tpl('festival'), tpl('kuenstler'), tpl('projekt')].map(shape).join(' | '));
+  const ev = () => one(db, 'SELECT page_id, bereich_key, deleted_at, del_batch FROM events WHERE id = 60');
+  check('…the trashed event keyed to its page\'s Termine', ev().page_id === 1 && ev().bereich_key === 'termine' && ev().deleted_at === OLD_TRASH, json(ev()));
+  trash.restoreBatch(db, ev().del_batch);
+  check('…and restored, it is live under that key, in its page\'s Termine, the page still on its template',
+    ev().deleted_at === null && ev().bereich_key === 'termine' && flatList(layoutOf(db, 1)).some((b) => b.key === 'termine' && b.kind === 'termine')
+      && one(db, 'SELECT layout FROM pages WHERE id = 1').layout === null,
+    json(ev()));
+  db.close();
+}
+
+// No item row of any kind, trashed ones included: a season created and never filled says nothing
+// yet about what it is for, so it keeps the full templates like a fresh one. One trashed row of a
+// single kind is enough to count as used, and then the other three kinds go.
+{
+  const noItems = 'PRAGMA foreign_keys = OFF; DELETE FROM links; DELETE FROM events; DELETE FROM contacts; DELETE FROM tasks;';
+  const fileE = freshFile('never-filled.db');
+  const fileT = freshFile('one-trashed-task.db');
+  for (const [f, sql] of [[fileE, noItems], [fileT, `${noItems} INSERT INTO tasks (id, project_id, title, custom_values, deleted_at) VALUES (70, 1, 'Verworfen', '{}', '${OLD_TRASH}');`]]) {
+    const raw = lib.openDb(f);
+    raw.exec(sql);
+    raw.close();
+  }
+  const { db: E, report: RE } = openV2(fileE);
+  const { db: T, report: RT } = openV2(fileT);
+  const tpl = (d, key) => one(d, 'SELECT template FROM page_types WHERE key = ?', key).template;
+  check('a season never filled keeps the full templates, exactly as the season with all its items',
+    tpl(E, 'festival') === json(festival) && tpl(E, 'kuenstler') === json(kT) && tpl(E, 'projekt') === json(pT),
+    ['festival', 'kuenstler', 'projekt'].map((k) => shape(JSON.parse(tpl(E, k)))).join(' | '));
+  check('…and reports nothing omitted', json(RE?.cutover.omitted) === json({ kinds: [], bereiche: { festival: 0, kuenstler: 0, projekt: 0 } }),
+    json(RE?.cutover.omitted));
+  const shapes = ['festival', 'kuenstler', 'projekt'].map((k) => shape(JSON.parse(tpl(T, k))));
+  check('one trashed task is a season that has used Aufgaben: Termine, Kontakte and Dokumente go, Aufgaben stays',
+    json(RT?.cutover.omitted.kinds) === json(['termine', 'kontakte', 'links']) && json(shapes) === json([
+      'aufmerksamkeit:aufmerksamkeit@0/7 kuenstler:unterseiten@0/12 aufgaben:aufgaben@0/12',
+      'projekte:unterseiten@0/12 aufgaben:aufgaben@0/12',
+      'notiz1:notiz@0/12 aufgaben:aufgaben@0/12',
+    ]),
+    `${json(RT?.cutover.omitted.kinds)} ${shapes.join(' | ')}`);
+  E.close();
+  T.close();
+}
+
 rmSync(tmp, { recursive: true, force: true });
 console.log(`\n${count.failures ? `✗ ${count.failures} von ${count.checks} Prüfungen fehlgeschlagen` : `✓ alle ${count.checks} Prüfungen ok`}`);
 process.exit(count.failures ? 1 : 0);
