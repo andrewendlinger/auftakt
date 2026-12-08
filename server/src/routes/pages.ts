@@ -244,6 +244,9 @@ const pagesCrud = crudRouter({
    */
   transform: (body, { mode, existing }) => {
     const db = getDb();
+    // A Kürzel is a badge: blanks around it would show as padding and a blank one as an empty
+    // badge, so it is trimmed and an empty one is none (NULL). No length cap — 0.12 had none.
+    if (typeof body.code === 'string') body.code = body.code.trim() || null;
     if (mode === 'create') {
       if (body.type_id != null && !db.prepare('SELECT 1 FROM page_types WHERE id = ? AND deleted_at IS NULL').get(Number(body.type_id))) {
         throw new HttpError(400, 'Diesen Seitentyp gibt es nicht (mehr).');

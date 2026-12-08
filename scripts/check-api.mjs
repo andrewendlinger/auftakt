@@ -271,6 +271,27 @@ try {
     check('…and contacts', c.status === 400, String(c.status));
   }
 
+  // ------------------------------------------------------------------ a page's Kürzel
+  // The header's inline editor trims too, but any API caller reaches the column: a blank Kürzel
+  // would render as an empty badge, so the server stores none (NULL) instead.
+  console.log('\n== a Kürzel is trimmed, and a blank one is none');
+  {
+    const p = await projectPage(ROOT, 'Kürzel', { code: '  K3a  ' });
+    check('a Kürzel is trimmed on create', p.code === 'K3a', JSON.stringify(p.code));
+    const inner = await ok('PATCH', `/pages/${p.id}`, { code: ' K 3 ' });
+    check('…and on patch, keeping the blanks inside it', inner.code === 'K 3', JSON.stringify(inner.code));
+    const blank = await ok('PATCH', `/pages/${p.id}`, { code: '   ' });
+    check('a blank Kürzel is stored as NULL, not as text', blank.code === null, JSON.stringify(blank.code));
+    await ok('PATCH', `/pages/${p.id}`, { code: 'K4' });
+    const empty = await ok('PATCH', `/pages/${p.id}`, { code: '' });
+    check('…and so is an empty one', empty.code === null, JSON.stringify(empty.code));
+    const bare = await projectPage(ROOT, 'Ohne Kürzel', { code: ' ' });
+    check('…on create as well', bare.code === null, JSON.stringify(bare.code));
+    const root = await ok('PATCH', `/pages/${ROOT}`, { code: ' F26 ' });
+    check('the root takes one like any page', root.code === 'F26', JSON.stringify(root.code));
+    await ok('PATCH', `/pages/${ROOT}`, { code: null });
+  }
+
   // ------------------------------------------------------------------ list filters (SRV-09)
   // An invalid filter must not fail *open* (every row), and a repeated param must not 500.
   console.log('\n== list filter params (SRV-09)');

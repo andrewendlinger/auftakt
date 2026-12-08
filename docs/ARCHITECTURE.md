@@ -224,7 +224,8 @@ C-numbers below, are in `docs/DECISIONS.md` („The core is a page tree").
   refuse dropped. It answers `before`, and posting that back is the undo.
 - **Types** — `page_types.key` is stable across seasons (C8): `festival`, `kuenstler`, `projekt` built
   in (renamable, undeletable), a random key for a user type, deletable while no page, live or
-  trashed, uses it. `code`, `status`, `icon`, `image` are allowed on every type.
+  trashed, uses it. `code`, `status`, `icon`, `image` are allowed on every type, the root included;
+  `code` (the Kürzel) is trimmed on write, and a blank one is stored NULL.
 
 ## Bereiche and layouts
 
