@@ -250,9 +250,10 @@ export const BUILTIN_TYPES: readonly BuiltinType[] = [
 
 /**
  * The built-in types' templates — the round-2 mockup's (SPEC §7, Option C), with long content
- * (Aufgaben, Notizen) at full width and the short lists sharing rows (decided 2026-12-08). A fresh
- * season starts with them, and a converted season moves onto them too (`legacy/cutover.ts`), its
- * Projekt text slot named after the season's recurring text instead of „Notizen".
+ * (Aufgaben, Notizen) at full width, the short lists sharing rows, and Künstler keeping v1's Termine
+ * roll-up (both decided 2026-12-08). A fresh season starts with them, and a converted season moves
+ * onto them too (`legacy/cutover.ts`), its Projekt text slot named after the season's recurring
+ * text instead of „Notizen".
  */
 export function defaultTemplate(type: BuiltinType['key']): Bereich[] {
   switch (type) {
@@ -266,10 +267,11 @@ export function defaultTemplate(type: BuiltinType['key']): Bereich[] {
       ];
     case 'kuenstler':
       return [
-        { key: 'projekte', kind: 'unterseiten', x: 0, w: 8, y: 0, title: 'Projekte', config: { typeFilter: ['projekt'] } },
-        { key: 'kontakte', kind: 'kontakte', x: 8, w: 4, y: 1 },
-        { key: 'links', kind: 'links', x: 8, w: 4, y: 2, title: 'Dokumente' },
-        { key: 'aufgaben', kind: 'aufgaben', x: 0, w: 12, y: 3 },
+        { key: 'projekte', kind: 'unterseiten', x: 0, w: 12, y: 0, title: 'Projekte', config: { typeFilter: ['projekt'] } },
+        { key: 'termine', kind: 'termine', x: 0, w: 6, y: 1, config: { rollup: true } },
+        { key: 'kontakte', kind: 'kontakte', x: 6, w: 6, y: 2 },
+        { key: 'links', kind: 'links', x: 6, w: 6, y: 3, title: 'Dokumente' },
+        { key: 'aufgaben', kind: 'aufgaben', x: 0, w: 12, y: 4 },
       ];
     case 'projekt':
       return [

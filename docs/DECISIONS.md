@@ -3913,6 +3913,12 @@ draws the line: Notiz texts run to 4k characters with 20 % of their lines over 9
 reach a p90 line of 137 characters, while Termine (p90 56), Kontakte (51) and link labels (30) stay
 short.
 
+**Künstler pages keep their Termine roll-up** (decided 2026-12-08). The first cut of the Künstler
+template had dropped v1's „Wichtige Termine", but a Künstler page's dates sit on its sub-pages: one
+page in the real data showed 30 rolled-up events. The template now carries a Termine over the
+sub-pages beside Kontakte, as the Projekt page does, and a converted page's roll-up lands in it.
+The preview's eight rows and „alle N anzeigen" keep a long one in check, so it needed no new UI.
+
 **One batch per delete** (C4). A delete stamps everything it takes — a page's whole subtree and
 every row on it — with one batch, and a restore brings the batch back whole. That is the cure
 „Cascading the soft-delete" deferred: a live row now always has live ancestors, so every read is
@@ -3943,7 +3949,7 @@ every page's arrangement (C7) — the standing rule that rearranging a customer'
 never a line in a plan, is why the faithful version was built and shown first. On top of it every
 converted page moves onto its type's new template. Content is never lost: a page's own texts and
 link lists, and items of a kind the template lacks, stay below it as Bereiche of their own. View
-Bereiche the template lacks (Statistik, a Künstler page's Termine roll-up) go, and „+ Bereich"
+Bereiche the template lacks (Statistik, a Künstler page's Aufmerksamkeit) go, and „+ Bereich"
 brings them back. Kept faithfully, every page arranged differently from the old standard would have
 kept an own layout that no later template edit reaches. This is a rearrangement every customer sees
 on first start, so the release notes name it.

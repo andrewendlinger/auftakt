@@ -2104,12 +2104,13 @@ lives on the root page 20. So „task 29 on `#/project/7`" is task 29 on `#/p/7`
   9, 29 and 14 are in the Papierkorb.
 - **`origin` is on 21–25 (`artist:N`) and 1–11 (`project:N`) only** — the legacy URLs resolve by
   it, and `pageIdOf(q, 'artist:1')` returns 21. 12, 13 and 26–28 have none.
-- **Own layouts: 20, 21, 22, 1, 3, 10, 11, 12; every other page follows its template** (`layout`
+- **Own layouts: 20, 21, 1, 3, 10, 11, 12; every other page follows its template** (`layout`
   NULL). Root 20 adds „Saison-Kontakte", the Notiz „Saison-Motto" (`cs1`), the Links „Wichtige
   Dokumente" (`cs2`) and two Unterseiten lists filtered to Projekte and Spielstätten. Page 3 is
   arranged by hand and has a **Statistik**; page 10 has two Aufgaben (`aufgaben2` „Technik &
   Aufbau" shows tasks 100 and 107 with their subtasks), the Gruppe „Organisation" of three Notizen
-  (`cs7`, `cs8`, `cs11`), four Links lists and a Statistik; page 22 has a Termine roll-up; page 12
+  (`cs7`, `cs8`, `cs11`), four Links lists and a Statistik; every Künstler page's `termine` is
+  the template's roll-up over its sub-pages; page 12
   has „Dozierende" (Unterseiten filtered to Künstler) and **F6**'s Termine roll-up
   `alle-termine`, which takes in 24's subtree through the reference — once.
 - **The seasons**: HOME „Demofest 2026"; „Demofest 2027" holds the same Künstler and Projekte
@@ -2302,12 +2303,12 @@ lives on the root page 20. So „task 29 on `#/project/7`" is task 29 on `#/p/7`
 - **The „Fortschritt" tile is a Statistik Bereich's, and two demo pages have one: page 3 and
   page 10** (`[data-bereich="statistik"]`, both without roll-up). Page 3's is the CCL-04 fixture:
   archived task 25 sits there, so its `scope=all` and `scope=live` counts differ.
-- **Own layouts are 20, 21, 22, 1, 3, 10, 11 and 12; every other page follows its type's template**
+- **Own layouts are 20, 21, 1, 3, 10, 11 and 12; every other page follows its type's template**
   (`layout` NULL, see „The page tree" above). Both states are on the demo, and a case that changes
   one page must read a *different* one: arranging follower 2 and reading page 2 proves nothing
-  about the template — follower 4 must not have moved. Page 22 (Ana Belém Trio) adds a rolled-up
-  „Wichtige Termine" the Künstler template has none of; pages 25 and 10 are WP-78's and are about
-  *length* — see „Field sizes" below.
+  about the template — follower 4 must not have moved. Künstler 22 (Ana Belém Trio) follows its
+  template, its arrival (event 4) in the template's rolled-up `termine`; pages 25 and 10 are
+  WP-78's and are about *length* — see „Field sizes" below.
 - **Root 20 carries its own layout: the Festival template plus „Saison-Kontakte" (`kontakte`), the
   Notiz „Saison-Motto" (`cs1`), „Wichtige Dokumente" (`cs2`) and two Unterseiten lists
   („Festival-Projekte", „Spielstätten").** A new season's root follows the template instead. Seed

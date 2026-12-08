@@ -1090,10 +1090,6 @@ const ROOT_LAYOUT = extend(defaultTemplate('festival'), [
 const OWN_LAYOUTS: Record<number, Bereich[]> = {
   // Artist 1: a text of its own beside the template.
   [artistPage(1)]: extend(defaultTemplate('kuenstler'), [{ key: 'cs3', kind: 'notiz', x: 0, w: 12, title: 'Reiseplanung' }]),
-  // Artist 2: its arrival is an artist-level event, which the Künstler template has no list for.
-  [artistPage(2)]: extend(defaultTemplate('kuenstler'), [
-    { key: 'termine', kind: 'termine', x: 0, w: 8, title: 'Wichtige Termine', config: { rollup: true } },
-  ]),
   // Project 1: an extra link list.
   1: extend(defaultTemplate('projekt'), [{ key: 'cs4', kind: 'links', x: 0, w: 6, title: 'Werbematerial' }]),
   // Project 3: arranged by hand — tasks first, the two lists side by side.
@@ -1522,8 +1518,6 @@ function seedNextSeason(file: string): number {
         );
       }
       EVENTS.forEach((e, i) => {
-        // An artist-level event needs the own layout its page has this season; the copy carries
-        // pages along their templates, which give a Künstler no Termine.
         if (e.deleted_at || e.artist_id != null) return;
         const page = e.project_id != null ? pages.get(e.project_id) : root;
         insert(db, 'events', { page_id: page ?? root, type: e.type, title: e.title, start_at: e.start_at, end_at: e.end_at, all_day: e.all_day, location: e.location, sort_order: i });
