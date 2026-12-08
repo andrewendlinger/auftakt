@@ -394,7 +394,9 @@ page set, never by Bereich key: keys are a page-local arrangement.
 
 - **`GET /api/dashboard?page_id=&below=1`** (`lib/overview.ts`) — Statistik, Aufmerksamkeit and
   „Nächste Termine" over a page (default the root) or its roll-up, plus `cards` for its subpages.
-  Counts include archived tasks (CCL-04); events compare `'localtime'` (SDL-10), without `notes`.
+  Counts include archived tasks (CCL-04); events compare `'localtime'` (SDL-10), without `notes`. A
+  card carries only the first 600 characters of its page's `notes` (`notes_head`), for its preview,
+  and `notes_cut` when there is more — the head may then end inside a construct.
 - **`GET /api/search?q=`** — pages (capped per type, so one busy type cannot crowd out the rest), the
   four item kinds and Notizen; every hit carries `page_id`. LIKE with `ESCAPE` (SRV-12).
 - **`GET /api/export/tasks.xlsx`** — the season's tasks or a page's (`&below=1`); a gone page is a

@@ -1,6 +1,6 @@
 /**
  * AZ–BA · the sidebar's page tree. AZ reads it on HOME (depth, references, the current row,
- * collapse); BA writes to it in `treeSeason` (new pages, the page menu, the toggle, the broadcast).
+ * collapse, and the Unterseiten cards it opens from); BA writes to it in `treeSeason` (new pages, the page menu, the toggle, the broadcast).
  */
 
 import { RUN, UI } from '../config.mjs';
@@ -58,6 +58,54 @@ export async function runTree(fixtures) {
     .catch(() => false);
   check('the reference row opens the page itself', viaRef && (await shown(pageView(w, 24))));
   await gotoPage(w, 20);
+  // The Künstler cards on the Übersicht: 21 carries a rich note and its projects' tasks.
+  const cardsOf = await api(H('/dashboard?page_id=20'));
+  const c21 = cardsOf.cards?.['21'];
+  const card21 = w.locator('[data-subpage-card="21"]').first();
+  await shown(card21.locator('[data-card-progress]'));
+  // `innerText` of a clamped box is all of its text: the clamp is read off its height.
+  const preview = await card21
+    .locator('[data-card-notes]')
+    .evaluate((el) => ({ text: el.textContent ?? '', lines: Math.round(el.clientHeight / parseFloat(getComputedStyle(el).lineHeight)) }))
+    .catch(() => null);
+  check(
+    'a card shows its page’s notes as plain text, at most three lines',
+    !!preview && preview.text.startsWith('Streichquartett, Residenz über das ganze Festival.') && !/[<>*\[\]]/.test(preview.text) && preview.lines >= 1 && preview.lines <= 3,
+    JSON.stringify(preview),
+  );
+  const progress = await card21.locator('[data-card-progress]').innerText().catch(() => '');
+  const barPct = await card21
+    .locator('[data-card-progress] > span > span')
+    .evaluate((el) => Math.round((el.getBoundingClientRect().width / (el.parentElement?.getBoundingClientRect().width || 1)) * 100))
+    .catch(() => -1);
+  check(
+    '…and a bar with „x/y erledigt“, the server’s numbers',
+    !!c21 && c21.total > 0 && progress.trim() === `${c21.done}/${c21.total} erledigt` && Math.abs(barPct - c21.pct) <= 1,
+    `${progress} · ${barPct} % · ${JSON.stringify(c21)}`,
+  );
+  const bare = (await api(H('/pages'))).find((p) => p.name === 'Kollektiv Halbton')?.id;
+  // Per row of cards (tile and top): each progress bar's top, and whether its card shows notes.
+  // A grid row stretches its cards anyway; only the pinned footer puts the bars on one line.
+  const rows = await w.locator('[data-subpage-card]').evaluateAll((els) => {
+    const byTop = new Map();
+    for (const e of els) {
+      const bar = e.querySelector('[data-card-progress]');
+      if (!bar) continue;
+      const key = `${e.parentElement?.closest('[data-tile]')?.getAttribute('data-tile')}:${Math.round(e.getBoundingClientRect().top)}`;
+      byTop.set(key, [...(byTop.get(key) ?? []), { bar: Math.round(bar.getBoundingClientRect().top), notes: !!e.querySelector('[data-card-notes]') }]);
+    }
+    return [...byTop.values()].filter((cards) => cards.length > 1);
+  });
+  const mixed = rows.filter((cards) => cards.some((c) => c.notes) && cards.some((c) => !c.notes));
+  check(
+    '…a card without notes shows none, and in a row of cards with and without notes the progress bars line up',
+    !!bare &&
+      (await w.locator(`[data-subpage-card="${bare}"]`).count()) > 0 &&
+      (await w.locator(`[data-subpage-card="${bare}"] [data-card-notes]`).count()) === 0 &&
+      mixed.length > 0 &&
+      rows.every((cards) => Math.max(...cards.map((c) => c.bar)) - Math.min(...cards.map((c) => c.bar)) <= 1),
+    `${bare} · ${JSON.stringify(rows)}`,
+  );
   await clickIfThere(w.locator('[data-subpage-card="21"]'));
   const viaCard = await until(selected, (s) => s.join() === '21', 8000);
   check('…and after an Unterseiten card click the selection follows the route', viaCard.join() === '21', viaCard.join());

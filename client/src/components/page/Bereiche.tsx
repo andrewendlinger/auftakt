@@ -1,11 +1,12 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../../api/client';
-import type { Bereich, BereichConfig, ContentKind, ID, Page, TreePage } from '../../api/types';
+import type { Bereich, BereichConfig, ContentKind, DashboardData, ID, Page, TreePage } from '../../api/types';
 import { GROUP_MAX } from '../../lib/arrange';
 import { bereichTitle, KIND_META, placementKey, readingOrder, withConfig } from '../../lib/bereiche';
 import { daysUntil } from '../../lib/dates';
 import { useFitCount } from '../../lib/fitCount';
+import { notesPreview } from '../../lib/notesPreview';
 import { descendants, pageColor, pathTo, type PageTree } from '../../lib/pageTree';
 import { duePhrase } from '../../lib/taskStats';
 import {
@@ -20,7 +21,7 @@ import {
   type KindRows,
 } from '../../hooks';
 import { AliasIcon, MoreIcon, PencilIcon, PlusIcon, SlidersIcon } from '../icons';
-import { Btn } from '../ui';
+import { Btn, ProgressBar } from '../ui';
 import { ContactList } from '../ContactList';
 import { EventList } from '../EventList';
 import { InlineNotes } from '../InlineNotes';
@@ -574,7 +575,7 @@ function SubpageCard({
   showPath: boolean;
   /** Shown here by reference — it lives somewhere else. */
   alias: boolean;
-  stats: { offen: number; ueberfaellig: number; total: number; children: number } | undefined;
+  stats: DashboardData['cards'][string] | undefined;
   onGo: (id: ID) => void;
 }) {
   const type = tree.types.get(page.type_id);
@@ -584,6 +585,7 @@ function SubpageCard({
   const between = path.slice(path.findIndex((p) => p.id === from) + 1, -1);
   const home = page.parent_id === null ? undefined : tree.byId.get(page.parent_id);
   const kids = stats?.children ?? tree.children.get(page.id)?.length ?? 0;
+  const notes = useMemo(() => notesPreview(stats?.notes_head, 3, stats?.notes_cut), [stats?.notes_head, stats?.notes_cut]);
   return (
     <button
       type="button"
@@ -598,7 +600,8 @@ function SubpageCard({
         className="h-1.5 w-full shrink-0"
         style={{ background: alias ? `repeating-linear-gradient(90deg, ${color} 0 8px, transparent 8px 12px)` : color }}
       />
-      <div className="w-full p-3">
+      {/* `flex-1` and the footer's `mt-auto`: the cards of a grid row are one height, footers aligned. */}
+      <div className="flex w-full flex-1 flex-col p-3">
         <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-neutral-400">
           <span className="text-xs leading-none">{page.icon || type?.icon}</span>
           {type?.name}
@@ -620,7 +623,12 @@ function SubpageCard({
           showPath &&
           between.length > 0 && <div className="truncate text-[11px] text-neutral-400">in {between.map((p) => p.name).join(' › ')}</div>
         )}
-        <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
+        {notes && (
+          <p data-card-notes className="mt-1.5 line-clamp-3 whitespace-pre-line break-words text-xs leading-snug text-neutral-500">
+            {notes}
+          </p>
+        )}
+        <div className="mt-auto flex flex-wrap items-center gap-1.5 pt-2 text-[11px]">
           {page.status && <StatusPill status={page.status} className="px-1.5! py-px! text-[10px]!" />}
           {stats && stats.total > 0 && (
             <span className="rounded-full bg-neutral-100 px-2 py-0.5 font-medium text-neutral-600">{stats.offen} offen</span>
@@ -634,6 +642,14 @@ function SubpageCard({
             </span>
           )}
         </div>
+        {stats && stats.total > 0 && (
+          <div data-card-progress className="mt-2 flex items-center gap-2 text-[11px]">
+            <ProgressBar pct={stats.pct} className="min-w-0 flex-1" />
+            <span className="shrink-0 tabular-nums text-neutral-500">
+              {stats.done}/{stats.total} erledigt
+            </span>
+          </div>
+        )}
       </div>
     </button>
   );

@@ -92,7 +92,7 @@ const SCENARIOS = [
   { name: 'landing', run: runLanding, checks: 48 },
   { name: 'reorder', run: runReorder, checks: 42, needs: ['records'] },
   { name: 'routes', run: runRoutes, checks: 10 },
-  { name: 'tree', run: runTree, checks: 24 },
+  { name: 'tree', run: runTree, checks: 27 },
   { name: 'grid', run: runGrid, checks: 37 },
   { name: 'templates', run: runTemplates, checks: 27 },
   { name: 'moves', run: runMoves, checks: 30 },
