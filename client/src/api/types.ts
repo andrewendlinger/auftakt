@@ -395,8 +395,11 @@ export interface DashboardData {
   /** Overdue and due-soon open tasks, most overdue first; unbounded. */
   attention: Task[];
   upcoming: UpcomingEvent[];
-  /** Every page in the roll-up scope except this one, each over its own roll-up. */
-  cards: Record<string, TaskStats & { children: number }>;
+  /**
+   * Every page in the roll-up scope except this one, each over its own roll-up, with the first
+   * characters of its `notes` (raw Markdown, `null` without any) for the card's preview.
+   */
+  cards: Record<string, TaskStats & { children: number; notes_head: string | null }>;
 }
 
 /* ---------- seasons and the landing ---------- */

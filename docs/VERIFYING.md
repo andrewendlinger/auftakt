@@ -1317,6 +1317,12 @@ in `scripts/check-browser/browser.mjs`; call the helper rather than re-deriving 
 - **BM · A gap the page already sits in is a no-op:** the label still names it („→ in „…“, nach
   „Großer Saal“") and the drop sends nothing. One `TREE_INDENT` (16 px) to the right nests it
   instead.
+- **AZ · An Unterseiten card's preview is `[data-card-notes]`, its bar `[data-card-progress]`.** The
+  preview is clamped by CSS (`line-clamp-3`), and `innerText`/`textContent` return the whole text,
+  not the part on screen — read the line count off `clientHeight / line-height`. The text comes
+  from `notes_head` in `/api/dashboard`'s `cards` (the first 600 characters, raw Markdown), turned
+  plain by `notesPreview`; the bar's numbers are that card's `done`/`total`/`pct`. On HOME's
+  Übersicht card 21 has a rich note and 15 tasks; „Kollektiv Halbton" has no notes.
 
 ### Across seasons, and the Papierkorb (BO–BT)
 
