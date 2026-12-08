@@ -1,7 +1,7 @@
 /**
- * BG–BI · templates in `templatesSeason`: the marker and „Auf Vorlage zurücksetzen" (BG), adopting
- * a page's layout for its type (BH), the type editor in `#/einstellungen/typen` and its undo by
- * journal token (BI).
+ * BG–BI · templates in `templatesSeason`: the marker and „Auf Vorlage zurücksetzen", the Künstler
+ * template's Termine roll-up and its preview cap (BG), adopting a page's layout for its type (BH),
+ * the type editor in `#/einstellungen/typen` and its undo by journal token (BI).
  */
 
 import { RUN, UI } from '../config.mjs';
@@ -61,6 +61,28 @@ export async function runTemplates(fixtures) {
     '…and Cmd+Z gives the page its own layout back',
     back?.own === true && keySet(back.layout).includes('cs4') && (await until(marker, (v) => v === 'eigen', 5000)) === 'eigen',
     keySet(back?.layout),
+  );
+
+  // Follower 24's projects 7 and 8 already hold events, so more there leave BI's freeze set as it is.
+  const ahead = (n) => {
+    const d = new Date(Date.now() + n * 86_400_000);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  };
+  for (let i = 0; i < 8; i++) {
+    await send('POST', V('/events'), { page_id: i % 2 ? 7 : 8, type: 'Termin', title: `Probe ${i + 1} ${RUN}`, start_at: ahead(30 + i), all_day: 1 });
+  }
+  const upcoming = (await api(V('/dashboard?page_id=24&below=1'))).upcoming?.length ?? 0;
+  await gotoPage(t, 24);
+  const rolled = tile(t, 'termine');
+  const rows = () => rolled.locator('[data-event]').count();
+  const capped = await until(rows, (n) => n === 8, 5000);
+  const label = ((await rolled.locator('[data-show-all]').innerText().catch(() => '')) ?? '').trim();
+  await clickIfThere(rolled.locator('[data-show-all]'));
+  const all = await until(rows, (n) => n === upcoming, 5000);
+  check(
+    'a Künstler page following its template rolls up its sub-pages’ Termine: 8 rows and „alle N anzeigen“, all N after the click',
+    (await marker()) === 'vorlage' && upcoming > 8 && capped === 8 && label === `alle ${upcoming} anzeigen` && all === upcoming,
+    `${capped} · „${label}“ · ${all}/${upcoming}`,
   );
 
   // ======================================================================== BH · adopt

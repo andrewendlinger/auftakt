@@ -335,24 +335,24 @@ console.log('\n── 2. Layouts');
 const typeT = (key) => JSON.parse(one(A, 'SELECT template FROM page_types WHERE key = ?', key).template);
 const titlesOf = (layout) => layout.map((b) => b.title ?? '').join('|');
 const festival = typeT('festival');
-check('Festival template = the new default (Aufmerksamkeit 7 + Nächste Termine 5, Künstler, Aufgaben 8 + Dokumente 4)',
-  shape(festival) === 'aufmerksamkeit:aufmerksamkeit@0/7 termine:termine@7/5 kuenstler:unterseiten@0/12 aufgaben:aufgaben@0/8 links:links@8/4', shape(festival));
+check('Festival template = the new default (Aufmerksamkeit 7 + Dokumente 7 beside Nächste Termine 5, Künstler 12, Aufgaben 12)',
+  shape(festival) === 'aufmerksamkeit:aufmerksamkeit@0/7 termine:termine@7/5 links:links@0/7 kuenstler:unterseiten@0/12 aufgaben:aufgaben@0/12', shape(festival));
 check('…Nächste Termine at a fixed height, both roll up, the Künstler list all levels',
   festival[1].h === 468 && festival[1].config?.rollup === true && festival[0].config?.rollup === true
-    && json(festival[2].config) === json({ rollup: true, typeFilter: ['kuenstler'] }));
-check('…titled by the template, not by the old default words', titlesOf(festival) === '|Nächste Termine||Festival-Aufgaben|Dokumente', titlesOf(festival));
+    && json(festival[3].config) === json({ rollup: true, typeFilter: ['kuenstler'] }));
+check('…titled by the template, not by the old default words', titlesOf(festival) === '|Nächste Termine|Dokumente||Festival-Aufgaben', titlesOf(festival));
 check('y is reading order', festival.every((b, i) => b.y === i));
 
 const kT = typeT('kuenstler');
-check('Künstler template = Projekte 8 + Kontakte 4, Aufgaben 8 + Dokumente 4, no text slot',
-  shape(kT) === 'projekte:unterseiten@0/8 kontakte:kontakte@8/4 aufgaben:aufgaben@0/8 links:links@8/4', shape(kT));
-check('…a renamed heading kept („Produktionen"), one set to its own default word dropped („Künstler-Kontakte")',
-  titlesOf(kT) === 'Produktionen|||Dokumente' && json(kT[0].config) === json({ typeFilter: ['projekt'] }), titlesOf(kT));
+check('Künstler template = Projekte 12, Termine 6 + Kontakte 6 with Dokumente under Kontakte, Aufgaben 12, no text slot',
+  shape(kT) === 'projekte:unterseiten@0/12 termine:termine@0/6 kontakte:kontakte@6/6 links:links@6/6 aufgaben:aufgaben@0/12', shape(kT));
+check('…renamed headings kept („Produktionen", „Auftritte" on the rolled-up Termine), one set to its own default word dropped („Künstler-Kontakte")',
+  titlesOf(kT) === 'Produktionen|Auftritte||Dokumente|' && json(kT[0].config) === json({ typeFilter: ['projekt'] }) && kT[1].config?.rollup === true, titlesOf(kT));
 const pT = typeT('projekt');
-check('Projekt template = the text slot 7 with Termine + Kontakte as a 5 rail, Aufgaben 8 + Dokumente 4',
-  shape(pT) === 'notiz1:notiz@0/7 termine:termine@7/5 kontakte:kontakte@7/5 aufgaben:aufgaben@0/8 links:links@8/4', shape(pT));
+check('Projekt template = the text slot 12, Termine 6 + Kontakte 6 with Dokumente under Kontakte, Aufgaben 12',
+  shape(pT) === 'notiz1:notiz@0/12 termine:termine@0/6 kontakte:kontakte@6/6 links:links@6/6 aufgaben:aufgaben@0/12', shape(pT));
 check('…its text slot named after the season\'s recurring text, renamed Kontakte kept',
-  titlesOf(pT) === 'Technik||Ansprechpartner||Dokumente', titlesOf(pT));
+  titlesOf(pT) === 'Technik||Ansprechpartner|Dokumente|', titlesOf(pT));
 check('texts under the recurring name are keyed into the slot',
   one(A, 'SELECT bereich_key FROM texts WHERE id = 6').bereich_key === 'notiz1' && one(A, 'SELECT bereich_key FROM texts WHERE id = 7').bereich_key === 'notiz1');
 
@@ -365,18 +365,18 @@ const clara = layoutOf(A, 10);
 check('the contacts Clara hid today show in the template\'s Kontakte', shape(clara) === shape(kT) && homeOf('contacts', 11)?.page_id === 10);
 
 const anna = layoutOf(A, 11);
-check('a page with its own text and items of a kind the template lacks: the template, those below it in today\'s order',
+check('a page with its own text and its own Termine: the template, its Termine in the template\'s, its text below',
   page('artist:1')?.layout !== null && shape(anna) ===
-    'projekte:unterseiten@0/8 kontakte:kontakte@8/4 aufgaben:aufgaben@0/8 links:links@8/4 cs3:notiz@0/12 termine:termine@0/12',
+    'projekte:unterseiten@0/12 termine:termine@0/6 kontakte:kontakte@6/6 links:links@6/6 aufgaben:aufgaben@0/12 cs3:notiz@0/12',
   shape(anna));
 check('…a recurring Künstler text stays the page\'s own (no slot in that template)', one(A, 'SELECT bereich_key FROM texts WHERE id = 3').bereich_key === 'cs3'
   && one(A, 'SELECT bereich_key FROM texts WHERE id = 4').bereich_key === 'cs4');
 check('…the kept Termine keeps its roll-up and its renamed heading, the text its name',
-  anna[5].title === 'Auftritte' && anna[5].config?.rollup === true && anna[4].title === 'Hospitality');
+  anna[1].title === 'Auftritte' && anna[1].config?.rollup === true && anna[5].title === 'Hospitality');
 
 const bruno = layoutOf(A, 9);
 check('a link list with no unkeyed links beside it takes the template\'s Links slot',
-  shape(bruno) === 'projekte:unterseiten@0/8 kontakte:kontakte@8/4 aufgaben:aufgaben@0/8 cs5:links@8/4 cs4:notiz@0/12', shape(bruno));
+  shape(bruno) === 'projekte:unterseiten@0/12 termine:termine@0/6 kontakte:kontakte@6/6 cs5:links@6/6 aufgaben:aufgaben@0/12 cs4:notiz@0/12', shape(bruno));
 check('…titled after the list, its links still keyed to it', bruno[3].title === 'Rider' && homeOf('links', 11)?.bereich_key === 'cs5');
 const p2 = layoutOf(A, 2);
 check('a link list beside unkeyed links is appended instead (the trashed Projekt, ready for its restore)',
@@ -393,11 +393,11 @@ check('…the old default word dropped from the kept Kontakte, the text keeps it
 const C = RA.cutover;
 check('report: who follows (Festival · Künstler · Projekt)', json([C.follow.festival, C.follow.kuenstler, C.follow.projekt]) === json([[0, 1], [1, 3], [3, 3]]),
   json([C.follow.festival, C.follow.kuenstler, C.follow.projekt]));
-check('report: Bereiche kept below the template per page', json(C.appended) === json({ festival: [2], kuenstler: [1, 0, 2], projekt: [0, 0, 0] }), json(C.appended));
-check('report: views that go (Künstler: Termine roll-ups ×2, Aufmerksamkeit; Projekt: Statistik)',
-  json(C.removed) === json({ festival: {}, kuenstler: { termine: 2, aufmerksamkeit: 1 }, projekt: { statistik: 1 } }), json(C.removed));
+check('report: Bereiche kept below the template per page', json(C.appended) === json({ festival: [2], kuenstler: [1, 0, 1], projekt: [0, 0, 0] }), json(C.appended));
+check('report: views that go (Künstler: Aufmerksamkeit — the Termine roll-ups land in the template\'s; Projekt: Statistik)',
+  json(C.removed) === json({ festival: {}, kuenstler: { aufmerksamkeit: 1 }, projekt: { statistik: 1 } }), json(C.removed));
 check('report: what stays below the template, by kind',
-  json(C.appendedKinds) === json({ festival: { notiz: 1, kontakte: 1 }, kuenstler: { notiz: 2, termine: 1 }, projekt: {} }), json(C.appendedKinds));
+  json(C.appendedKinds) === json({ festival: { notiz: 1, kontakte: 1 }, kuenstler: { notiz: 2 }, projekt: {} }), json(C.appendedKinds));
 check('report: one renamed heading lost with its view, one list in a Links slot, one unslotted recurring Künstler name',
   C.renamesLost === 1 && C.listsInSlot.kuenstler === 1 && C.recurringWithoutSlot.kuenstler === 1 && C.slots.projekt === 1 && C.slotTexts === 2, json(C));
 check('report: hidden content — root contacts + links, Clara\'s contacts; two now in a template Bereich',
@@ -1024,7 +1024,7 @@ console.log('\n── 15. The Projekt text slot');
   const notes = tpl.filter((b) => b.kind === 'notiz').map((b) => `${b.key}:${b.title}`).join();
   check('only the name on the most pages joins the template, in its most common spelling, though another comes first',
     notes === 'notiz1:Technik', notes);
-  check('…as the one text slot, the rail beside it', shape(tpl) === 'notiz1:notiz@0/7 termine:termine@7/5 kontakte:kontakte@7/5 aufgaben:aufgaben@0/8 links:links@8/4' && tpl.every((b, i) => b.y === i), shape(tpl));
+  check('…as the one text slot, the lists below it', shape(tpl) === 'notiz1:notiz@0/12 termine:termine@0/6 kontakte:kontakte@6/6 links:links@6/6 aufgaben:aufgaben@0/12' && tpl.every((b, i) => b.y === i), shape(tpl));
   const key = (id) => one(db, 'SELECT bereich_key FROM texts WHERE id = ?', id)?.bereich_key;
   const keys = [6, 7, 24].map(key);
   check('every text under that name is keyed into the slot', json(keys) === json(['notiz1', 'notiz1', 'notiz1']), json(keys));
@@ -1127,24 +1127,25 @@ console.log('\n── 16. Deep subtask trees');
 
 /* ---------- 17. a trashed row on a page without its kind ---------- */
 
-// The one row the conversion cannot key: trashed on a page with no Bereich of its kind. A restore
-// gives it one, and stores its key then — never NULL once it is live.
+// The one row the conversion cannot key: trashed on a page with no Bereich of its kind — the
+// season contact, trashed, on a root whose template has no Kontakte. A restore gives it one, and
+// stores its key then — never NULL once it is live.
 console.log('\n── 17. A restore keys what the conversion could not');
 {
   const file = freshFile('unkeyed-trash.db');
   {
     const raw = lib.openDb(file);
-    raw.exec(`INSERT INTO events (id, artist_id, project_id, type, title, start_at, all_day, deleted_at) VALUES (60, 2, NULL, 'Termin', 'Bruno weg', '2026-08-01', 1, '${OLD_TRASH}')`);
+    raw.exec(`UPDATE contacts SET deleted_at = '${OLD_TRASH}' WHERE id = 30`);
     raw.close();
   }
   const { db } = openV2(file);
   const trash = await import(join(SRC, 'lib/trash.ts'));
-  const ev = () => one(db, 'SELECT page_id, bereich_key, deleted_at, del_batch FROM events WHERE id = 60');
-  const page = ev().page_id;
-  check('a trashed event on a page with no Termine stays unkeyed', ev().bereich_key === null && !flatList(layoutOf(db, page)).some((b) => b.kind === 'termine'), json(ev()));
-  trash.restoreBatch(db, ev().del_batch);
-  const back = flatList(layoutOf(db, page)).filter((b) => b.kind === 'termine').map((b) => b.key);
-  check('…and its restore appends a Termine and stores its key', ev().deleted_at === null && back.length === 1 && ev().bereich_key === back[0], json([ev(), back]));
+  const row = () => one(db, 'SELECT page_id, bereich_key, deleted_at, del_batch FROM contacts WHERE id = 30');
+  const page = row().page_id;
+  check('a trashed contact on a page with no Kontakte stays unkeyed', row().bereich_key === null && !flatList(layoutOf(db, page)).some((b) => b.kind === 'kontakte'), json(row()));
+  trash.restoreBatch(db, row().del_batch);
+  const back = flatList(layoutOf(db, page)).filter((b) => b.kind === 'kontakte').map((b) => b.key);
+  check('…and its restore appends a Kontakte and stores its key', row().deleted_at === null && back.length === 1 && row().bereich_key === back[0], json([row(), back]));
   db.close();
 }
 

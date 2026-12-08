@@ -249,9 +249,11 @@ export const BUILTIN_TYPES: readonly BuiltinType[] = [
 ];
 
 /**
- * The built-in types' templates — the round-2 mockup's (SPEC §7, Option C). A fresh season starts
- * with them, and a converted season moves onto them too (`legacy/cutover.ts`), its Projekt text
- * slot named after the season's recurring text instead of „Notizen".
+ * The built-in types' templates — the round-2 mockup's (SPEC §7, Option C), with long content
+ * (Aufgaben, Notizen) at full width, the short lists sharing rows, and Künstler keeping v1's Termine
+ * roll-up (both decided 2026-12-08). A fresh season starts with them, and a converted season moves
+ * onto them too (`legacy/cutover.ts`), its Projekt text slot named after the season's recurring
+ * text instead of „Notizen".
  */
 export function defaultTemplate(type: BuiltinType['key']): Bereich[] {
   switch (type) {
@@ -259,24 +261,25 @@ export function defaultTemplate(type: BuiltinType['key']): Bereich[] {
       return [
         { key: 'aufmerksamkeit', kind: 'aufmerksamkeit', x: 0, w: 7, y: 0, config: { rollup: true } },
         { key: 'termine', kind: 'termine', x: 7, w: 5, y: 1, h: 468, title: 'Nächste Termine', config: { rollup: true } },
-        { key: 'kuenstler', kind: 'unterseiten', x: 0, w: 12, y: 2, config: { rollup: true, typeFilter: ['kuenstler'] } },
-        { key: 'aufgaben', kind: 'aufgaben', x: 0, w: 8, y: 3, title: 'Festival-Aufgaben' },
-        { key: 'links', kind: 'links', x: 8, w: 4, y: 4, title: 'Dokumente' },
+        { key: 'links', kind: 'links', x: 0, w: 7, y: 2, title: 'Dokumente' },
+        { key: 'kuenstler', kind: 'unterseiten', x: 0, w: 12, y: 3, config: { rollup: true, typeFilter: ['kuenstler'] } },
+        { key: 'aufgaben', kind: 'aufgaben', x: 0, w: 12, y: 4, title: 'Festival-Aufgaben' },
       ];
     case 'kuenstler':
       return [
-        { key: 'projekte', kind: 'unterseiten', x: 0, w: 8, y: 0, title: 'Projekte', config: { typeFilter: ['projekt'] } },
-        { key: 'kontakte', kind: 'kontakte', x: 8, w: 4, y: 1 },
-        { key: 'aufgaben', kind: 'aufgaben', x: 0, w: 8, y: 2 },
-        { key: 'links', kind: 'links', x: 8, w: 4, y: 3, title: 'Dokumente' },
+        { key: 'projekte', kind: 'unterseiten', x: 0, w: 12, y: 0, title: 'Projekte', config: { typeFilter: ['projekt'] } },
+        { key: 'termine', kind: 'termine', x: 0, w: 6, y: 1, config: { rollup: true } },
+        { key: 'kontakte', kind: 'kontakte', x: 6, w: 6, y: 2 },
+        { key: 'links', kind: 'links', x: 6, w: 6, y: 3, title: 'Dokumente' },
+        { key: 'aufgaben', kind: 'aufgaben', x: 0, w: 12, y: 4 },
       ];
     case 'projekt':
       return [
-        { key: 'notiz1', kind: 'notiz', x: 0, w: 7, y: 0, title: 'Notizen' },
-        { key: 'termine', kind: 'termine', x: 7, w: 5, y: 1 },
-        { key: 'kontakte', kind: 'kontakte', x: 7, w: 5, y: 2 },
-        { key: 'aufgaben', kind: 'aufgaben', x: 0, w: 8, y: 3 },
-        { key: 'links', kind: 'links', x: 8, w: 4, y: 4, title: 'Dokumente' },
+        { key: 'notiz1', kind: 'notiz', x: 0, w: 12, y: 0, title: 'Notizen' },
+        { key: 'termine', kind: 'termine', x: 0, w: 6, y: 1 },
+        { key: 'kontakte', kind: 'kontakte', x: 6, w: 6, y: 2 },
+        { key: 'links', kind: 'links', x: 6, w: 6, y: 3, title: 'Dokumente' },
+        { key: 'aufgaben', kind: 'aufgaben', x: 0, w: 12, y: 4 },
       ];
   }
 }

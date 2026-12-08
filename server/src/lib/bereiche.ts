@@ -22,11 +22,11 @@ export type ContentKind = (typeof CONTENT_KINDS)[number];
 
 /** Label, width a new Bereich gets, and narrowest width per kind — the mockup's `KINDS`. */
 export const KIND_META: Record<BereichKind, { label: string; w: number; minW: number }> = {
-  aufgaben: { label: 'Aufgaben', w: 8, minW: 4 },
+  aufgaben: { label: 'Aufgaben', w: 12, minW: 4 },
   termine: { label: 'Termine', w: 5, minW: 3 },
   kontakte: { label: 'Kontakte', w: 4, minW: 3 },
   links: { label: 'Links & Dokumente', w: 4, minW: 3 },
-  notiz: { label: 'Notiz', w: 4, minW: 2 },
+  notiz: { label: 'Notiz', w: 12, minW: 2 },
   unterseiten: { label: 'Unterseiten', w: 12, minW: 3 },
   aufmerksamkeit: { label: 'Braucht Aufmerksamkeit', w: 6, minW: 3 },
   statistik: { label: 'Statistik', w: 12, minW: 3 },

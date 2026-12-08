@@ -81,7 +81,7 @@ const CS_KEY = /^cs(\d+)$/;
 /** The old heading each template Bereich stands in for — a renamed one keeps its name. */
 const TEMPLATE_HEADINGS: Record<PageType, Readonly<Record<string, string>>> = {
   festival: { aufmerksamkeit: 'dash.aufmerksamkeit', termine: 'dash.events', aufgaben: 'dash.tasks', links: 'dash.links' },
-  kuenstler: { projekte: 'artist.projekte', kontakte: 'artist.kontakte', aufgaben: 'artist.aufgaben', links: 'artist.links' },
+  kuenstler: { projekte: 'artist.projekte', termine: 'artist.termine', kontakte: 'artist.kontakte', aufgaben: 'artist.aufgaben', links: 'artist.links' },
   projekt: { termine: 'project.termine', kontakte: 'project.kontakte', aufgaben: 'project.aufgaben', links: 'project.links' },
 };
 /** Became the Künstler type's name, which the Übersicht's list shows — not a heading of its own. */

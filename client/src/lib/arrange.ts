@@ -10,11 +10,11 @@ import { flow, ranks, shortestFit, type Item } from './gridLayout';
 
 /** Start width, narrowest width (columns) and the height assumed before a Bereich is measured. */
 export const KIND_SIZE: Record<BereichKind, { w: number; minW: number; est: number }> = {
-  aufgaben: { w: 8, minW: 4, est: 320 },
+  aufgaben: { w: 12, minW: 4, est: 320 },
   termine: { w: 5, minW: 3, est: 200 },
   kontakte: { w: 4, minW: 3, est: 160 },
   links: { w: 4, minW: 3, est: 160 },
-  notiz: { w: 4, minW: 2, est: 140 },
+  notiz: { w: 12, minW: 2, est: 140 },
   unterseiten: { w: 12, minW: 3, est: 200 },
   aufmerksamkeit: { w: 6, minW: 3, est: 220 },
   statistik: { w: 12, minW: 3, est: 130 },

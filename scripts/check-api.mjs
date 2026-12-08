@@ -1798,13 +1798,17 @@ try {
   {
     const src = await artistPage('Transfer-Quelle');
     const dst = await artistPage('Transfer-Ziel');
+    // The Künstler template has a Termine; the target's own layout drops it, so the move must create one.
+    const kTemplate = JSON.parse((await ok('GET', `/types/${TYPE.kuenstler}`)).template);
+    await ok('PATCH', `/pages/${dst.id}`, { layout: kTemplate.filter((b) => b.kind !== 'termine') });
+    const dstLayout = (await ok('GET', `/pages/${dst.id}`)).layout;
     const event = await ok('POST', '/events', { page_id: src.id, type: 'Termin', title: 'reist' });
     const moved = await ok('POST', '/transfer', { what: { kind: 'event', id: event.id }, to: { page_id: dst.id }, mode: 'move' });
     const there = await ok('GET', `/events/${event.id}`);
     check('an item moves to the target page, into its primary Bereich — stored by key', there.page_id === dst.id && there.bereich_key === 'termine', JSON.stringify([there.page_id, there.bereich_key]));
     check('…which is created when the page has none', moved.created_bereich === 'termine', JSON.stringify(moved));
     await ok('POST', `/transfer/${moved.token}/undo`);
-    check('undo puts it back and takes the Bereich away again', (await ok('GET', `/events/${event.id}`)).page_id === src.id && (await ok('GET', `/pages/${dst.id}`)).layout === null);
+    check('undo puts it back and takes the Bereich away again', (await ok('GET', `/events/${event.id}`)).page_id === src.id && !!dstLayout && (await ok('GET', `/pages/${dst.id}`)).layout === dstLayout);
     const reused = await req('POST', `/transfer/${moved.token}/undo`);
     check('a token undoes once', reused.status === 404, String(reused.status));
 
