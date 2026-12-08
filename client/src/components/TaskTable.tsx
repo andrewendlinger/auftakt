@@ -1282,14 +1282,13 @@ function CommentCell({
           past the one rule that would break it. */}
       <div
         ref={boxRef}
-        // Same box as the editor above — see the note on its className. The clamp grows with the
-        // padding it now has (12 → 14, i.e. 48 → 56 px) so the preview still shows two lines.
-        className={`cursor-text rounded-lg border border-transparent px-2 py-1 text-sm ${done ? DONE_STRUCK : 'text-neutral-600'} ${
-          !expanded && long ? 'max-h-14 overflow-hidden' : ''
-        }`}
+        data-comment-box
+        // Same box as the editor above — see the note on its className.
+        className={`cursor-text rounded-lg border border-transparent px-2 py-1 text-sm ${done ? DONE_STRUCK : 'text-neutral-600'}`}
         onDoubleClick={(e) => edit(caretPointIn(boxRef.current, e))}
       >
-        <Markdown className={done ? 'prose-md--done' : ''}>{task.comment}</Markdown>
+        {/* Collapsed by whole lines, not by a height: see `.prose-md--clamp`. */}
+        <Markdown className={`${done ? 'prose-md--done' : ''} ${!expanded && long ? 'prose-md--clamp' : ''}`}>{task.comment}</Markdown>
       </div>
       <div className="mt-0.5 flex gap-2 text-[11px] text-neutral-400">
         {long && (

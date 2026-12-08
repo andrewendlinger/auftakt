@@ -113,6 +113,18 @@ body {
   padding: 0.25em 0.5em;
   text-align: left;
 }
+/* A collapsed comment (TaskTable's CommentCell): two whole lines counted across its blocks, with
+   no margins so the box is exactly those lines. Trap: a double click on a later block's line then
+   resolves its caret (WP-56) up to one margin (~5 px) high. Two classes to outrank the rules above. */
+.prose-md.prose-md--clamp {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.prose-md.prose-md--clamp * {
+  margin-block: 0;
+}
 
 /* Roomy variant for the large notes fields and their reading view (WP-29a). At 0.35em two
    paragraphs sit a quarter of a line apart, so one Enter doesn't read as a break and users

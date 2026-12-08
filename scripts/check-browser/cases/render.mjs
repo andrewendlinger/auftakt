@@ -446,6 +446,11 @@ export async function runRender(fixtures) {
   const parentRow = (await addWide({ title: 'Probenplan verschicken', comment: 'Bis Freitag an alle.', ...personOf('Ben') })).body;
   await addWide({ title: 'Hotelzimmer buchen', parent_id: parentRow.id, ...personOf('Clara Musterfrau') });
   await addWide({ title: 'Programmheft Korrektur lesen', parent_id: parentRow.id });
+  // Blocks with margins between them, where a height clamp cut a line through.
+  const BLOCK_COMMENT =
+    'Kurz vorab.\n\n- Erstens die Technik am Vormittag prüfen und abnehmen lassen\n- Zweitens das Catering für den Abend bestätigen\n\n' +
+    'Danach die Abrechnung mit der Produktionsleitung durchgehen und ablegen.';
+  const blockRow = (await addWide({ title: 'Abend vorbereiten', comment: BLOCK_COMMENT })).body;
 
   const lp = await open(lctx, '/');
   await pin(lp, wideSeason.id, `/p/${widePage.id}`);
@@ -600,6 +605,28 @@ export async function runRender(fixtures) {
     `${JSON.stringify(afterCancel)} · ${JSON.stringify(cancelClick)}`,
   );
 
+  // A collapsed comment shows whole lines: its box is padding and border plus exactly two lines,
+  // for one paragraph and across blocks with margins between them alike.
+  const clamps = await Promise.all(
+    [longRow.id, blockRow.id].map((id) =>
+      lp
+        .locator(`tr[data-task-id="${id}"] [data-comment-box]`)
+        .evaluate((box) => {
+          const s = getComputedStyle(box);
+          const px = (v) => parseFloat(v);
+          const want = px(s.borderTopWidth) + px(s.borderBottomWidth) + px(s.paddingTop) + px(s.paddingBottom) + 2 * px(s.lineHeight);
+          const md = box.firstElementChild;
+          const cut = !!md && md.scrollHeight > md.clientHeight;
+          return { h: Math.round(box.getBoundingClientRect().height * 10) / 10, want, cut };
+        })
+        .catch(() => null),
+    ),
+  );
+  check(
+    'L3: ein eingeklappter Kommentar zeigt zwei ganze Zeilen — als Absatz wie über Blöcke hinweg',
+    clamps.every((c) => !!c && c.cut && Math.abs(c.h - c.want) <= 0.5),
+    JSON.stringify(clamps),
+  );
   await lp.close();
 
   // L4 · four custom columns cannot fit 1074 px. Asserted: that this really is the overflow case;
