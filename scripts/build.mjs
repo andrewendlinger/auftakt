@@ -26,6 +26,8 @@ const common = {
 // import like every other `node:` module. The createRequire banner lets any bundled CJS deps work.
 // The one external, `@aws-sdk/client-s3`, is unzipper's optional S3 source (reached through
 // ExcelJS's stream reader, which the export never uses): it is required lazily and never installed.
+// Trap: under server/package.json's unzipper override, that stream reader throws on any .xlsx —
+// an import would have to use `wb.xlsx.load`.
 await build({
   ...common,
   entryPoints: ['server/src/index.ts'],
