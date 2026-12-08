@@ -28,7 +28,6 @@ const WRITABLE_SETTINGS = new Set<string>([
   ...ARRAY_KEYS,
   'saison',
   'attention_window_days',
-  'event_window_days',
 ]);
 
 function safeParse(s: string): unknown {

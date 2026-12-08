@@ -73,7 +73,7 @@ export function NewSeasonDialog({ onClose }: { onClose: () => void }) {
   const ok = name.trim().length > 0 && !taken && srcId !== undefined && pagesReady && !busy;
 
   // What `setup_from` carries (the server's `copySetup` and `SETUP_SETTINGS`), each under the
-  // name Einstellungen gives it. `event_window_days` goes too, but nothing in the app shows it.
+  // name Einstellungen gives it.
   const types = [...(setup.types ?? [])].sort((a, b) => a.sort_order - b.sort_order || a.id - b.id);
   const statusCol = setup.columns?.find((c) => c.kind === 'builtin' && c.key === 'status');
   const statuses = parseColumnOptions(statusCol?.options);

@@ -289,4 +289,5 @@ export const SETTINGS_REMOVED_IN_V2 = [
   'artist_layout_saved',
   'project_layout_saved',
   'project_statuses',
+  'event_window_days',
 ] as const;
