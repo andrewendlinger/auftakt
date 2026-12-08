@@ -435,10 +435,13 @@ function PageHeader({
             {pageIcon(tree, treePage)}
           </span>
           <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-2 text-xs font-semibold uppercase tracking-wider text-neutral-500" data-kicker>
-              {type?.name}
-              {page.code && <CodeBadge code={page.code} color={color} />}
-            </div>
+            {/* The root is the season itself, not a page of its type: no type label above its name. */}
+            {(page.parent_id !== null || page.code) && (
+              <div className="flex flex-wrap items-center gap-2 text-xs font-semibold uppercase tracking-wider text-neutral-500" data-kicker>
+                {page.parent_id !== null && type?.name}
+                {page.code && <CodeBadge code={page.code} color={color} />}
+              </div>
+            )}
             {editingName ? (
               <InlineInput
                 value={page.name}
