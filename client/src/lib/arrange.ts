@@ -203,10 +203,13 @@ export function sameArrangement(a: readonly Bereich[], b: readonly Bereich[]): b
   return canon(a) === canon(b);
 }
 
-/** The boxes `flow` places for a layout, with the heights the tiles measure (or their estimate). */
+/**
+ * The boxes `flow` places for a layout, with the heights the tiles measure (or their estimate). A
+ * fixed `h` is a cap, so a tile counts at what it measures below it — as `Grid` flows it.
+ */
 export function itemsOf(layout: readonly Bereich[], heightOf: (b: Bereich) => number): Item[] {
   const order = new Map(readingOrder(layout).map((b, i) => [b.key, i]));
-  return layout.map((b) => ({ id: b.key, x: b.x, w: b.w, key: order.get(b.key) ?? 0, h: b.h ?? heightOf(b) }));
+  return layout.map((b) => ({ id: b.key, x: b.x, w: b.w, key: order.get(b.key) ?? 0, h: Math.min(b.h ?? Infinity, heightOf(b)) }));
 }
 
 /** Where a Bereich of width `w` added by the catalog sits highest, given the boxes as measured. */
