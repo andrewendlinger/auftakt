@@ -94,7 +94,7 @@ const SCENARIOS = [
   { name: 'routes', run: runRoutes, checks: 10 },
   { name: 'tree', run: runTree, checks: 23 },
   { name: 'grid', run: runGrid, checks: 33 },
-  { name: 'templates', run: runTemplates, checks: 26 },
+  { name: 'templates', run: runTemplates, checks: 27 },
   { name: 'moves', run: runMoves, checks: 30 },
   { name: 'transfer', run: runTransfer, checks: 59 },
   { name: 'trash', run: runTrash, checks: 21 },

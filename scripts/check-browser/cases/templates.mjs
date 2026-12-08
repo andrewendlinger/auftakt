@@ -282,7 +282,8 @@ export async function runTemplates(fixtures) {
   await t.locator('[data-new-type-name]').fill(typeName);
   const created = nextWrite(t, 'POST', '/types');
   await clickIfThere(t.locator('[data-create-type]'));
-  const made = (await created)?.answer;
+  const createdRes = await created;
+  const made = createdRes?.answer;
   const tab = t.locator(`[data-type-tab="${made?.key ?? 'kein-solcher-typ'}"]`);
   // Asked in the other window: the new type reaches it without a reload.
   await clickIfThere(w4.locator('[data-new-page]'));
@@ -290,6 +291,23 @@ export async function runTemplates(fixtures) {
   await w4.keyboard.press('Escape');
   check('„Neuer Typ“ adds a tab and an entry in „+ Seite“', (await shown(tab)) && offered.includes(typeName), offered.replace(/\n/g, ' | '));
   await clickIfThere(tab);
+  const stored = typeof made?.template === 'string' ? jsonOr(made.template) : null;
+  const notiz = Array.isArray(stored) ? stored.find((b) => b.kind === 'notiz') : undefined;
+  const spans = await until(
+    () =>
+      t.evaluate(() => {
+        const grid = document.querySelector('[data-grid]')?.getBoundingClientRect().width;
+        const tile = document.querySelector('[data-tile="notiz1"]')?.getBoundingClientRect().width;
+        return grid && tile ? `${Math.round(tile)}/${Math.round(grid)}` : '';
+      }),
+    (x) => /^(\d+)\/\1$/.test(x),
+    5000,
+  );
+  check(
+    '…whose template starts with a Notiz across the full width',
+    notiz?.x === 0 && notiz?.w === 12 && /^(\d+)\/\1$/.test(spans),
+    `${Array.isArray(stored) ? stored.map((b) => `${b.key}:${b.x}+${b.w}`).join(' ') : made?.template} · ${spans}`,
+  );
   const removed = nextWrite(t, 'DELETE', `/types/${made?.id}`);
   await clickIfThere(t.locator('[data-delete-type]'));
   check('…and an unused type can be deleted', (await removed)?.status === 200 && (await gone(tab, 5000)));
