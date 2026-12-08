@@ -4052,16 +4052,21 @@ hovered or focused.** Three forms were weighed:
   custom column is the one they edit.
 - *An overflow menu.* It never covers anything, but ＋ and 🗑, used on every planning pass, would
   become two clicks each, and the swatch grid would become a popover inside a menu.
-- *On hover of the ⋯ column* — chosen. A faint ⋯ shows on every row and brightens on row hover,
-  like the ⠿. The toolbar covers the end of the row only while the pointer is on the ⋯ or the
-  toolbar. The ⋯ stays at the toolbar's right end, so the pointer that opened it is on no button.
-  The order is the old one, so Tab walks ＋, ⇄, swatch and 🗑 from the last value, and keyboard
-  focus inside (`:focus-visible`) shows the toolbar. Focus a mouse leaves behind does not: the
-  swatch's `pick` and the delete dialog's return refocus a button, and with `focus-within` that
-  held the toolbar open, so the next click on the cell's value deleted the task. It stays up while
-  its swatch or move menu is open (`aria-expanded`).
-  Accepted on touch: a tap on the ⋯ opens the toolbar only through the browser's sticky hover, so
-  an action takes two taps and the toolbar stays open until the next tap elsewhere.
+- *On hover of the ⋯ column, or a click on the ⋯* — chosen. A faint ⋯ shows on every row and
+  brightens on row hover, like the ⠿. The toolbar covers the end of the row only while the pointer
+  is on the ⋯ or the toolbar. The ⋯ stays at the toolbar's right end, so the pointer that opened it
+  is on no action. The order is the old one, so Tab walks ＋, ⇄, swatch and 🗑 from the last value.
+  The ⋯ is also a button (`aria-expanded`), because hover alone left touch-only screens without
+  the actions: Tailwind gates `group-hover` on `(hover: hover)`, so on a 2-in-1 in tablet mode a tap
+  unfolded nothing. A click or tap on ⋯ opens the toolbar, and so does keyboard focus
+  (`:focus-visible`) entering it. It closes on ⋯ again, a pointerdown outside the cell, Escape
+  (focus back to ⋯), an action, or focus leaving the cell. It also stays up while its swatch or
+  move menu is open.
+  The rule throughout: the toolbar shows only in a state that also makes it clickable, and only
+  one the user just entered. Focus alone never shows it. Focus a mouse leaves behind (the swatch's
+  `pick`, the delete dialog's return to 🗑) once held it open with `focus-within`, and the next
+  click on the cell's value deleted the task. A keyboard-only `:focus-visible` rule then showed it
+  without taking clicks.
 
 **Sideways scrolling is the last resort, and it shows.** When the minimums cannot fit, for example
 with the demo's four custom columns, the table scrolls inside its Bereich as before. The side that

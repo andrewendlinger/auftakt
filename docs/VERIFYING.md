@@ -635,7 +635,8 @@ verified by hand, and the gate itself is written from this list.
   moves the mouse — so `click()` on a Termin's „Bearbeiten" times out as „<span> intercepts pointer
   events" (the label under it) against working code, and `force` would click the label instead.
   Hover the row first: `rowAction(row, selector)` in `browser.mjs`.
-- **…but a task row's ＋/⇄/swatch/🗑 take no click until its *last cell* is hovered.** They unfold
+- **…but a task row's ＋/⇄/swatch/🗑 take no click until its *last cell* is hovered** (or its ⋯,
+  `button[aria-label="Aktionen"]`, clicked). They unfold
   from the ⋯ in the narrow actions column (`ROW_ACTIONS` in `TaskTable`), not on row hover, so
   `rowAction` hovers the row and reveals nothing. `taskAction(row, selector)` hovers
   `td:last-child`; `openRowMove` picks it for a task row by `[data-row-actions]`. Selectors and
@@ -644,6 +645,11 @@ verified by hand, and the gate itself is written from this list.
   `opacity` for that. And to ask whether the toolbar is *in the way* of the cell under it, move the
   mouse there with `page.mouse.move`, not `hover()`: a toolbar that is in the way fails `hover()`
   as a thrown timeout instead of a red (case L3).
+- **Tailwind 4's `hover:` and `group-hover:` exist only under `@media (hover: hover)`.** A context
+  with `hasTouch: true` already reports `(hover: none)`, so nothing that unfolds on hover unfolds
+  there, and `hover()` proves nothing about touch. That context is the cheap way to ask whether a
+  touch-only screen reaches something: `tap()` the control (case L3 taps the row's ⋯ button,
+  `button[aria-label="Aktionen"]`).
 - **Focus is not „keyboard focus".** After a mouse click, the `.focus()` that `ColorSwatchPicker`'s
   `pick` or a closing `Modal` makes does not match `:focus-visible` in Chromium; after Escape or
   Tab it does. So a mouse-driven repro must read `matches(':focus-visible')`, not

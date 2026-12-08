@@ -2,6 +2,7 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -143,15 +144,15 @@ const TD_FIT: Record<ColumnFit, string> = {
 };
 
 /**
- * The row's actions as a toolbar unfolding leftwards from the ⋯ in the narrow last column — on
- * hover of that column, on keyboard focus inside it, and while one of its popovers is open.
- * Not on row hover: there it would cover the last data column's first line wherever the pointer
- * is on the row. Clickable only while hovered or a popover is open, so it never takes a click
- * meant for that cell. `:focus-visible`, not `focus-within`: focus a mouse leaves on ⇄, the swatch
- * or 🗑 held it open, and the next click on the cell's value hit 🗑.
+ * The row's actions as a toolbar unfolding leftwards from the ⋯ in the narrow last column. Not on
+ * row hover: there it would cover the last data column's first line wherever the pointer is.
+ * Shown only in states that also make it clickable, and only ones the user just entered: hover of
+ * that column (mouse only — Tailwind gates `group-hover` on `(hover: hover)`), `data-open`
+ * (`ActionsCell`), or one of its popovers open. Never on focus alone: focus a mouse leaves on ⇄,
+ * the swatch or 🗑 held it open over the cell, and the next click on the cell's value hit 🗑.
  */
 const ROW_ACTIONS =
-  'pointer-events-none absolute right-1 top-2 z-10 flex items-center gap-0.5 rounded-lg bg-white opacity-0 shadow-sm ring-1 ring-black/5 transition group-hover/actions:pointer-events-auto group-hover/actions:opacity-100 has-focus-visible:opacity-100 has-[[aria-expanded=true]]:pointer-events-auto has-[[aria-expanded=true]]:opacity-100';
+  'pointer-events-none absolute right-1 top-2 z-10 flex items-center gap-0.5 rounded-lg bg-white opacity-0 shadow-sm ring-1 ring-black/5 transition group-hover/actions:pointer-events-auto group-hover/actions:opacity-100 data-open:pointer-events-auto data-open:opacity-100 has-[[aria-expanded=true]]:pointer-events-auto has-[[aria-expanded=true]]:opacity-100';
 
 /**
  * Which edges of the table's scroller hide columns. Sideways scrolling is the last resort (many
@@ -989,19 +990,52 @@ function DataCell({ row, columnId }: TaskCellProps) {
  * Trailing row actions: add subtask, move, colour, delete — a ⋯ at rest, the toolbar on demand
  * (`ROW_ACTIONS`; docs/DECISIONS.md „The task table fits its Bereich").
  */
+/**
+ * The ⋯ is a button, so touch and keyboard can open the toolbar without hover. Open: a click on ⋯,
+ * or keyboard focus (`:focus-visible`) entering the actions from outside. Closed: ⋯ again, a
+ * pointerdown outside the cell, Escape (focus back to ⋯), an action, or focus leaving the cell.
+ */
 function ActionsCell({ row }: TaskCellProps) {
   const api = useTaskTableApi();
   const task = row.original;
-  const more = <MoreIcon className="h-4 w-4" />;
+  const [open, setOpen] = useState(false);
+  const cellRef = useRef<HTMLDivElement>(null);
+  const moreRef = useRef<HTMLButtonElement>(null);
+  const inCell = (n: EventTarget | null) => n instanceof Node && !!cellRef.current?.contains(n);
+  useEffect(() => {
+    if (!open) return;
+    // Capture: a popover's backdrop or a row's own handler must not swallow it first.
+    const onDown = (e: PointerEvent) => {
+      if (!inCell(e.target)) setOpen(false);
+    };
+    document.addEventListener('pointerdown', onDown, true);
+    return () => document.removeEventListener('pointerdown', onDown, true);
+  }, [open]);
+  const run = (action: () => void) => () => {
+    setOpen(false);
+    action();
+  };
   return (
-    <>
-      <span
-        aria-hidden
-        className="flex h-7 w-6 items-center justify-center text-neutral-400 opacity-40 transition-opacity group-hover:opacity-100"
-      >
-        {more}
-      </span>
-      <div data-row-actions className={ROW_ACTIONS}>
+    <div
+      ref={cellRef}
+      // Native containment, not React's tree: focus coming back from a portalled popover counts
+      // as entering, so a keyboard close of the swatch grid leaves the toolbar open and clickable.
+      onFocus={(e) => {
+        if (inCell(e.relatedTarget) || !e.target.closest('[data-row-actions]')) return;
+        if (e.target.matches(':focus-visible')) setOpen(true);
+      }}
+      onBlur={(e) => {
+        if (!inCell(e.relatedTarget) && inCell(e.target)) setOpen(false);
+      }}
+      onKeyDown={(e) => {
+        if (e.key !== 'Escape' || !open) return;
+        e.preventDefault();
+        e.stopPropagation();
+        setOpen(false);
+        moreRef.current?.focus();
+      }}
+    >
+      <div data-row-actions data-open={open || undefined} className={ROW_ACTIONS}>
         {/* Subtasks are one level deep, so only a task that is not itself a subtask can get one.
             The test is `parent_id`, not `row.depth === 0`: depth is a *render position*, and
             `topLevel` promotes orphans — subtasks whose parent is soft-deleted or archived — to
@@ -1013,7 +1047,7 @@ function ActionsCell({ row }: TaskCellProps) {
             size="sm"
             title="Unteraufgabe hinzufügen"
             aria-label="Unteraufgabe hinzufügen"
-            onClick={() => api.startSubtask(task.id)}
+            onClick={run(() => api.startSubtask(task.id))}
           >
             <PlusIcon className="h-4 w-4" />
           </IconButton>
@@ -1021,17 +1055,31 @@ function ActionsCell({ row }: TaskCellProps) {
         <RowMoveButton dense req={api.moveRequest(task)} />
         <ColorSwatchPicker
           value={task.color}
-          onChange={(color) => api.commit(task, { color }, 'Farbänderung')}
+          onChange={(color) => {
+            setOpen(false);
+            api.commit(task, { color }, 'Farbänderung');
+          }}
         />
-        <IconButton variant="danger" size="sm" title="Löschen" onClick={() => api.requestDelete(task)}>
+        <IconButton variant="danger" size="sm" title="Löschen" onClick={run(() => api.requestDelete(task))}>
           <TrashIcon className="h-4 w-4" />
         </IconButton>
-        {/* Where the resting ⋯ is, so the pointer that opened the toolbar is on no button. */}
-        <span aria-hidden className="flex h-7 w-6 items-center justify-center text-neutral-400">
-          {more}
-        </span>
+        {/* Room for the ⋯ below, which sits over the toolbar's right end. */}
+        <span aria-hidden className="h-7 w-6 shrink-0" />
       </div>
-    </>
+      <button
+        ref={moreRef}
+        type="button"
+        aria-label="Aktionen"
+        title="Aktionen"
+        aria-expanded={open}
+        onClick={() => setOpen((o) => !o)}
+        className={`relative z-20 flex h-7 w-6 items-center justify-center rounded-lg text-neutral-400 transition-opacity hover:text-neutral-700 group-hover:opacity-100 ${
+          open ? 'opacity-100' : 'opacity-40'
+        }`}
+      >
+        <MoreIcon className="h-4 w-4" />
+      </button>
+    </div>
   );
 }
 

@@ -618,6 +618,57 @@ export async function runRender(fixtures) {
     `${JSON.stringify(afterCancel)} · ${JSON.stringify(cancelClick)}`,
   );
 
+  // The ⋯ is a button: a click opens the toolbar without hover, clickable, until a click elsewhere.
+  const moreOf = (tr) => tr.locator('button[aria-label="Aktionen"]');
+  /** Shown, clickable, its ⋯'s `aria-expanded`, and whether a click at 🗑's middle reaches 🗑. */
+  const openBar = (tr) =>
+    tr
+      .evaluate((row) => {
+        const bar = row.querySelector('[data-row-actions]');
+        const bin = row.querySelector('button[title="Löschen"]');
+        const r = bin?.getBoundingClientRect();
+        const hit = r ? document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) : null;
+        return {
+          opacity: bar ? getComputedStyle(bar).opacity : null,
+          events: bar ? getComputedStyle(bar).pointerEvents : null,
+          expanded: row.querySelector('button[aria-label="Aktionen"]')?.getAttribute('aria-expanded') ?? null,
+          binHit: !!bin && !!hit && (hit === bin || bin.contains(hit)),
+        };
+      })
+      .catch(() => null);
+  const clickable = (b) => !!b && b.opacity === '1' && b.events === 'auto' && b.expanded === 'true' && b.binHit;
+  await moreOf(longTr).click({ timeout: 5000 }).catch(() => {});
+  await lp.mouse.move(2, 2);
+  const byClick = await until(() => openBar(longTr), clickable, 3000);
+  check('L3: ein Klick auf ⋯ öffnet die Werkzeugleiste — sichtbar und klickbar, ohne dass die Maus darauf bleibt', clickable(byClick), JSON.stringify(byClick));
+  const elsewhere = lp.locator(`tr[data-task-id="${blockRow.id}"] [data-comment-box]`);
+  await elsewhere.click({ timeout: 5000 }).catch(() => {});
+  const afterOutside = await until(() => openBar(longTr), (b) => resting(b) && b?.expanded === 'false', 3000);
+  check('L3: …und ein Klick woanders schließt sie wieder', resting(afterOutside) && afterOutside?.expanded === 'false', JSON.stringify(afterOutside));
+  await moreOf(longTr).focus({ timeout: 5000 }).catch(() => {});
+  await lp.keyboard.press('Enter');
+  const byEnter = await until(() => openBar(longTr), clickable, 3000);
+  await lp.keyboard.press('Escape');
+  const afterEscape = await until(() => openBar(longTr), (b) => resting(b), 3000);
+  const onMore = await moreOf(longTr).evaluate((el) => el === document.activeElement).catch(() => false);
+  check(
+    'L3: Enter auf ⋯ öffnet sie, Escape schließt sie und lässt den Fokus auf ⋯',
+    clickable(byEnter) && resting(afterEscape) && onMore,
+    `${JSON.stringify(byEnter)} · ${JSON.stringify(afterEscape)} · Fokus auf ⋯ ${onMore}`,
+  );
+  // Escape out of a mouse-opened colour grid hands focus back as keyboard focus: what shows then
+  // must take a click, and what takes no click must not show.
+  await taskAction(longTr, 'button[aria-label="Farbe wählen"]');
+  await shown(lp.locator('button[data-color]').first(), 3000);
+  await lp.keyboard.press('Escape');
+  await gone(lp.locator('button[data-color]').first(), 3000);
+  await lp.mouse.move(2, 2);
+  const honest = (b) => !!b && ((b.opacity === '1' && b.events === 'auto') || (b.opacity === '0' && b.events === 'none'));
+  const afterGrid = await until(() => openBar(longTr), honest, 3000);
+  check('L3: nach Escape aus dem Farbraster ist die Werkzeugleiste entweder klickbar oder unsichtbar', honest(afterGrid), JSON.stringify(afterGrid));
+  await elsewhere.click({ timeout: 5000 }).catch(() => {});
+  await until(() => openBar(longTr), (b) => resting(b), 3000);
+
   // A collapsed comment shows whole lines: its box is padding and border plus exactly two lines,
   // for one paragraph and across blocks with margins between them alike.
   const clamps = await Promise.all(
@@ -641,6 +692,40 @@ export async function runRender(fixtures) {
     JSON.stringify(clamps),
   );
   await lp.close();
+
+  // Touch: Tailwind gates `group-hover` on `(hover: hover)`, so on a touch-only screen hover never
+  // unfolds the toolbar — the ⋯ button is the only way to the row's actions there.
+  const touchCtx = await chrome.newContext({ reducedMotion: 'reduce', viewport: LAPTOP, hasTouch: true });
+  const touchPage = await open(touchCtx, '/');
+  await pin(touchPage, wideSeason.id, `/p/${widePage.id}`);
+  const tTr = touchPage.locator(`tr[data-task-id="${longRow.id}"]`);
+  await shown(tTr);
+  await tTr.scrollIntoViewIfNeeded();
+  const noHover = await touchPage.evaluate(() => matchMedia('(hover: none)').matches);
+  await moreOf(tTr)
+    .tap({ timeout: 5000 })
+    .catch(() => {});
+  const byTap = await until(() => openBar(tTr), clickable, 3000);
+  check('L3: auf einem reinen Touch-Bildschirm öffnet ein Tipp auf ⋯ die Werkzeugleiste, klickbar', noHover && clickable(byTap), `hover: none ${noHover} · ${JSON.stringify(byTap)}`);
+  await tTr
+    .locator('button[aria-label="Farbe wählen"]')
+    .tap({ timeout: 5000 })
+    .catch(() => {});
+  const tapped = touchPage.locator('button[data-color]').nth(2);
+  const tapColour = (await shown(tapped, 3000)) ? await tapped.getAttribute('data-color') : null;
+  const tapPatch = touchPage
+    .waitForResponse((r) => r.request().method() === 'PATCH' && new URL(r.url()).pathname === `/api/tasks/${longRow.id}`, { timeout: 8000 })
+    .catch(() => null);
+  await tapped.tap({ timeout: 5000 }).catch(() => {});
+  await tapPatch;
+  const afterTapPick = await until(() => openBar(tTr), (b) => resting(b) && b?.expanded === 'false', 3000);
+  const tapStored = (await send('GET', W(`/tasks/${longRow.id}`))).body?.color ?? null;
+  check(
+    '…und ein Tipp auf eine Farbe setzt sie und klappt die Leiste zu',
+    !!tapColour && tapStored === tapColour && resting(afterTapPick) && afterTapPick?.expanded === 'false',
+    `${tapColour} → ${tapStored} · ${JSON.stringify(afterTapPick)}`,
+  );
+  await touchCtx.close();
 
   // L4 · four custom columns cannot fit 1074 px. Asserted: that this really is the overflow case;
   // that the hidden side carries a cue over the scroller's full height and the other side none;
@@ -673,7 +758,7 @@ export async function runRender(fixtures) {
     const s = t.querySelector('div.overflow-x-auto')?.getBoundingClientRect();
     const ths = t.querySelectorAll('thead th');
     const last = ths[ths.length - 2]?.getBoundingClientRect();
-    const more = t.querySelector('tr[data-task-id] td:last-child > span')?.getBoundingClientRect();
+    const more = t.querySelector('tr[data-task-id] button[aria-label="Aktionen"]')?.getBoundingClientRect();
     if (!s || !last || !more) return 'fehlt';
     return last.right <= s.right + 0.5 && more.right <= s.right + 0.5
       ? ''
