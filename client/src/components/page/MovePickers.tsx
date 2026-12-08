@@ -139,12 +139,15 @@ export function PageMenu({
   pageId,
   anchor,
   onPick,
+  onAddCode,
   onClose,
 }: {
   tree: PageTree;
   pageId: ID;
   anchor: DOMRect;
   onPick: (pick: MovePick) => void;
+  /** Opens the header's Kürzel editor — so only the page bar's menu passes it, not a sidebar row's. */
+  onAddCode?: () => void;
   onClose: () => void;
 }) {
   const page = tree.byId.get(pageId);
@@ -168,6 +171,21 @@ export function PageMenu({
         Auch zeigen unter …
       </MenuItem>
       <SeasonEntries target={isRoot ? null : { kind: 'page', id: pageId }} onPicked={onClose} />
+      {onAddCode && !page.code && (
+        <>
+          <MenuSeparator />
+          <MenuItem
+            tag="add-code"
+            hint="Etwa „K3a“ — im Seitenbaum und auf Karten"
+            onClick={() => {
+              onClose();
+              onAddCode();
+            }}
+          >
+            Kürzel hinzufügen
+          </MenuItem>
+        </>
+      )}
     </Panel>
   );
 }

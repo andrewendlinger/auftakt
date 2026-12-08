@@ -1,10 +1,27 @@
 /**
- * AZ–BA · the sidebar's page tree. AZ reads it on HOME (depth, references, the current row,
- * collapse, and the Unterseiten cards it opens from); BA writes to it in `treeSeason` (new pages, the page menu, the toggle, the broadcast).
+ * AZ–BA2 · the sidebar's page tree. AZ reads it on HOME (depth, references, the current row,
+ * collapse, and the Unterseiten cards it opens from); BA writes to it in `treeSeason` (new pages, the page menu, the toggle, the broadcast);
+ * BA2 edits a page's Kürzel there — in the header, and through „Kürzel hinzufügen" in the page menu.
  */
 
 import { RUN, UI } from '../config.mjs';
-import { clickIfThere, gone, gotoPage, open, openPageMenu, pageView, pin, refRow, rowAction, shown, treeRow, until, windows } from '../browser.mjs';
+import {
+  clickIfThere,
+  gone,
+  gotoPage,
+  menuItem,
+  open,
+  openPageMenu,
+  pageView,
+  pin,
+  pressUndo,
+  refRow,
+  rowAction,
+  shown,
+  treeRow,
+  until,
+  windows,
+} from '../browser.mjs';
 import { check } from '../report.mjs';
 import { api, scoped } from '../stack.mjs';
 
@@ -254,6 +271,95 @@ export async function runTree(fixtures) {
   check('the sidebar toggle hides the tree', hidden && (await toggle.getAttribute('aria-pressed')) === 'false');
   await clickIfThere(toggle);
   check('…and brings it back', (await shown(a.locator('[data-sidebar]'), 3000)) && (await toggle.getAttribute('aria-pressed')) === 'true');
+
+  // ======================================================================== BA2 · a page's Kürzel
+  // Edited where the name is, in the header: a click on the badge, or „Kürzel hinzufügen" in the
+  // page bar's ⋯ for a page without one (11, the demo's one Projekt without). Stored NULL when
+  // cleared; its undo is Cmd+Z, as a rename's is.
+  console.log('\nBA2 · das Kürzel einer Seite');
+  const codeOf = async (id) => (await api(T(`/pages/${id}`))).code;
+  const rowText = (w, id) => treeRow(w, id).innerText().catch(() => '');
+  /** Type into an open Kürzel editor and press `key`; false when none opened, so the checks report it rather than the file throwing. */
+  const typeCode = (field, text, key) =>
+    field
+      .fill(text, { timeout: 5000 })
+      .then(() => field.press(key))
+      .then(() => true, () => false);
+  await gotoPage(a, 12);
+  const badge = pageView(a, 12).locator('[data-page-code]');
+  const codeField = pageView(a, 12).locator('[data-kicker] input');
+  await clickIfThere(badge);
+  check(
+    'a click on the Kürzel opens it in the header, focused, holding its value',
+    (await shown(codeField, 5000)) &&
+      (await codeField.inputValue().catch(() => null)) === 'KA1' &&
+      (await codeField.evaluate((el) => el === document.activeElement).catch(() => false)),
+  );
+  await typeCode(codeField, 'KA9', 'Enter');
+  const edited = await until(() => codeOf(12), (c) => c === 'KA9', 8000);
+  const sideEdited = await until(() => rowText(a, 12), (t) => /KA9/.test(t), 5000);
+  check(
+    '…Enter stores the new one, and the header and the sidebar show it',
+    edited === 'KA9' && (await badge.innerText().catch(() => '')) === 'KA9' && /KA9/.test(sideEdited),
+    `${edited} · ${sideEdited.replace(/\n/g, ' ')}`,
+  );
+  check('…the other window’s sidebar as well', /KA9/.test(await until(() => rowText(b, 12), (t) => /KA9/.test(t), 5000)));
+
+  const codeNet = recordApi(a);
+  await clickIfThere(badge);
+  const typedXX = await typeCode(codeField, 'XX', 'Escape');
+  await a.waitForTimeout(300);
+  codeNet.stop();
+  const writes = codeNet.seen.filter((r) => !r.startsWith('GET'));
+  check(
+    'Escape leaves it as it was and sends nothing',
+    typedXX && (await codeField.count()) === 0 && (await badge.innerText().catch(() => '')) === 'KA9' && writes.length === 0,
+    writes.join(', ') || 'keine Schreibanfrage',
+  );
+
+  await clickIfThere(badge);
+  await typeCode(codeField, '', 'Enter');
+  const cleared = await until(() => codeOf(12), (c) => c === null, 8000);
+  const sideCleared = await until(() => rowText(a, 12), (t) => !/KA9/.test(t), 5000);
+  check(
+    'clearing it removes the Kürzel — NULL, and no badge in the header or the sidebar',
+    cleared === null && (await gone(badge, 5000)) && !/KA9/.test(sideCleared),
+    `${JSON.stringify(cleared)} · ${sideCleared.replace(/\n/g, ' ')}`,
+  );
+  const undone = await pressUndo(a);
+  const back = await until(() => codeOf(12), (c) => c === 'KA9', 8000);
+  check(
+    'Cmd+Z puts it back, with a toast like a rename’s, and the sidebar follows',
+    /Kürzeländerung rückgängig gemacht/.test(undone) && back === 'KA9' && /KA9/.test(await until(() => rowText(a, 12), (t) => /KA9/.test(t), 5000)),
+    `${undone} · ${back}`,
+  );
+
+  const withCode = await openPageMenu(a);
+  const offeredWith = withCode ? await menuItem(withCode, 'add-code').count() : -1;
+  await a.keyboard.press('Escape');
+  await gotoPage(a, 11);
+  const without = await openPageMenu(a);
+  const add = without ? menuItem(without, 'add-code') : null;
+  check(
+    '„Kürzel hinzufügen“ is in the ⋯ of a page without one, and not of a page with one',
+    offeredWith === 0 && !!add && (await add.innerText().catch(() => '')).startsWith('Kürzel hinzufügen'),
+    `mit Kürzel ${offeredWith}`,
+  );
+  const newField = pageView(a, 11).locator('[data-kicker] input');
+  if (add) await clickIfThere(add);
+  check(
+    '…and opens the same editor in the header, focused and empty',
+    (await shown(newField, 5000)) &&
+      (await newField.inputValue().catch(() => null)) === '' &&
+      (await newField.evaluate((el) => el === document.activeElement).catch(() => false)),
+  );
+  await typeCode(newField, '  NR1  ', 'Enter');
+  const added = await until(() => codeOf(11), (c) => c === 'NR1', 8000);
+  check(
+    '…where a new one is stored trimmed and shows in the sidebar',
+    added === 'NR1' && /NR1/.test(await until(() => rowText(a, 11), (t) => /NR1/.test(t), 5000)),
+    JSON.stringify(added),
+  );
   await a.close();
   await b.close();
 }

@@ -71,7 +71,7 @@ here.
 | `landing.mjs` | AP–AS | the season landing page (`#/saisons`) and its two conflicting blobs |
 | `reorder.mjs` | AT–AW | the reorderable surfaces (AX is retired) |
 | `routes.mjs` | AY | the old URLs and where they land |
-| `tree.mjs` | AZ–BA | the sidebar's page tree, read and written |
+| `tree.mjs` | AZ–BA2 | the sidebar's page tree, read and written, and a page's Kürzel (BA2) |
 | `grid.mjs` | BB–BF | the page grid: edit mode, move, resize, a fixed height as a cap (BC2), catalog, removal, Gruppe |
 | `templates.mjs` | BG–BI | the template marker, adopting a layout, the type editor |
 | `moves.mjs` | BJ–BN | moving items, Bereiche and pages inside a season, and references |
