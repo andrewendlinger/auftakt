@@ -115,11 +115,13 @@ body {
 }
 /* A collapsed comment (TaskTable's CommentCell): two whole lines counted across its blocks, with
    no margins so the box is exactly those lines. Trap: a double click on a later block's line then
-   resolves its caret (WP-56) up to one margin (~5 px) high. Two classes to outrank the rules above. */
+   resolves its caret (WP-56) up to one margin (~5 px) high. Two classes to outrank the rules above.
+   `max-height` is the backstop: the clamp counts no line inside a table. */
 .prose-md.prose-md--clamp {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
+  max-height: 2lh;
   overflow: hidden;
 }
 .prose-md.prose-md--clamp * {

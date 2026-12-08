@@ -451,6 +451,11 @@ export async function runRender(fixtures) {
     'Kurz vorab.\n\n- Erstens die Technik am Vormittag prüfen und abnehmen lassen\n- Zweitens das Catering für den Abend bestätigen\n\n' +
     'Danach die Abrechnung mit der Produktionsleitung durchgehen und ablegen.';
   const blockRow = (await addWide({ title: 'Abend vorbereiten', comment: BLOCK_COMMENT })).body;
+  // `-webkit-line-clamp` counts no line inside a table: only the clamp's height backstop caps it.
+  const TABLE_COMMENT =
+    '| Zeit | Was |\n|---|---|\n| 14:00 | Aufbau und Technik |\n| 17:00 | Soundcheck mit Band |\n| 19:00 | Einlass |\n| 20:00 | Beginn |\n\n' +
+    'Danach Abbau, Übergabe an die Haustechnik.';
+  const tableRow = (await addWide({ title: 'Ablauf festhalten', comment: TABLE_COMMENT })).body;
 
   const lp = await open(lctx, '/');
   await pin(lp, wideSeason.id, `/p/${widePage.id}`);
@@ -670,9 +675,9 @@ export async function runRender(fixtures) {
   await until(() => openBar(longTr), (b) => resting(b), 3000);
 
   // A collapsed comment shows whole lines: its box is padding and border plus exactly two lines,
-  // for one paragraph and across blocks with margins between them alike.
+  // for one paragraph, across blocks with margins between them, and over a table alike.
   const clamps = await Promise.all(
-    [longRow.id, blockRow.id].map((id) =>
+    [longRow.id, blockRow.id, tableRow.id].map((id) =>
       lp
         .locator(`tr[data-task-id="${id}"] [data-comment-box]`)
         .evaluate((box) => {
@@ -687,7 +692,7 @@ export async function runRender(fixtures) {
     ),
   );
   check(
-    'L3: ein eingeklappter Kommentar zeigt zwei ganze Zeilen — als Absatz wie über Blöcke hinweg',
+    'L3: ein eingeklappter Kommentar ist zwei Zeilen hoch — als Absatz, über Blöcke hinweg und mit Tabelle',
     clamps.every((c) => !!c && c.cut && Math.abs(c.h - c.want) <= 0.5),
     JSON.stringify(clamps),
   );
