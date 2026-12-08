@@ -408,7 +408,9 @@ verified by hand, and the gate itself is written from this list.
   build's: their next start is cold as well. `--dry-run` lists without deleting; a profile path
   clears a `--user-data-dir` profile instead of the installed app's userData. It refuses while
   anything answers on `:4317`, so quit the app and kill dev servers first (`lsof -ti tcp:4317
-  -ti tcp:5317 | xargs kill`). The evidence pair for the boot log is one cleared+traced launch,
+  -ti tcp:5317 | xargs kill`). A profile launched on its own port needs the same
+  `AUFTAKT_PORT=<n>` in front of the script, or the refusal probes `:4317` and clears the caches
+  under a still-running profile. The evidence pair for the boot log is one cleared+traced launch,
   then one warm launch. This reproduces cold caches, not macOS Gatekeeper's first-open pass over
   a quarantined bundle — re-install from the `.dmg` for the faithful worst case.
 - **On macOS an empty userData is not a cold launch — the Metal cache is.** A fresh

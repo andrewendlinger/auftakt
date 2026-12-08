@@ -65,7 +65,10 @@ const USAGE = `Aufruf: node scripts/clear-boot-caches.mjs [--os-metal] [--dry-ru
                       von userData und gilt pro Bundle-ID — er betrifft auch die installierte App
                       und jeden lokalen Build: deren nächster Start ist ebenfalls kalt.
   --dry-run, -n       nur auflisten, nichts löschen
-  --help, -h          diese Hilfe`;
+  --help, -h          diese Hilfe
+
+  Lief das Profil mit eigenem AUFTAKT_PORT, denselben Wert hier setzen — sonst prüft die
+  Sperre gegen eine laufende App den falschen Port.`;
 
 const args = process.argv.slice(2);
 const flags = new Set(args.filter((a) => a.startsWith('-')));
@@ -138,6 +141,11 @@ for (const name of CACHE_DIRS) {
 }
 if (osMetal) {
   const cacheRoot = execFileSync('getconf', ['DARWIN_USER_CACHE_DIR'], { encoding: 'utf8' }).trim();
+  // An empty answer would make every target below relative to the cwd.
+  if (!cacheRoot.startsWith('/')) {
+    console.error(`getconf DARWIN_USER_CACHE_DIR lieferte keinen absoluten Pfad („${cacheRoot}“) — nichts gelöscht.`);
+    process.exit(1);
+  }
   for (const id of GPU_HELPER_IDS) {
     for (const name of METAL_DIRS) {
       const target = join(cacheRoot, id, name);
