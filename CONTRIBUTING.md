@@ -203,6 +203,27 @@ cosmetic. Neither installer is signed — see [docs/ARCHITECTURE.md](docs/ARCHIT
 | [`docs/BACKUP-TESTING.md`](docs/BACKUP-TESTING.md) | the manual backup/import checklist, run on both OSes before each release |
 | [`SECURITY.md`](SECURITY.md) | reporting route, signing, verifying a download |
 
+## Conventions
+
+What every change in this repository is held to, whoever writes it.
+
+**A change that rearranges what someone already has is decided on its own.** If a feature, a fix
+or a refactor would move, resize, hide or reorder a Bereich on pages that already exist, rewrite a
+template or a saved layout, or change a column order or a sort rule under the user, raise it
+before the work — naming the Bereiche and what the user will see on their next start — never as
+one line inside a longer plan. Two mechanisms make it easy to miss: a page whose `layout` is NULL
+follows its type's template, so a template change rearranges every such page at once; and an
+arriving Bereich is appended at the end (`appendBereich`), which is right for a new one and wrong
+for one split out of an existing one. The worked example is „The project page's Kontakte and
+Links are two sections" in `docs/DECISIONS.md`. If such a change ships, `CHANGELOG.md` names it.
+
+**Comments say why, briefly.** A comment earns its place by telling the reader something the code
+cannot: the why, a trap (an ordering requirement, a browser quirk, the reason a check must stay),
+a contract, or a finding ID that `git log --grep` resolves. A line or two. Leave out history
+(„used to…", „since #123…" — that is the commit message), restating the code, a reason already
+given elsewhere (point to it instead) and counts that go stale. Point at code by symbol, never by
+`file:line`.
+
 ## Reading the commit log
 
 Commits use an English imperative subject. Where one closes a known finding it carries
