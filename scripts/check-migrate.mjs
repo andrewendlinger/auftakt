@@ -335,24 +335,24 @@ console.log('\n── 2. Layouts');
 const typeT = (key) => JSON.parse(one(A, 'SELECT template FROM page_types WHERE key = ?', key).template);
 const titlesOf = (layout) => layout.map((b) => b.title ?? '').join('|');
 const festival = typeT('festival');
-check('Festival template = the new default (Aufmerksamkeit 7 + Nächste Termine 5, Künstler, Aufgaben 8 + Dokumente 4)',
-  shape(festival) === 'aufmerksamkeit:aufmerksamkeit@0/7 termine:termine@7/5 kuenstler:unterseiten@0/12 aufgaben:aufgaben@0/8 links:links@8/4', shape(festival));
+check('Festival template = the new default (Aufmerksamkeit 7 + Dokumente 7 beside Nächste Termine 5, Künstler 12, Aufgaben 12)',
+  shape(festival) === 'aufmerksamkeit:aufmerksamkeit@0/7 termine:termine@7/5 links:links@0/7 kuenstler:unterseiten@0/12 aufgaben:aufgaben@0/12', shape(festival));
 check('…Nächste Termine at a fixed height, both roll up, the Künstler list all levels',
   festival[1].h === 468 && festival[1].config?.rollup === true && festival[0].config?.rollup === true
-    && json(festival[2].config) === json({ rollup: true, typeFilter: ['kuenstler'] }));
-check('…titled by the template, not by the old default words', titlesOf(festival) === '|Nächste Termine||Festival-Aufgaben|Dokumente', titlesOf(festival));
+    && json(festival[3].config) === json({ rollup: true, typeFilter: ['kuenstler'] }));
+check('…titled by the template, not by the old default words', titlesOf(festival) === '|Nächste Termine|Dokumente||Festival-Aufgaben', titlesOf(festival));
 check('y is reading order', festival.every((b, i) => b.y === i));
 
 const kT = typeT('kuenstler');
-check('Künstler template = Projekte 8 + Kontakte 4, Aufgaben 8 + Dokumente 4, no text slot',
-  shape(kT) === 'projekte:unterseiten@0/8 kontakte:kontakte@8/4 aufgaben:aufgaben@0/8 links:links@8/4', shape(kT));
+check('Künstler template = Projekte 8 + a 4 rail of Kontakte and Dokumente, Aufgaben 12, no text slot',
+  shape(kT) === 'projekte:unterseiten@0/8 kontakte:kontakte@8/4 links:links@8/4 aufgaben:aufgaben@0/12', shape(kT));
 check('…a renamed heading kept („Produktionen"), one set to its own default word dropped („Künstler-Kontakte")',
-  titlesOf(kT) === 'Produktionen|||Dokumente' && json(kT[0].config) === json({ typeFilter: ['projekt'] }), titlesOf(kT));
+  titlesOf(kT) === 'Produktionen||Dokumente|' && json(kT[0].config) === json({ typeFilter: ['projekt'] }), titlesOf(kT));
 const pT = typeT('projekt');
-check('Projekt template = the text slot 7 with Termine + Kontakte as a 5 rail, Aufgaben 8 + Dokumente 4',
-  shape(pT) === 'notiz1:notiz@0/7 termine:termine@7/5 kontakte:kontakte@7/5 aufgaben:aufgaben@0/8 links:links@8/4', shape(pT));
+check('Projekt template = the text slot 12, Termine 6 + Kontakte 6 with Dokumente under Kontakte, Aufgaben 12',
+  shape(pT) === 'notiz1:notiz@0/12 termine:termine@0/6 kontakte:kontakte@6/6 links:links@6/6 aufgaben:aufgaben@0/12', shape(pT));
 check('…its text slot named after the season\'s recurring text, renamed Kontakte kept',
-  titlesOf(pT) === 'Technik||Ansprechpartner||Dokumente', titlesOf(pT));
+  titlesOf(pT) === 'Technik||Ansprechpartner|Dokumente|', titlesOf(pT));
 check('texts under the recurring name are keyed into the slot',
   one(A, 'SELECT bereich_key FROM texts WHERE id = 6').bereich_key === 'notiz1' && one(A, 'SELECT bereich_key FROM texts WHERE id = 7').bereich_key === 'notiz1');
 
@@ -367,7 +367,7 @@ check('the contacts Clara hid today show in the template\'s Kontakte', shape(cla
 const anna = layoutOf(A, 11);
 check('a page with its own text and items of a kind the template lacks: the template, those below it in today\'s order',
   page('artist:1')?.layout !== null && shape(anna) ===
-    'projekte:unterseiten@0/8 kontakte:kontakte@8/4 aufgaben:aufgaben@0/8 links:links@8/4 cs3:notiz@0/12 termine:termine@0/12',
+    'projekte:unterseiten@0/8 kontakte:kontakte@8/4 links:links@8/4 aufgaben:aufgaben@0/12 cs3:notiz@0/12 termine:termine@0/12',
   shape(anna));
 check('…a recurring Künstler text stays the page\'s own (no slot in that template)', one(A, 'SELECT bereich_key FROM texts WHERE id = 3').bereich_key === 'cs3'
   && one(A, 'SELECT bereich_key FROM texts WHERE id = 4').bereich_key === 'cs4');
@@ -376,8 +376,8 @@ check('…the kept Termine keeps its roll-up and its renamed heading, the text i
 
 const bruno = layoutOf(A, 9);
 check('a link list with no unkeyed links beside it takes the template\'s Links slot',
-  shape(bruno) === 'projekte:unterseiten@0/8 kontakte:kontakte@8/4 aufgaben:aufgaben@0/8 cs5:links@8/4 cs4:notiz@0/12', shape(bruno));
-check('…titled after the list, its links still keyed to it', bruno[3].title === 'Rider' && homeOf('links', 11)?.bereich_key === 'cs5');
+  shape(bruno) === 'projekte:unterseiten@0/8 kontakte:kontakte@8/4 cs5:links@8/4 aufgaben:aufgaben@0/12 cs4:notiz@0/12', shape(bruno));
+check('…titled after the list, its links still keyed to it', bruno[2].title === 'Rider' && homeOf('links', 11)?.bereich_key === 'cs5');
 const p2 = layoutOf(A, 2);
 check('a link list beside unkeyed links is appended instead (the trashed Projekt, ready for its restore)',
   shape(p2) === `${shape(pT)} cs9:links@0/12`, shape(p2));
@@ -1024,7 +1024,7 @@ console.log('\n── 15. The Projekt text slot');
   const notes = tpl.filter((b) => b.kind === 'notiz').map((b) => `${b.key}:${b.title}`).join();
   check('only the name on the most pages joins the template, in its most common spelling, though another comes first',
     notes === 'notiz1:Technik', notes);
-  check('…as the one text slot, the rail beside it', shape(tpl) === 'notiz1:notiz@0/7 termine:termine@7/5 kontakte:kontakte@7/5 aufgaben:aufgaben@0/8 links:links@8/4' && tpl.every((b, i) => b.y === i), shape(tpl));
+  check('…as the one text slot, the lists below it', shape(tpl) === 'notiz1:notiz@0/12 termine:termine@0/6 kontakte:kontakte@6/6 links:links@6/6 aufgaben:aufgaben@0/12' && tpl.every((b, i) => b.y === i), shape(tpl));
   const key = (id) => one(db, 'SELECT bereich_key FROM texts WHERE id = ?', id)?.bereich_key;
   const keys = [6, 7, 24].map(key);
   check('every text under that name is keyed into the slot', json(keys) === json(['notiz1', 'notiz1', 'notiz1']), json(keys));

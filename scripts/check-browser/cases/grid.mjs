@@ -180,7 +180,7 @@ export async function runGrid(fixtures) {
     return { label: r.during ?? '', w: body?.layout?.find?.((b) => b.key === key)?.w ?? null };
   };
   const narrower = await resize('aufgaben', -2.6);
-  check('the corner snaps to whole columns and says so mid-flight', narrower.w === 5 && /^5 Spalten/.test(narrower.label), JSON.stringify(narrower));
+  check('the corner snaps to whole columns and says so mid-flight', narrower.w === 9 && /^9 Spalten/.test(narrower.label), JSON.stringify(narrower));
   const floor = await resize('aufgaben', -12);
   check('…and never below the kind’s minimum (Aufgaben: 4)', floor.w === 4 && /^4 Spalten/.test(floor.label), JSON.stringify(floor));
   /** @type {string[]} */
