@@ -8,7 +8,7 @@
  */
 
 import { sleep } from '../../lib/wait.mjs';
-import { gone, gotoPage, menuItem, open, openRowMove, pageView, pin, ready, shown, topDialog, until } from '../browser.mjs';
+import { gone, gotoPage, menuItem, open, openRowMove, pageView, pin, ready, shown, taskAction, topDialog, until } from '../browser.mjs';
 import { API, RUN, UI } from '../config.mjs';
 import { check } from '../report.mjs';
 import { api, scoped, send } from '../stack.mjs';
@@ -55,6 +55,8 @@ export async function runSubtasks(fixtures) {
   const counter = (page, id) =>
     page.locator(`tr[data-task-id="${id}"] button[title*="Unteraufgaben erledigt"]`);
   const rowButton = (page, id, title) => page.locator(`tr[data-task-id="${id}"] button[title="${title}"]`);
+  /** Click one of a row's actions — they unfold from the row's ⋯ (`taskAction`). */
+  const pressRowButton = (page, id, title) => taskAction(page.locator(`tr[data-task-id="${id}"]`), `button[title="${title}"]`);
   /** The row's „Verschieben …" — by attribute, because its title depends on whether other seasons exist. */
   const moveButton = (page, id) => page.locator(`tr[data-task-id="${id}"] [data-move-row]`);
   /** The 12 px elbow, i.e. „this row is drawn as somebody's child". A leaf and an orphan have none. */
@@ -180,7 +182,7 @@ export async function runSubtasks(fixtures) {
   check('Aufgabe 31 ist ein Blatt: kein Chevron, keine Zählerpille', leafRow && (await chevron(x, 31).count()) === 0 && (await counter(x, 31).count()) === 0);
   check('…und bietet trotzdem „Unteraufgabe hinzufügen" an', await shown(rowButton(x, 31, 'Unteraufgabe hinzufügen')));
 
-  await rowButton(x, 31, 'Unteraufgabe hinzufügen').click();
+  await pressRowButton(x, 31, 'Unteraufgabe hinzufügen');
   const composerOpen = await shown(composer);
   check('der Eingabefeld-Platzhalter steht als letzte Zeile der Gruppe', composerOpen && (await treeRows(x, 31)).join(' ') === '31@0 +@', (await treeRows(x, 31)).join(' '));
   check('…und hat den Fokus, ohne dass jemand hineinklicken müsste', (await x.evaluate(() => document.activeElement?.getAttribute('placeholder') ?? '')).startsWith('Neue Unteraufgabe'));
@@ -200,7 +202,7 @@ export async function runSubtasks(fixtures) {
   );
 
   const kidTitle = `Unteraufgabe ${RUN}`;
-  await rowButton(x, 31, 'Unteraufgabe hinzufügen').click();
+  await pressRowButton(x, 31, 'Unteraufgabe hinzufügen');
   if (await shown(composer)) {
     await composer.fill(kidTitle);
     await composer.press('Enter');
@@ -254,7 +256,7 @@ export async function runSubtasks(fixtures) {
   // A composer opened into a folded group would be invisible, so `startSubtask` unfolds first.
   await chevron(x, 32).click();
   await gone(x.locator('tr[data-task-id="33"]'));
-  await rowButton(x, 32, 'Unteraufgabe hinzufügen').click();
+  await pressRowButton(x, 32, 'Unteraufgabe hinzufügen');
   check(
     '„＋“ auf einer zugeklappten Gruppe klappt sie erst auf',
     (await shown(composer)) && (await treeRows(x, 32)).join(' ') === '32@0 33@1 +@',
@@ -398,7 +400,7 @@ export async function runSubtasks(fixtures) {
       await gone(askHeading);
       await sleep(250);
     }
-    await rowButton(x, 1, 'Löschen').click();
+    await pressRowButton(x, 1, 'Löschen');
     askedKids = await shown(askHeading);
     if (!askedKids) break;
     askText = await ask.innerText();

@@ -58,7 +58,7 @@ here.
 | `seasons.mjs` | A–E | the season matrix in two windows, and the export that carries it |
 | `tasks.mjs` | F, H | a task and the editor (G, the global column, is retired) |
 | `records.mjs` | I–K | deleting a page, and reordering by the ⠿ (I2 is retired) |
-| `render.mjs` | L–N5 | the smallest window, and paper — N5 is the Ein-Pager |
+| `render.mjs` | L–N5 | the smallest window, the task table in the laptop window (L3–L4), and paper — N5 is the Ein-Pager |
 | `settings.mjs` | O–R3 | the Einstellungen tabs and what they write |
 | `keyboard.mjs` | S–T2 | the keyboard contract, the search overlay and its groups |
 | `electron.mjs` | U–U2 | the two Electron surfaces, against a recording bridge stub |
@@ -635,6 +635,26 @@ verified by hand, and the gate itself is written from this list.
   moves the mouse — so `click()` on a Termin's „Bearbeiten" times out as „<span> intercepts pointer
   events" (the label under it) against working code, and `force` would click the label instead.
   Hover the row first: `rowAction(row, selector)` in `browser.mjs`.
+- **…but a task row's ＋/⇄/swatch/🗑 take no click until its *last cell* is hovered** (or its ⋯,
+  `button[aria-label="Aktionen"]`, clicked). They unfold
+  from the ⋯ in the narrow actions column (`ROW_ACTIONS` in `TaskTable`), not on row hover, so
+  `rowAction` hovers the row and reveals nothing. `taskAction(row, selector)` hovers
+  `td:last-child`; `openRowMove` picks it for a task row by `[data-row-actions]`. Selectors and
+  `shown()` are unchanged — the buttons are in the DOM at `opacity: 0`, which Playwright counts as
+  visible, so „shown" proves presence, never that a user can see them. Read the toolbar's computed
+  `opacity` for that. And to ask whether the toolbar is *in the way* of the cell under it, move the
+  mouse there with `page.mouse.move`, not `hover()`: a toolbar that is in the way fails `hover()`
+  as a thrown timeout instead of a red (case L3).
+- **Tailwind 4's `hover:` and `group-hover:` exist only under `@media (hover: hover)`.** A context
+  with `hasTouch: true` already reports `(hover: none)`, so nothing that unfolds on hover unfolds
+  there, and `hover()` proves nothing about touch. That context is the cheap way to ask whether a
+  touch-only screen reaches something: `tap()` the control (case L3 taps the row's ⋯ button,
+  `button[aria-label="Aktionen"]`).
+- **Focus is not „keyboard focus".** After a mouse click, the `.focus()` that `ColorSwatchPicker`'s
+  `pick` or a closing `Modal` makes does not match `:focus-visible` in Chromium; after Escape or
+  Tab it does. So a mouse-driven repro must read `matches(':focus-visible')`, not
+  `document.activeElement`, and must click with the mouse — `locator.focus()` plus Enter is the
+  keyboard path and shows the toolbar by design (case L3).
 - **Do not wait for a dialog by its heading when the card behind it carries the same words.**
   „Feedback & Diagnose" is the card's `<h2>` and the dialog's `<h3>`, so
   `getByRole('heading', { name: 'Feedback & Diagnose' })` is a strict-mode violation that reads as
@@ -810,8 +830,9 @@ verified by hand, and the gate itself is written from this list.
   blames the driver's own `click()` scroll, and that was only half of it: the second half needs no
   driver at all, which is why `scrollSettled` could not cover it and why the same case went red
   again after #156. The task table's wrapper is `overflow-x-auto` (`TaskTable.tsx:614`), and an
-  open `InlineInput` is **wider than the value it commits** — `min-w-48` for a text cell, `w-40`
-  for the date one. So the moment an editor closes, the table gets 70–150 px narrower; and because
+  open date `InlineInput` is **wider than the date it commits** (a custom text cell's editor no
+  longer is: it lies over its own value as a sizer, so case AN·7 drives the date cell). So the
+  moment such an editor closes, the table gets ~70 px narrower; and because
   `InlineInput` only closes when its write's blanket `invalidate()` resolves
   (`InlineInput`'s `write` → `useUndoablePatch` in `hooks.ts`), on a run with this gate's ~25 open windows that
   arrives *seconds* after the server already has the value. A case that waits on the API — as AM's
@@ -1265,7 +1286,10 @@ in `scripts/check-browser/browser.mjs`; call the helper rather than re-deriving 
   that is wholly off screen into view — which carries the source out from under the press.
   Measured: task 107 on page 10 dragged onto `aufgaben` (2 400 px tall, above it) gave no hint and
   no request, while `nativeDrag` answered `ok: true`. Put both ends on one screen first: with the
-  target above, scroll the source to the bottom and back ~100 px, clear of the toasts.
+  target above, scroll the source to the bottom and back ~100 px, clear of the toasts. Once the
+  task table fit its Bereich, its rows grew taller and 107 sat 740 px below `aufgaben`'s end, which
+  that recipe left under the page bar — so BK scrolls the target's bottom to just under the bar
+  instead (`underTarget` in `moves.mjs`) and lets the source fall where it falls.
 - **BK · A target half under the sticky page bar is reached by a scroll after the press.**
   Playwright counts it as in view, so `scrollIntoViewIfNeeded` leaves it there; `aimAt` then
   centres it. For a native drag that is the trap above again. Measured: rows 100 and 107 of
@@ -2764,6 +2788,20 @@ nothing would have noticed. `check:browser`'s case L does now, over `#/`, `#/sai
 - **`div.overflow-x-auto` has an inner `div.min-w-min` since WP-55**, holding the add row and the
   `<table>` together so the two are the same width. A selector written as
   `div.overflow-x-auto > div.flex` for the add row matched before that and matches nothing now.
+- **The customer's laptop is 1426×670 at `deviceScaleFactor: 1.25`, and the full-width Aufgaben
+  tile there is 1074 px** (1176 at 1536×767 and at 1920×983, where the 1240 px page column caps it).
+  „Does the table fit" is the scroller's `scrollWidth <= clientWidth`; the table is `w-full`, so a
+  fitting one reads exactly equal, never less. Text columns (Aufgabe, Kommentar, a custom text) have
+  no width and share what is left; every other column is `w-px`. So a header's width says nothing
+  about its content once the table has room — measure a column's need where it overflows (case L4's
+  page 1) or in a narrower window.
+- **The task columns are season-wide**, so a case that needs a particular column set builds it in a
+  season of its own (`emptySeason`, then `PATCH /custom-columns/:id {enabled}`) — L3 does — and never
+  toggles HOME's, which every later file reads.
+- **The scroll cue is `[data-scroll-cue="left"|"right"]`, a sibling of `div.overflow-x-auto`**
+  inside a `relative` wrapper, rendered only while that side hides columns and `pointer-events-none`
+  — so `elementFromPoint` passes through it and cannot prove it is painted; read its box and its
+  `background-image` instead.
 - **Measure the add row with `offsetWidth`, not `scrollWidth`.** Its content is short; the
   question is how wide the box is, and `scrollWidth` answers the other one.
 - **`#/p/1` needs `waitForSelector('div.overflow-x-auto table tbody tr')`.**

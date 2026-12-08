@@ -145,10 +145,24 @@ export async function runMoves(fixtures) {
         el.closest('[data-main]')?.scrollBy(0, 100);
       })
       .catch(() => {});
+  /**
+   * Scroll `target`'s last 48 px to just under the page bar, `source` below it on the same screen —
+   * for a source further below its target than `low` can bridge (VERIFYING, BK).
+   */
+  const underTarget = async (source, target) => {
+    const t = await target.elementHandle().catch(() => null);
+    await source
+      .evaluate((el, t) => {
+        const main = el.closest('[data-main]');
+        const bar = main?.querySelector('[data-page-bar]')?.getBoundingClientRect().bottom ?? 0;
+        if (t) main?.scrollBy(0, t.getBoundingClientRect().bottom - (bar + 48));
+      }, t)
+      .catch(() => {});
+  };
   const keys = async (ids) => (await Promise.all(ids.map((id) => task(id)))).map((x) => `${x.page_id}/${x.bereich_key}`).join(' ');
   const row107 = mv.locator('tr[data-task-id="107"]');
   await noToasts(mv);
-  await low(row107);
+  await underTarget(row107, tile(mv, 'aufgaben'));
   const writes = recordWrites(mv);
   const rekeyed = nextWrite('PATCH', /^\/api\/tasks\/107$/);
   const across = await nativeDrag(mv, row107, tile(mv, 'aufgaben'), { during: hint });

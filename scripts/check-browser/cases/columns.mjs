@@ -730,9 +730,10 @@ export async function runColumns(fixtures) {
   );
 
   // 7 · the open menu survives the table re-laying out under it (WP-83). Not a scroll anybody
-  // performs: an open `InlineInput` is wider than the value it commits — `min-w-48` here, `w-40`
-  // on the date cell — and it closes only once its write's blanket `invalidate()` resolves, which
-  // on a run with this gate's windows open arrives long after the server already has the value.
+  // performs: an open date `InlineInput` is wider than the date it commits (a text cell's editor
+  // keeps its column's width, so it cannot be the cause) — and it closes only once its write's
+  // blanket `invalidate()` resolves, which on a run with this gate's windows open arrives long
+  // after the server already has the value.
   // So the column narrows *while the pill's menu stands*, and with the wrapper at its right-hand
   // end the browser has to pull `scrollLeft` back into range — a `scroll` event with nobody
   // behind it, which used to shut the menu 9 ms later (docs/VERIFYING.md).
@@ -786,11 +787,12 @@ export async function runColumns(fixtures) {
       .then(() => state);
   };
 
+  const ccDateWas = (await ccValues(CC_TASK))[ccKey(ccDate)] ?? '';
   const ccHold = await ccHoldPatch();
-  await clickIfThere(ccCell(CC_TASK, 'Zuständig').locator('button'));
-  const ccWideInput = ccCell(CC_TASK, 'Zuständig').locator('input');
+  await clickIfThere(ccCell(CC_TASK, 'Zusage bis').locator('button'));
+  const ccWideInput = ccCell(CC_TASK, 'Zusage bis').locator('input');
   const ccEditorUp = await shown(ccWideInput, 4000);
-  await ccFill(ccWideInput, 'Merle Dahlke-Wittenbrink (Vertretung)');
+  await ccFill(ccWideInput, ccDateWas === '2027-03-15' ? '2027-03-16' : '2027-03-15');
   await ccWrap('end');
   await scrollSettled(cc);
   // Opening the pill is also what blurs the editor, so the commit — and the answer now parked —
@@ -836,8 +838,8 @@ export async function runColumns(fixtures) {
   );
   await cc.keyboard.press('Escape');
   await gone(cc.locator('[role="listbox"]'), 4000);
-  // Put the text cell back the way AN·3 left it, so AO reads the state this file documented.
-  await send('PATCH', CC(`/tasks/${CC_TASK}`), { custom_values: { [ccKey(ccText)]: '' } });
+  // Put the date back the way AN·3 left it, so AO reads the state this file documented.
+  await send('PATCH', CC(`/tasks/${CC_TASK}`), { custom_values: { [ccKey(ccDate)]: ccDateWas } });
 
   // 8 · the other half of AN·7 (#176). WP-83 handles the *clamp* case — a `scroll` event fires and
   // the pill happens to be stationary. This is the case with no clamp at all: with `scrollLeft` at 0

@@ -294,6 +294,15 @@ export async function rowAction(row, selector, timeout = 5000) {
 }
 
 /**
+ * A task row's action (+, ⇄, swatch, 🗑). They unfold from the ⋯ in the row's last cell, not on
+ * row hover (`ROW_ACTIONS` in TaskTable), so `rowAction`'s hover reveals nothing here.
+ */
+export async function taskAction(row, selector, timeout = 5000) {
+  await row.first().locator('td:last-child').hover({ timeout }).catch(() => {});
+  return clickIfThere(row.first().locator(selector), timeout);
+}
+
+/**
  * Poll `read()` until `ok` accepts the answer, then hand the last value back — the *caller* still
  * makes the assertion, so a run that never reaches the expected state fails with the value that
  * was really there instead of with a bare timeout.
@@ -617,7 +626,10 @@ const panelOf = async (page, label) => {
  * the button *is* „Verschieben nach …" and opens the picker instead — then this answers `null`.
  */
 export async function openRowMove(page, row) {
-  if (!(await clickIfThere(row.locator('[data-move-row]')))) return null;
+  const opened = (await row.locator('[data-row-actions]').count())
+    ? await taskAction(row, '[data-move-row]')
+    : await clickIfThere(row.locator('[data-move-row]'));
+  if (!opened) return null;
   return panelOf(page, 'row-move');
 }
 
