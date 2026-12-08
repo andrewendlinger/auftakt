@@ -22,8 +22,8 @@ const COLORS = ['#be123c', '#c2410c', '#b45309', '#a21caf', '#6d28d9', '#2563eb'
 
 /** What a new type starts with when it copies no other: a text, contacts and tasks. */
 const PLAIN_TEMPLATE: Bereich[] = [
-  { key: 'notiz1', kind: 'notiz', x: 0, w: 7, y: 0, title: 'Notizen' },
-  { key: 'kontakte', kind: 'kontakte', x: 7, w: 5, y: 1 },
+  { key: 'notiz1', kind: 'notiz', x: 0, w: 12, y: 0, title: 'Notizen' },
+  { key: 'kontakte', kind: 'kontakte', x: 0, w: 6, y: 1 },
   { key: 'aufgaben', kind: 'aufgaben', x: 0, w: 12, y: 2 },
 ];
 
