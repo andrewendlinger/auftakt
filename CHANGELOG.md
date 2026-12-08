@@ -7,6 +7,11 @@ Diese Datei beginnt mit der ersten Version, die nach dem 16. August 2026 erschie
 Versionen und die technische Historie stehen auf der
 [Releases-Seite](https://github.com/andrewendlinger/auftakt/releases).
 
+## 0.13.2 — 8. Dezember 2026
+
+- 🏷️ **Kürzel bearbeiten**
+  Ein Klick aufs Kürzel oben auf der Seite ändert es, „⋯“ fügt eins hinzu.
+
 ## 0.13.1 — 8. Dezember 2026
 
 - 🗂️ **Unterseiten und Seitenleiste**
