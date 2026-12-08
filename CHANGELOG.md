@@ -7,12 +7,23 @@ Diese Datei beginnt mit der ersten Version, die nach dem 16. August 2026 erschie
 Versionen und die technische Historie stehen auf der
 [Releases-Seite](https://github.com/andrewendlinger/auftakt/releases).
 
-## Unveröffentlicht
+## 0.13.0 — 8. Dezember 2026
 
-- ✏️ **Text durchstreichen**
-  Der neue Knopf „S“ in der Textleiste streicht Markiertes durch.
-- ➡️ **Pfeile tippen**
-  Aus „-->“ wird beim Tippen „→“, aus „<--“ wird „←“.
+- 🗂️ **Unterseiten und Seitenleiste**
+  Jede Seite, z. B. ein Künstler, kann jetzt eigene Unterseiten haben.
+- 📐 **Seiten frei gestalten**
+  Alle Seiten sind neu aufgeteilt – klick auf „Bearbeiten“ zum Ausprobieren.
+- 📋 **Aufgabenzeilen**
+  Einige Optionen wie Verschieben und Farbe liegen jetzt hinter „⋯“.
+
+<details>
+<summary>Außerdem</summary>
+
+- Auftakt startet direkt auf der Seite der aktuellen Saison.
+- Text lässt sich durchstreichen, und aus „-->“ wird „→“.
+- Weitere kleine Verbesserungen.
+
+</details>
 
 ## 0.12.2 — 30. November 2026
 
