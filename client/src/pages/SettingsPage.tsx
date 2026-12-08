@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { NavLink, Outlet, useLocation, useMatch, useNavigate } from 'react-router-dom';
+import { NavLink, Outlet, useLocation, useMatch } from 'react-router-dom';
 import { api } from '../api/client';
 import type { CustomColumnOption, ReassignField, Season, WritableSettings } from '../api/types';
 import {
@@ -31,6 +31,7 @@ import { ALL_METRICS } from '../lib/taskStats';
 import { openExternal, type UpdateStatus } from '../lib/external';
 import { getWindowSeason } from '../lib/season';
 import {
+  useDropNavState,
   useErrorToast,
   useEventTypeOptions,
   useGuardedAction,
@@ -129,15 +130,11 @@ export function SettingsTasksTab() {
   // click computes from it instead of from the array this render was built with (PGS-10).
   const taskSort = useTaskSort();
   const term = useSeasonTerm();
-  // A page's „Spalten" (`ColumnsDoor`) arrives with `state.columns`. The state is dropped once
-  // read, so a reload or Back onto this tab does not open the manager again.
+  // A page's „Spalten" (`ColumnsDoor`) arrives with `state.columns`.
   const location = useLocation();
-  const navigate = useNavigate();
   const doorOpened = !!(location.state as { columns?: boolean } | null)?.columns;
   const [managingColumns, setManagingColumns] = useState(doorOpened);
-  useEffect(() => {
-    if (doorOpened) navigate(location.pathname, { replace: true, state: null });
-  }, [doorOpened, location.pathname, navigate]);
+  useDropNavState(doorOpened);
 
   const columns = useTaskColumns();
 
