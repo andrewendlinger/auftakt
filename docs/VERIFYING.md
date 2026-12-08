@@ -71,7 +71,7 @@ here.
 | `landing.mjs` | AP–AS | the season landing page (`#/saisons`) and its two conflicting blobs |
 | `reorder.mjs` | AT–AW | the reorderable surfaces (AX is retired) |
 | `routes.mjs` | AY | the old URLs and where they land |
-| `tree.mjs` | AZ–BA | the sidebar's page tree, read and written |
+| `tree.mjs` | AZ–BA2 | the sidebar's page tree, read and written, and a page's Kürzel (BA2) |
 | `grid.mjs` | BB–BF | the page grid: edit mode, move, resize, a fixed height as a cap (BC2), catalog, removal, Gruppe |
 | `templates.mjs` | BG–BI | the template marker, adopting a layout, the type editor |
 | `moves.mjs` | BJ–BN | moving items, Bereiche and pages inside a season, and references |
@@ -2604,9 +2604,11 @@ corrections to the ones above.
   mode, the catalog, removal with entries. The customer's biggest page has 18 sections, 17 of his
   30 artist/project pages carry an arrangement of their own, and he hangs 30 of one season's 44
   links off sections (41 % of every link across his installation).
-- **`#/p/11` („EW2 · Nachwuchsreihe") is the unsorted, statusless page.** Its `status` is
+- **`#/p/11` („Nachwuchsreihe") is the unsorted, statusless page.** Its `status` is
   **NULL** — 8 of the customer's 10 projects have none, so „every project wears a status pill" was
-  a demo artefact, and this is the page to check what a missing pill does to a header. And **every row that hangs off it sits at `sort_order = 0`** (6 tasks, 8 contacts, 2 live
+  a demo artefact, and this is the page to check what a missing pill does to a header. Its `code`
+  is NULL too — the only Projekt without a Kürzel, so „Kürzel hinzufügen" in the page bar's ⋯ is
+  eyeballed here, beside its sibling 10 („EW1"), which keeps one; check:browser BA2 edits 12's („KA1"). And **every row that hangs off it sits at `sort_order = 0`** (6 tasks, 8 contacts, 2 live
   widgets, 3 links), because two of his three seasons are exactly that: one distinct ordinal in
   every table (bar a single task), zero — and even the season he works in daily has twelve groups
   of live tasks sharing one, the largest fourteen deep. List order there is the id tiebreak and

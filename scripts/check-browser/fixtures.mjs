@@ -39,7 +39,7 @@
  * @property {any} agedSeason AJ–AK · empty · the archive boundary is only legible on three rows
  * @property {any} columnsSeason AL–AO · clone · the typed columns are built in it
  * @property {any} landingSeason AP, AS · empty · the fallback card's state
- * @property {any} treeSeason BA · clone · pages are created and renamed in it
+ * @property {any} treeSeason BA–BA2 · clone · pages are created and renamed in it, and a Kürzel edited
  * @property {any} gridSeason BB–BF · clone · layouts are rearranged in it
  * @property {any} templatesSeason BG–BI · clone · templates and types are rewritten in it
  * @property {any} movesSeason BJ–BN · clone · items, Bereiche and pages move in it

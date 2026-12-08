@@ -83,6 +83,8 @@ export function PageView({
   // A page made by „+ Unterseite" lands with its name open for typing — once.
   const [renaming, setRenaming] = useState(() => !!(location.state as PageNavState | null)?.rename);
   useDropNavState(!!(location.state as PageNavState | null)?.rename);
+  // Here, not in the header: „Kürzel hinzufügen" in the page menu opens the header's editor.
+  const [editingCode, setEditingCode] = useState(false);
 
   const type = page ? tree.types.get(page.type_id) : undefined;
   const layout = useMemo(() => effectiveLayout(page, type), [page, type]);
@@ -223,6 +225,8 @@ export function PageView({
         color={color}
         renaming={renaming}
         onRenamed={() => setRenaming(false)}
+        editingCode={editingCode}
+        onEditCode={setEditingCode}
         marker={
           <TemplateMarker
             typeName={type?.name ?? ''}
@@ -347,7 +351,16 @@ export function PageView({
           }}
         />
       )}
-      {pageMenu && <PageMenu tree={tree} pageId={page.id} anchor={pageMenu} onPick={setPick} onClose={() => setPageMenu(null)} />}
+      {pageMenu && (
+        <PageMenu
+          tree={tree}
+          pageId={page.id}
+          anchor={pageMenu}
+          onPick={setPick}
+          onAddCode={() => setEditingCode(true)}
+          onClose={() => setPageMenu(null)}
+        />
+      )}
       {pick && <MovePicker tree={tree} pick={pick} onClose={() => setPick(null)} />}
       {deleting && <DeletePageDialog tree={tree} page={treePage} onClose={() => setDeleting(false)} />}
     </div>
@@ -381,6 +394,8 @@ function PageHeader({
   color,
   renaming,
   onRenamed,
+  editingCode,
+  onEditCode,
   marker,
 }: {
   tree: PageTree;
@@ -389,6 +404,8 @@ function PageHeader({
   color: string;
   renaming: boolean;
   onRenamed: () => void;
+  editingCode: boolean;
+  onEditCode: (on: boolean) => void;
   marker: ReactNode;
 }) {
   const type = tree.types.get(page.type_id);
@@ -433,10 +450,35 @@ function PageHeader({
           </span>
           <div className="min-w-0 flex-1">
             {/* The root is the season itself, not a page of its type: no type label above its name. */}
-            {(page.parent_id !== null || page.code) && (
+            {(page.parent_id !== null || page.code || editingCode) && (
               <div className="flex flex-wrap items-center gap-2 text-xs font-semibold uppercase tracking-wider text-neutral-500" data-kicker>
                 {page.parent_id !== null && type?.name}
-                {page.code && <CodeBadge code={page.code} color={color} />}
+                {editingCode ? (
+                  <InlineInput
+                    value={page.code ?? ''}
+                    empty="clear"
+                    // Trimmed here as well as on the server, so blanks alone are no change and push no undo step.
+                    onCommit={(code) => patch({ code: code?.trim() || null }, 'Kürzeländerung')}
+                    onDone={() => onEditCode(false)}
+                    placeholder="z. B. K3a"
+                    title="Enter übernimmt, Esc bricht ab — leer entfernt das Kürzel"
+                    errorMessage="Das Kürzel konnte nicht gespeichert werden."
+                    className="w-28 rounded-md bg-white px-1.5 py-0.5 text-[11px] font-bold normal-case leading-none tracking-normal text-neutral-800 outline-none ring-2 ring-sky-400"
+                  />
+                ) : (
+                  page.code && (
+                    // `uppercase`: a button resets text-transform, and the badge keeps the kicker's.
+                    <button
+                      type="button"
+                      className="flex rounded-md uppercase hover:opacity-85"
+                      onClick={() => onEditCode(true)}
+                      title="Klicken zum Ändern des Kürzels"
+                      data-page-code
+                    >
+                      <CodeBadge code={page.code} color={color} />
+                    </button>
+                  )
+                )}
               </div>
             )}
             {editingName ? (
