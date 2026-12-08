@@ -1475,8 +1475,8 @@ export async function fetchHoldings(pageId: ID): Promise<{
 export type { Settings };
 
 /* ────────────────────────────────────────────────────────────────────────────────────────────
- * Seasons and surfaces (M4-C): another season's tree and content, search, the Ein-Pager, the
- * Papierkorb and the Archiv, and the one transfer runner every „nach Saison …" goes through.
+ * Seasons and surfaces (M4-C): another season's tree and content, search, the Papierkorb and the
+ * Archiv, and the one transfer runner every „nach Saison …" goes through.
  * ──────────────────────────────────────────────────────────────────────────────────────────── */
 
 /**
@@ -1534,20 +1534,6 @@ export function useSearch(q: string) {
     enabled: q.trim().length >= 2,
     placeholderData: keepPreviousData,
   });
-}
-
-/** The Ein-Pager's data; `unterseiten` undefined = the server's default (on where there are any). */
-export function usePrintData(pageId: ID | undefined, unterseiten: boolean | undefined) {
-  return useQuery({
-    queryKey: ['print', pageId, unterseiten ?? 'default'],
-    queryFn: () => surfaces.print(pageId!, unterseiten),
-    enabled: pageId !== undefined,
-  });
-}
-
-/** `useTaskColumns` with its state — for a view that must not render before the columns are in. */
-export function useTaskColumnsQuery() {
-  return useQuery({ queryKey: ['customColumns'], queryFn: () => api.customColumns.list() });
 }
 
 /** The Papierkorb, one entry per batch, newest first. */

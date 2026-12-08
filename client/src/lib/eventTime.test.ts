@@ -13,7 +13,7 @@ import { formatEventWhen } from './dates';
 /**
  * WP-40 replaced the event dialog's two checkboxes with four date/time boxes, so the event's mode
  * is now derived rather than toggled. That derivation is the whole risk of the package: every
- * reader of `events` — the list, the dashboard, both print sheets, the global search — expects
+ * reader of `events` — the list, the dashboard, the global search — expects
  * `start_at`/`end_at` as NULL, ten characters or sixteen, and none of them were touched.
  *
  * `EventEditor` itself has no test (no browser-level coverage exists yet, issue #7), which is
@@ -248,7 +248,7 @@ describe('round-trip', () => {
     expect(whenFromFields(fieldsFromEvent(ev)).start_at).toBe('2026-09-04T19:30');
   });
 
-  it('keeps what the list, dashboard and print sheets render', () => {
+  it('keeps what the list and dashboard render', () => {
     for (const ev of stored) {
       expect(formatEventWhen(whenFromFields(fieldsFromEvent(ev)))).toBe(formatEventWhen(ev));
     }

@@ -49,8 +49,8 @@ first ten characters to get the calendar day.
 Two rules keep it true, and both are easy to break by accident:
 
 - **Never build a stamp from `toISOString()`** — it is UTC, so between local midnight and the
-  offset it names the *previous* day, and everything downstream (archive, „Erledigt am" in the
-  .xlsx export, backup filenames, demo fixtures) reports that wrong day. Use `localStamp()`,
+  offset it names the *previous* day, and everything downstream (archive, backup filenames, demo
+  fixtures) reports that wrong day. Use `localStamp()`,
   `localDay()` or `fileStamp()` from `shared/time.ts`.
 - **Every SQL `now` takes the `'localtime'` modifier**, before any offset:
   `datetime('now', 'localtime', '-30 days')`, `date('now', 'localtime', ?)`. A bare `date('now')`
@@ -386,11 +386,11 @@ commits leaves the content in both seasons, never in neither.
 A roll-up („inkl. Unterseiten", `?below=1`) spans the page, its live home subtree and every live page
 also shown under a page in scope, with its subtree, deduplicated by id. `treeIndex(db)` is the one
 walk, built once per request; `scope(id)` lists in **reading order** — a page under its home parent
-when that parent is in scope, else at its first reference — so print and export show a referenced
-page once, where its reader expects it. `rollupScope` and `requestScope` wrap it. Roll-ups read by
+when that parent is in scope, else at its first reference — so a referenced page appears once,
+where its reader expects it. `rollupScope` and `requestScope` wrap it. Roll-ups read by
 page set, never by Bereich key: keys are a page-local arrangement.
 
-## Read side: overview, search, export, print
+## Read side: overview and search
 
 - **`GET /api/dashboard?page_id=&below=1`** (`lib/overview.ts`) — Statistik, Aufmerksamkeit and
   „Nächste Termine" over a page (default the root) or its roll-up, plus `cards` for its subpages.
@@ -399,12 +399,6 @@ page set, never by Bereich key: keys are a page-local arrangement.
   and `notes_cut` when there is more — the head may then end inside a construct.
 - **`GET /api/search?q=`** — pages (capped per type, so one busy type cannot crowd out the rest), the
   four item kinds and Notizen; every hit carries `page_id`. LIKE with `ESCAPE` (SRV-12).
-- **`GET /api/export/tasks.xlsx`** — the season's tasks or a page's (`&below=1`); a gone page is a
-  404, never an empty sheet. Page columns are season-wide: Künstler and Projekt always, any other
-  type with live pages, in type order; a cell is `code`, else the name, joined „ › " where two pages
-  of one type share a path.
-- **`GET /api/print/:id?unterseiten=0|1`** (`lib/print.ts`) — the Ein-Pager: the page's Bereiche in
-  layout order; „mit Unterseiten" on by default where there are any, in scope order.
 
 ## Across seasons: „Neue Saison" and transfers
 
@@ -462,9 +456,9 @@ the table stays mounted stops being one — for the ordering and for dragging al
 `rankRules` (TaskTable) measures drops against it with an empty rank list; **the two are kept in
 step by comment only.** The server ranks by nothing else on purpose: the client short-circuits on an
 empty rule list and keeps whatever came back, so any key the server adds is a rule no user can see
-in Settings or switch off. Readers that are *not* the task table — Archiv, the .xlsx export, the
-print sheets — pass `order=due` (`orderParam`, `TASK_ORDER_DUE`), because a per-list ordinal is
-meaningless to a reader that spans several lists.
+in Settings or switch off. A reader that is *not* the task table — the Archiv — passes `order=due`
+(`orderParam`, `TASK_ORDER_DUE`), because a per-list ordinal is meaningless to a reader that spans
+several lists.
 
 **A rule whose column is hidden or gone does not order the table.** `activeSortRules`
 (`client/src/lib/taskSort.ts`) is the one filter, used by `TaskTable` and by `TaskSortEditor`'s
@@ -608,8 +602,8 @@ client that could name the day could name yesterday and make a yearly announceme
 start — exactly as `tasks.erledigt_am` is stamped server-side.
 
 **Inert is the default and it is load-bearing.** No key, no card; a first start ever initialises
-the version marker silently and shows nothing. The overlay is a `z-[60]` `no-print` layer mounted
-in `main.tsx` inside `<ErrorBoundary>` as a sibling of `<Routes>`, so an unexpected one would
+the version marker silently and shows nothing. The overlay is a `z-[60]` layer mounted in
+`main.tsx` inside `<ErrorBoundary>` as a sibling of `<Routes>`, so an unexpected one would
 swallow every click in `check:browser` — which is why that gate asserts the silence before and
 after it installs a payload of its own, and why there is deliberately **no fixture in
 `server/src/demo.ts`**. It is not a `Modal` (no title bar, a canvas behind it, above the toasts at
@@ -655,7 +649,6 @@ Which module owns which invariant. Reach for these rather than rebuilding the be
 | `Spinner` / `ProgressBar` (ui.tsx) | the two „etwas läuft" primitives, split by whether the end is known. `ProgressBar` clamps `pct` itself (both callers compute it — a „Fortschritt" over 0 tasks, an electron-updater `percent` that overshoots on the last chunk) and takes `null` as a third state: running, total unknown, drawn as an *empty* pulsing track. A filled bar with no number beside it reads as „fertig". It was a private copy inside `TaskStatChips` until the update download wanted a third one (WP-60). |
 | `parentJoins(alias)` / `parentLive(alias)` (`server/src/lib/queries.ts`) | the soft-deleted-parent filter shared by `listTasks`, `listEvents` and global search. Any new query over a table hanging off a project/artist wants both, or it returns rows no list view shows. A single-FK child takes `crudRouter`'s `parent` option instead; a count that is *not* a row list (`seasonStats`) spells the same `EXISTS` out by hand. |
 | `Settings` vs `WritableSettings` (`api/types.ts`) | the read-only seam. A server constant spliced into the response and *not* added to `WritableSettings` is unwritable by construction — that is how `archive_after_days`/`purge_after_days` reach the client. |
-| `PrintContacts` / `PrintEvents` / `Empty` / `PrintHeader` / `Section` (PrintSheet.tsx) | the print primitives. A new contact column or changed date fallback belongs there, not in a sheet. **`print-color-adjust: exact` is scoped to `.print-page`**, not to the print block — a new printable surface outside the two sheets does not inherit it and will print `contrastText` foregrounds onto dropped backgrounds. |
 
 ### Other client conventions
 

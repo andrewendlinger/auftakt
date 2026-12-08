@@ -147,10 +147,10 @@ export function AnnouncementOverlay() {
 
   return (
     <div
-      // `no-print`, or it prints on page 1 of the Cmd-P sheets; `z-[60]`, above the toasts.
-      // Anchored, not centred: a centred card's top edge slides up when a fold („Außerdem")
-      // opens, under the reader's eyes. `pt-[20vh]` stays near where centring put it.
-      className="no-print fixed inset-0 z-[60] flex items-start justify-center px-6 pb-16 pt-[20vh]"
+      // `z-[60]`, above the toasts. Anchored, not centred: a centred card's top edge slides up
+      // when a fold („Außerdem") opens, under the reader's eyes. `pt-[20vh]` stays near where
+      // centring put it.
+      className="fixed inset-0 z-[60] flex items-start justify-center px-6 pb-16 pt-[20vh]"
       role="dialog"
       aria-modal="true"
       aria-labelledby="announcement-title"

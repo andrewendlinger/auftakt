@@ -524,7 +524,7 @@ const MdParagraph = Paragraph.extend({
     //
     // `'table'`, not `'tableCell'`: `renderTableToMarkdown` hands a cell's paragraphs straight to the
     // table's `renderChildren`. A cell needs no escape — no block can begin inside a GFM row — and a
-    // backslash would only widen the column and reach the .xlsx export.
+    // backslash would only widen the column.
     return ctx.parentType === 'table' ? md : escapeBlockStarts(md);
   },
 });

@@ -13,7 +13,6 @@
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -25,9 +24,6 @@ import { openDb, pragma } from './lib/sqlite.mjs';
 import { waitUntil } from './lib/wait.mjs';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const require = createRequire(join(REPO, 'server', 'package.json'));
-// The .xlsx is read back with the same ExcelJS the route writes with, from server/node_modules.
-const ExcelJS = require('exceljs');
 
 const PORT = 4323; // not 4317/4319/4321: dev server, check:backup and check:dates own those
 const API = `http://localhost:${PORT}/api`;
@@ -96,28 +92,6 @@ async function ok(method, path, body, headers) {
 }
 
 const seasonFile = (name) => join(dataDir, name);
-
-/**
- * The export's sheet „Aufgaben" as rows of cell texts, header first.
- * @returns {Promise<string[][]>}
- */
-async function sheetOf(query) {
-  const res = await fetch(`${API}/export/tasks.xlsx${query}`);
-  const wb = new ExcelJS.Workbook();
-  // ExcelJS's types predate the generic `Buffer`.
-  await wb.xlsx.load(/** @type {any} */ (Buffer.from(await res.arrayBuffer())));
-  // No such sheet is the export broken outright: stop with the reason.
-  const sheet = wb.getWorksheet('Aufgaben');
-  if (!sheet) throw new Error(`Die .xlsx zu „${query}“ hat kein Blatt „Aufgaben“ (HTTP ${res.status})`);
-  /** @type {string[][]} */
-  const rows = [];
-  sheet.eachRow((row) => {
-    const cells = [];
-    for (let c = 1; c <= sheet.columnCount; c++) cells.push(String(row.getCell(c).value ?? ''));
-    rows.push(cells);
-  });
-  return rows;
-}
 
 /**
  * Replace a season file with a generation-1 one, written by the frozen v1 open path under the
@@ -944,8 +918,8 @@ try {
   }
 
   // ------------------------------------------- readers that are not the task table (WP-32)
-  // Archiv, .xlsx and the print sheets span several pages, where a per-page ordinal would
-  // interleave them by position-within-their-own-page.
+  // The Archiv spans several pages, where a per-page ordinal would interleave them by
+  // position-within-their-own-page.
   console.log('\n== ?order=due orders by deadline, not by the per-list ordinal (WP-32)');
   {
     const artist = await artistPage('Fristen');
@@ -1203,168 +1177,9 @@ try {
     check('the overview of a trashed page is a 404', gone.status === 404, String(gone.status));
   }
 
-  // ------------------------------------------------- the .xlsx export over pages (SPEC §5 Export)
-  // One column per page type on the path below the root, code else name — today's „Künstler" and
-  // „Projekt" for today's shapes — and `below=1` takes the same roll-up as every list.
-  console.log('\n== the .xlsx export names each task’s path and rolls up with below=1 (SPEC §5)');
-  {
-    const types = await ok('GET', '/types');
-    const nameOf = (key) => types.find((t) => t.key === key).name;
-    const artist = await artistPage('Export-Kuenstler');
-    const project = await projectPage(artist.id, 'Export-Projekt', { code: 'EXP1' });
-    const plain = await projectPage(artist.id, 'Ohne Code');
-    const far = await artistPage('Export-Fern');
-    const farKid = await projectPage(far.id, 'Export-Fern-Projekt', { code: 'EXF' });
-    const stranger = await artistPage('Export-Fremd');
-    await ok('POST', `/pages/${far.id}/refs`, { under_id: project.id });
-    await ok('POST', `/pages/${artist.id}/refs`, { under_id: farKid.id }); // a loop back
-    await ok('POST', '/tasks', { page_id: artist.id, title: 'X Kuenstleraufgabe', due_date: '2099-03-01' });
-    await ok('POST', '/tasks', { page_id: project.id, title: 'X Projektaufgabe', due_date: '2099-01-01' });
-    await ok('POST', '/tasks', { page_id: plain.id, title: 'X ohne Code', due_date: '2099-02-01' });
-    await ok('POST', '/tasks', { page_id: farKid.id, title: 'X Fern' });
-    await ok('POST', '/tasks', { page_id: stranger.id, title: 'X fremd' });
-    await ok('POST', '/custom-columns', { name: 'Export-Spalte', type: 'text' });
-    await ok('POST', '/custom-columns', { name: 'Export-versteckt', type: 'text', enabled: 0 });
-
-    // A user type gets a column once the season has a live page of it — on every sheet.
-    const userType = await ok('POST', '/types', { name: 'Export-Typ', plural: 'Export-Typen', color: '#336699', sort_order: 9 });
-    const userPage = await ok('POST', '/pages', { type_id: userType.id, parent_id: far.id, name: 'Export-Buehne' });
-    /** The page columns a sheet of this season must carry: Künstler, Projekt, every type with live pages. */
-    const seasonColumns = async () => {
-      const live = await ok('GET', '/pages');
-      return (await ok('GET', '/types'))
-        .filter((t) => t.key === 'kuenstler' || t.key === 'projekt' || live.some((p) => p.type_id === t.id && p.parent_id !== null))
-        .sort((x, y) => x.sort_order - y.sort_order || x.id - y.id)
-        .map((t) => t.name);
-    };
-    const columns = await seasonColumns();
-    const [head, ...rows] = await sheetOf(`?page_id=${artist.id}&below=1`);
-    check(
-      'a column per page type of the season, in type order, after Aufgabe',
-      JSON.stringify(head.slice(0, columns.length + 2)) === JSON.stringify(['Aufgabe', ...columns, 'Priorität']) && columns.includes('Export-Typ'),
-      head.join(', '),
-    );
-    check('an enabled column is in the sheet, a hidden one is not', head.includes('Export-Spalte') && !head.includes('Export-versteckt'), head.join(', '));
-    const titles = rows.map((r) => r[0]);
-    check(
-      'below=1 takes the subtree and the referenced subtree, each task once, by deadline',
-      JSON.stringify(titles) === JSON.stringify(['X Projektaufgabe', 'X ohne Code', 'X Kuenstleraufgabe', 'X Fern']),
-      titles.join(', '),
-    );
-    const at = (name) => head.indexOf(name);
-    const byTitle = Object.fromEntries(rows.map((r) => [r[0], [r[at(nameOf('kuenstler'))], r[at(nameOf('projekt'))]]]));
-    check(
-      'each cell is the page on the path, code else name',
-      JSON.stringify([byTitle['X Projektaufgabe'], byTitle['X ohne Code'], byTitle['X Kuenstleraufgabe'], byTitle['X Fern']]) ===
-        JSON.stringify([['Export-Kuenstler', 'EXP1'], ['Export-Kuenstler', 'Ohne Code'], ['Export-Kuenstler', ''], ['Export-Fern', 'EXF']]),
-      JSON.stringify(byTitle),
-    );
-    const [ownHead, ...ownRows] = await sheetOf(`?page_id=${artist.id}`);
-    const own = ownRows.map((r) => r[0]);
-    check('without below=1 the sheet is the page’s own tasks', JSON.stringify(own) === JSON.stringify(['X Kuenstleraufgabe']), own.join(', '));
-    check('…with the same columns as every other sheet of the season', JSON.stringify(ownHead) === JSON.stringify(head), ownHead.join(', '));
-    await ok('DELETE', `/pages/${userPage.id}`);
-    const noUser = (await sheetOf(`?page_id=${artist.id}`))[0];
-    check('a user type without live pages has no column', !noUser.includes('Export-Typ'), noUser.join(', '));
-    const season = (await sheetOf('')).slice(1).map((r) => r[0]);
-    check('no page_id is the whole season', ['X fremd', 'X Fern', 'X Projektaufgabe'].every((t) => season.includes(t)), `${season.length} rows`);
-    await ok('DELETE', `/pages/${stranger.id}`);
-    const trashed = await fetch(`${API}/export/tasks.xlsx?page_id=${stranger.id}`);
-    const missing = await fetch(`${API}/export/tasks.xlsx?page_id=999999`);
-    check('the sheet of a trashed or missing page is a 404', trashed.status === 404 && missing.status === 404, `${trashed.status} ${missing.status}`);
-  }
-
-  // ------------------------------------------------------------ the Ein-Pager's data (SPEC Q2)
-  // The page's Bereiche in layout order with what each shows; „mit Unterseiten" (on by default
-  // where pages lie below) adds every page of the roll-up scope as its own sheet, each once.
-  console.log('\n== the Ein-Pager prints the page as laid out, with or without its Unterseiten (SPEC Q2)');
-  {
-    const artist = await artistPage('Druck');
-    const p1 = await projectPage(artist.id, 'Druck-P1', { code: 'DP1' });
-    const p1a = await projectPage(p1.id, 'Druck-P1a');
-    const p2 = await projectPage(artist.id, 'Druck-P2');
-    const far = await artistPage('Druck-Fern');
-    await ok('POST', `/pages/${far.id}/refs`, { under_id: p2.id });
-    await ok('POST', `/pages/${artist.id}/refs`, { under_id: far.id }); // a loop back to the top
-    const template = JSON.parse((await ok('GET', '/types')).find((t) => t.key === 'kuenstler').template);
-    const layout = [
-      ...template.map((b) => (b.kind === 'aufgaben' ? { ...b, config: { rollup: true } } : b)),
-      { key: 'a2', kind: 'aufgaben', x: 0, w: 8, y: 5, title: 'Zweite Liste' },
-      { key: 'g1', kind: 'gruppe', x: 0, w: 12, y: 6, children: [{ key: 'n1', kind: 'notiz', x: 0, w: 6, y: 0, title: 'Ablauf' }] },
-    ];
-    await ok('PATCH', `/pages/${artist.id}`, { layout });
-    await ok('POST', '/texts', { page_id: artist.id, bereich_key: 'n1', body: '<p>Soundcheck 16 Uhr</p>' });
-    const projektNotiz = JSON.parse((await ok('GET', '/types')).find((t) => t.key === 'projekt').template).find((b) => b.kind === 'notiz');
-    await ok('POST', '/texts', { page_id: p1.id, bereich_key: projektNotiz.key, body: '<p>P1-Notiz</p>' });
-    await ok('POST', '/tasks', { page_id: artist.id, title: 'D Kuenstler', due_date: '2099-04-01' });
-    await ok('POST', '/tasks', { page_id: artist.id, bereich_key: 'a2', title: 'D Zweite' });
-    await ok('POST', '/tasks', { page_id: p1.id, title: 'D P1', due_date: '2099-01-01' });
-    await ok('POST', '/tasks', { page_id: p1a.id, title: 'D P1a', due_date: '2099-02-01' });
-    await ok('POST', '/tasks', { page_id: p2.id, title: 'D P2', due_date: '2099-03-01' });
-    await ok('POST', '/tasks', { page_id: far.id, title: 'D Fern' });
-    await ok('POST', '/contacts', { page_id: artist.id, name: 'K Kuenstler' });
-    await ok('POST', '/contacts', { page_id: p1.id, name: 'K P1' });
-    await ok('POST', '/events', { page_id: p1.id, type: 'Termin', title: 'T P1', start_at: '2099-05-01', all_day: 1 });
-
-    const bereich = (sheet, key) => sheet.bereiche.flatMap((b) => [b, ...(b.children ?? [])]).find((b) => b.key === key);
-    const titles = (b) => (b?.rows ?? []).map((r) => r.title ?? r.name);
-
-    const withSub = await ok('GET', `/print/${artist.id}`);
-    check('„mit Unterseiten" is on by default where pages lie below', withSub.unterseiten === true && withSub.has_unterseiten === true, JSON.stringify([withSub.unterseiten, withSub.has_unterseiten]));
-    const order = withSub.sheets.map((s) => [s.page.id, s.depth]);
-    check(
-      'every page below is a sheet, depth-first, each once through the loop',
-      JSON.stringify(order) === JSON.stringify([[artist.id, 0], [p1.id, 1], [p1a.id, 2], [p2.id, 1], [far.id, 2]]),
-      JSON.stringify(order),
-    );
-    const top = withSub.sheets[0];
-    check(
-      'the Bereiche come in layout order, the Gruppe with its children',
-      JSON.stringify(top.bereiche.map((b) => b.key)) === JSON.stringify([...template.map((b) => b.key), 'a2', 'g1']) &&
-        JSON.stringify(bereich(top, 'g1').children.map((b) => b.key)) === JSON.stringify(['n1']),
-      JSON.stringify(top.bereiche.map((b) => b.key)),
-    );
-    check('a Notiz in a Gruppe carries its text', bereich(top, 'n1')?.body === '<p>Soundcheck 16 Uhr</p>', JSON.stringify(bereich(top, 'n1')));
-    const aufgaben = template.find((b) => b.kind === 'aufgaben').key;
-    check(
-      'with the Unterseiten printed, a roll-up Bereich holds its own rows only',
-      JSON.stringify(titles(bereich(top, aufgaben))) === JSON.stringify(['D Kuenstler']) && bereich(top, aufgaben).rollup === false,
-      JSON.stringify(titles(bereich(top, aufgaben))),
-    );
-    check('a keyed row prints in its own Bereich', JSON.stringify(titles(bereich(top, 'a2'))) === JSON.stringify(['D Zweite']), JSON.stringify(titles(bereich(top, 'a2'))));
-    const projekte = top.bereiche.find((b) => b.kind === 'unterseiten');
-    check(
-      'the Unterseiten Bereich lists its pages with their counts',
-      JSON.stringify(titles(projekte)) === JSON.stringify(['Druck-P1', 'Druck-P2']) && projekte.rows[0].total === 2 && projekte.rows[0].children === 1,
-      JSON.stringify(projekte.rows),
-    );
-    const p1Sheet = withSub.sheets[1];
-    check('a sub-page sheet carries its Notiz and its Termine', bereich(p1Sheet, projektNotiz.key)?.body === '<p>P1-Notiz</p>' && JSON.stringify(titles(p1Sheet.bereiche.find((b) => b.kind === 'termine'))) === JSON.stringify(['T P1']), JSON.stringify(p1Sheet.bereiche.map((b) => b.key)));
-    check('a sheet carries the page’s notes field', 'notes' in p1Sheet.page, JSON.stringify(Object.keys(p1Sheet.page)));
-
-    const alone = await ok('GET', `/print/${artist.id}?unterseiten=0`);
-    check('without Unterseiten it is one sheet', alone.unterseiten === false && alone.sheets.length === 1, String(alone.sheets.length));
-    const rolled = bereich(alone.sheets[0], aufgaben);
-    check(
-      '…where a roll-up Bereich takes every task below, keyed or not, each once, by deadline',
-      rolled.rollup === true && JSON.stringify(titles(rolled)) === JSON.stringify(['D P1', 'D P1a', 'D P2', 'D Kuenstler', 'D Fern']),
-      JSON.stringify(titles(rolled)),
-    );
-    const kontakte = alone.sheets[0].bereiche.find((b) => b.kind === 'kontakte');
-    check('…and a Bereich without roll-up only its own', JSON.stringify(titles(kontakte)) === JSON.stringify(['K Kuenstler']), JSON.stringify(titles(kontakte)));
-
-    const leaf = await ok('GET', `/print/${p1a.id}`);
-    check('a page with nothing below prints alone by default', leaf.unterseiten === false && leaf.has_unterseiten === false && leaf.sheets.length === 1, JSON.stringify([leaf.unterseiten, leaf.sheets.length]));
-    await ok('DELETE', `/pages/${p2.id}`);
-    const after = await ok('GET', `/print/${artist.id}`);
-    check('a trashed sub-page leaves the print with what it showed', JSON.stringify(after.sheets.map((s) => s.page.id)) === JSON.stringify([artist.id, p1.id, p1a.id]), JSON.stringify(after.sheets.map((s) => s.page.id)));
-    const gone = await req('GET', `/print/${p2.id}`);
-    check('the print of a trashed page is a 404', gone.status === 404, String(gone.status));
-  }
-
   // ------------------------------------------------ a reference never pulls a page from its home
-  // The walk behind print and the scope order puts a page under its home parent whenever that is
-  // in scope, and at its first reference position only when it is not.
+  // The scope order puts a page under its home parent whenever that is in scope, and at its first
+  // reference position only when it is not.
   console.log('\n== the reading order keeps a page at home while its home is in scope');
   {
     const a = await artistPage('Heim');
@@ -1374,18 +1189,18 @@ try {
     const pp = await projectPage(k2.id, 'Heim-P');
     const q = await projectPage(pp.id, 'Heim-Q');
     await ok('POST', `/pages/${pp.id}/refs`, { under_id: k1.id });
-    const sheets = (await ok('GET', `/print/${a.id}`)).sheets.map((x) => [x.page.id, x.depth]);
+    /** The roll-up scope of `id`, in the order `treeIndex().scope` walks it. */
+    const scopeOf = async (id) => (await ok('GET', `/dashboard?page_id=${id}&below=1`)).scope;
+    const scope = await scopeOf(a.id);
     check(
-      'a page shown also under an earlier sibling prints under its home, with its subtree',
-      JSON.stringify(sheets) === JSON.stringify([[a.id, 0], [k1.id, 1], [k1c.id, 2], [k2.id, 1], [pp.id, 2], [q.id, 3]]),
-      JSON.stringify(sheets),
+      'a page shown also under an earlier sibling stays under its home, with its subtree',
+      JSON.stringify(scope) === JSON.stringify([a.id, k1.id, k1c.id, k2.id, pp.id, q.id]),
+      JSON.stringify(scope),
     );
-    const scope = (await ok('GET', `/dashboard?page_id=${a.id}&below=1`)).scope;
-    check('…and the scope follows the same order', JSON.stringify(scope) === JSON.stringify([a.id, k1.id, k1c.id, k2.id, pp.id, q.id]), JSON.stringify(scope));
-    const fromRef = (await ok('GET', `/print/${k1.id}`)).sheets.map((x) => [x.page.id, x.depth]);
+    const fromRef = await scopeOf(k1.id);
     check(
-      'with its home out of scope it prints at the reference',
-      JSON.stringify(fromRef) === JSON.stringify([[k1.id, 0], [k1c.id, 1], [pp.id, 1], [q.id, 2]]),
+      'with its home out of scope it sits at the reference',
+      JSON.stringify(fromRef) === JSON.stringify([k1.id, k1c.id, pp.id, q.id]),
       JSON.stringify(fromRef),
     );
 
@@ -1398,10 +1213,10 @@ try {
     await ok('POST', `/pages/${r.id}/refs`, { under_id: b.id });
     await ok('POST', `/pages/${sPage.id}/refs`, { under_id: r.id });
     await ok('POST', `/pages/${g.id}/refs`, { under_id: sPage.id });
-    const ring = (await ok('GET', `/print/${b.id}`)).sheets.map((y) => [y.page.id, y.depth]);
+    const ring = await scopeOf(b.id);
     check(
-      'a home reachable only through its own page still prints, each page once',
-      JSON.stringify(ring) === JSON.stringify([[b.id, 0], [r.id, 1], [sPage.id, 2], [g.id, 3]]),
+      'a home reachable only through its own page is still in scope, each page once',
+      JSON.stringify(ring) === JSON.stringify([b.id, r.id, sPage.id, g.id]),
       JSON.stringify(ring),
     );
   }
@@ -2247,10 +2062,19 @@ try {
     const missing = await req('POST', '/transfer', { what: { kind: 'task', id: done.id }, to: { season: T.id, page_id: 99_999 }, mode: 'copy' });
     check('a target page the other season does not have is refused', missing.status === 400, String(missing.status));
 
-    // 5. The read side over what crossed: the target's reading order, its roll-ups, print and
-    // export, and the source's Papierkorb. Reading order is `treeIndex().walk`, which the print
-    // sheets follow page for page.
-    const walkOf = async (id, headers) => (await ok('GET', `/print/${id}?unterseiten=1`, undefined, headers)).sheets.map((sh) => `${sh.depth}:${sh.page.name}`);
+    // 5. The read side over what crossed: the target's reading order, its roll-ups, and the
+    // source's Papierkorb. Reading order is the roll-up scope's order, each page at its depth below
+    // `id` in the home tree.
+    const walkOf = async (id, headers) => {
+      const pages = new Map((await ok('GET', '/pages', undefined, headers)).map((p) => [p.id, p]));
+      const depth = (pid) => {
+        let n = 0;
+        for (let p = pages.get(pid); p && p.id !== id; p = pages.get(p.parent_id)) n++;
+        return n;
+      };
+      const { scope } = await ok('GET', `/dashboard?page_id=${id}&below=1`, undefined, headers);
+      return scope.map((pid) => `${depth(pid)}:${pages.get(pid)?.name}`);
+    };
     const lese1 = await artistPage('Lese-1');
     const lese1a = await projectPage(lese1.id, 'Lese-1a');
     const lese2 = await artistPage('Lese-2');
@@ -2270,19 +2094,12 @@ try {
     check('a page moved in at index 0 leads the target’s reading order, its subtree in order', JSON.stringify(targetWalk.slice(1, 4)) === JSON.stringify(['1:Wander-Künstler', '2:Wander-1', '2:Wander-2']), targetWalk.join(', '));
     const rolled = await ok('GET', `/tasks?page_id=${wanderMove.id}&below=1`, undefined, H);
     check('…and its tasks are in the moved page’s roll-up there', rolled.some((t) => t.title === 'Wander-Aufgabe'), JSON.stringify(rolled.map((t) => t.title)));
+    const wandered = rolled.find((t) => t.title === 'Wander-Aufgabe');
+    const wanderedValues = typeof wandered?.custom_values === 'string' ? JSON.parse(wandered.custom_values) : (wandered?.custom_values ?? {});
+    check('…with its custom value under the target column’s id', wanderedValues[String(tBudget.id)] === 'hoch', JSON.stringify(wanderedValues));
     const tail = await ok('POST', '/transfer', { what: { kind: 'page', id: lese1.id }, to: { season: T.id, page_id: tRoot.id }, mode: 'copy' });
     const tailWalk = (await walkOf(tRoot.id, H)).filter((x) => x.startsWith('1:'));
     check('a page copied in without an index lands last among the target’s pages', tailWalk.at(-1) === '1:Lese-1' && tail.id > 0, tailWalk.join(', '));
-
-    const [exportHead, ...exportRows] = await sheetOf(`?season=${T.id}&page_id=${wanderMove.id}&below=1`);
-    const exported = exportRows.find((r) => r[0] === 'Wander-Aufgabe');
-    const col = (name) => exportHead.indexOf(name);
-    check('the target’s export carries a moved task with its page path', !!exported && exported[col('Act')] === 'Wander-Künstler' && exported[col('Projekt')] === 'Wander-1', `${exportHead.join(', ')} | ${exported?.join(', ')}`);
-    check('…and its custom value in the target’s column', !!exported && exported[col('Budget')] === 'hoch', exported?.join(', '));
-    const clubAgain = await ok('POST', '/pages', { type_id: club.id, parent_id: ROOT, name: 'Export-Club' });
-    await ok('POST', '/transfer', { what: { kind: 'page', id: clubAgain.id }, to: { season: T.id }, mode: 'move' });
-    const clubHead = (await sheetOf(`?season=${T.id}`))[0];
-    check('a type created by a transfer is a page column of the target’s export', clubHead.includes('Club'), clubHead.join(', '));
 
     const listed = (await ok('GET', '/deleted')).find((b) => b.reason === 'moved-out' && b.root.table === 'pages' && b.root.id === wander.id);
     check('the Papierkorb names a moved-out page by its name and type', listed?.root.label === 'Wander-Künstler' && listed?.root.page_type === 'kuenstler' && listed?.counts.page === 3 && listed?.counts.task === 1, JSON.stringify(listed));
@@ -2740,13 +2557,6 @@ try {
     check('…while the archive lets go of its row all the same', (await archived()).length === 0, JSON.stringify(await archived()));
 
     // Every reader takes the stamp of an open task for what it is: no completion date.
-    const [head, ...rows] = await sheetOf(`?season=${S.id}&page_id=${page.id}`);
-    const doneCell = (title) => rows.find((r) => r[0] === title)?.[head.indexOf('Erledigt am')];
-    check(
-      'an open task carrying a stamp exports an empty „Erledigt am“',
-      doneCell('längst erledigt') === '' && doneCell('eben erledigt') === '' && doneCell('wird erledigt') === today.split('-').reverse().join('.'),
-      JSON.stringify([head, ...rows].map((r) => [r[0], r[head.indexOf('Erledigt am')]])),
-    );
     const seasonCopy = await ok('POST', '/seasons', { label: 'Status-Kopie', pages_from: { season: S.id, page_ids: [page.id], include: { openTasks: true } } });
     const CH = { 'x-auftakt-season': String(seasonCopy.id) };
     const copiedPage = (await ok('GET', '/pages', undefined, CH)).find((p) => p.name === 'Status-Seite');
@@ -2805,16 +2615,6 @@ try {
 
     const gone = await req('GET', '/settings', undefined, { 'x-auftakt-season': '9999' });
     check('an unknown season answers 410, not 404', gone.status === 410, String(gone.status));
-
-    // An empty season still exports today's page columns (SPEC §5): they hang on the season.
-    const emptyTypes = await ok('GET', '/types', undefined, { 'x-auftakt-season': String(routing.id) });
-    const emptyHead = (await sheetOf(`?season=${routing.id}`))[0];
-    const want = ['kuenstler', 'projekt'].map((k) => emptyTypes.find((t) => t.key === k).name);
-    check(
-      'a season without pages still has the Künstler and Projekt columns',
-      JSON.stringify(emptyHead.slice(1, 3)) === JSON.stringify(want),
-      emptyHead.join(', '),
-    );
 
     // A rename from a pinned window relabels *that* season, not the default.
     await ok('PATCH', '/settings', { saison: 'Routing II' }, { 'x-auftakt-season': String(routing.id) });

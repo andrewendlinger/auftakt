@@ -32,8 +32,8 @@ of browsers that were already cached.
 `:4325` + `:5317` and drives it, so it cannot run beside `npm run demo` and says so rather than
 guessing. Run it after a change to the two-window/season paths, to the task table, the column
 manager or the editor, to a delete or a reorder, to anything under `#/einstellungen`, to a
-dialog's keyboard behaviour or the search overlay, and to anything that lays out narrow or
-prints; it is not a substitute for the passes below.
+dialog's keyboard behaviour or the search overlay, and to anything that lays out narrow; it is
+not a substitute for the passes below.
 
 **Beside a running demo, use the built mode.** `CHECK_BROWSER_SERVE=built CHECK_BROWSER_PORT=<n>
 npm run check:browser -- --only tree,moves` builds the client into `.demo-<n>-client`, seeds
@@ -55,10 +55,10 @@ here.
 
 | file | areas | covers |
 |---|---|---|
-| `seasons.mjs` | A–E | the season matrix in two windows, and the export that carries it |
+| `seasons.mjs` | A–D | the season matrix in two windows |
 | `tasks.mjs` | F, H | a task and the editor (G, the global column, is retired) |
 | `records.mjs` | I–K | deleting a page, and reordering by the ⠿ (I2 is retired) |
-| `render.mjs` | L–N5 | the smallest window, the task table in the laptop window (L3–L4), and paper — N5 is the Ein-Pager |
+| `render.mjs` | L–M | the smallest window, the task table in the laptop window (L3–L4), and a done row (M) |
 | `settings.mjs` | O–R3 | the Einstellungen tabs and what they write |
 | `keyboard.mjs` | S–T2 | the keyboard contract, the search overlay and its groups |
 | `electron.mjs` | U–U2 | the two Electron surfaces, against a recording bridge stub |
@@ -89,8 +89,9 @@ change to the caps in `electron/appLog.ts`, which it reads.
 **`#/` is the season's root page (page 20, „Demofest 2026"), and every page is `#/p/:id`.** The
 season landing page moved to `#/saisons`. The old URLs still resolve and `replace` the history
 entry: `#/dashboard` → `#/`, `#/artist/:id` and `#/project/:id` → `#/p/<page>` by the page's
-`origin` (`artist:1` → 21, `project:1` → 1), and the print sheets likewise →
-`#/print/p/:id`. So assert a legacy URL with `waitForURL`, and expect Back not to return to it.
+`origin` (`artist:1` → 21, `project:1` → 1), and a `#/print/…` from the retired print sheet lands
+on the same address without `print/`. So assert a legacy URL with `waitForURL`, and expect Back not
+to return to it.
 
 ### Before believing any result
 
@@ -184,8 +185,7 @@ anything, the ⠿ and its 2-px nudge, the drop point clamped out from under the 
 drop highlight polled together with the fade it arrives beside, the dialog-scoped „Löschen", the
 toast filtered by its own record, „gone" as a wait rather than a count, the two viewports a
 624×560 window really produces,
-the overhang sweep's exemption for a scroll container, the A4 `page.pdf()` whose default
-`printBackground: false` is a repro rather than an oversight, the tab order read as *positions*
+the overhang sweep's exemption for a scroll container, the tab order read as *positions*
 rather than as keystrokes, the recording bridge stub, and the `<select>` that has to be used once
 before it can be measured. A new trap belongs **here first** and in the gate second: the gate covers
 the flows it drives, this file covers the app. Nothing below is retired by it — everything the gate does not drive is still
@@ -1431,7 +1431,7 @@ in `scripts/check-browser/browser.mjs`; call the helper rather than re-deriving 
   block count is a property of the card, not of one entry.** `splitSignoff` sets a paragraph apart
   only when there are at least two, so „a release card has no sign-off" is true on a single-block
   card whatever the code does. The gate asserts the block count as its own named check for that
-  reason — a fixture fact, like the print case's row count. Driving the card from a marker below
+  reason — a fixture fact. Driving the card from a marker below
   every version puts **every** entry into it, so the block `splitSignoff` would set apart belongs
   to the *oldest* entry: a probe derived from the newest one is the weaker half of the pair and
   the `count() === 0` is the discriminator. Label both for what they are. If a release ever ships
@@ -1712,10 +1712,6 @@ the Papierkorb" and the fixture facts (F1–F4).
   gebucht"). Following it — like following the Archiv's own Zuordnung chip — lands on the page the
   task belongs to, where the row is not in the table. Both are the behaviour as it stands, and
   worth knowing before reading either as a bug.
-- **Neither print sheet can show the edge**: `PrintArtist` and `PrintProject` filter out *every*
-  done task, so an archived one is missing there for a reason that has nothing to do with its age.
-  The `.xlsx` export can — `ExcelButton` sends no `scope`, so the sheet is the live list — but
-  reading one means unzipping a workbook, and `check:browser` does not.
 
 ### Die Spaltentypen (#114)
 
@@ -2001,125 +1997,6 @@ are not — they are `labels` in the window's own season `settings`, with a gene
   makes „the override wins" discriminate — asserted against 2028 (no events at all) alone it also
   passes on a build that never reads the override.
 
-## Print and PDF
-
-The sheet is `#/print/p/:id`, one for every page (the legacy print URLs redirect there).
-
-- **`page.pdf()`'s default `printBackground: false` *is* the SHL-11 repro** — and a screenshot can
-  never show that defect, because screenshots always paint backgrounds.
-- **`print-color-adjust: exact` is scoped to `.print-page`**, not to the print block. Chromium's
-  „Hintergrundgrafiken" is off by default in the browser *and* in Electron's `window.print()`.
-- **`sips -s format png` renders only page 1** of a PDF on macOS (no poppler needed). Page-level
-  *text* needs `pdfjs-dist`, which joins glyph runs **without spaces** — match paging assertions on
-  whitespace-stripped text.
-- **The project-code badge cannot tell the two states apart.** The sheet's header carries a
-  `border-b-4` in the *same* accent colour, and a border prints under `economy` as happily as
-  under `exact` — so that shade is in the PDF either way. Assert on a pure background instead: the
-  status-group pills on the sheet (`.print-group-head span`) and the `StatusPill`.
-  Measured: 19 distinct fill colours with the fix, 18 without, and under
-  `economy` Chromium also *darkens* light text (`161,161,161` → `171,171,171`), which is another
-  reason not to key on a text colour.
-- **…and the status pill paints the *same* shade as its group heading.** Both come from
-  `DEFAULT_STATUS_OPTIONS`, so on a page whose status is „In Progress" — demo page 1 —
-  `#dbeafe` is on the sheet twice, once in the header and once as the group heading, and a
-  document-wide „is this colour in the PDF" is satisfied by the pill while the heading prints
-  white on white. Print such a sheet from a **cloned season with the page's `status` PATCHed to
-  `null`**: each group colour is then painted exactly once, which pins the fill to the heading.
-  `check:browser` does that rather than keying on the first group's colour, which is only
-  accidentally unambiguous.
-- **An embedded image is not `/Subtype /Image`** — that matches **4** times on a sheet with no
-  picture at all, because Skia embeds colour emoji as bitmaps (📍 in the events, 🚐 in page 21's
-  notes). Nor is it `DCTDecode`, which pins the assertion to the fixture happening to be a JPEG.
-  What identifies the real one is its *stored size*, and Skia writes the keys newline-separated:
-  `/Subtype /Image\n/Width 260\n/Height 173` — take the numbers from the DOM
-  (`img.naturalWidth/naturalHeight`) and require a `/X<n> Do` in a page's content stream beside
-  it, or the picture is embedded but never drawn. **And wait for the bytes before printing**:
-  `img.complete && img.naturalWidth > 0`, since `printToPDF` will happily snapshot a layout whose
-  image has not arrived, which is a failure that comes and goes with runner load.
-- **`.print-page header img` on `#/print/p/21` is not an avatar** — it is the two pictures inside
-  page 21's notes (WP-37: one in a Zitat, one wrapped in a link), which land inside `<header>`
-  because `PrintHeader` renders the notes as its children.
-- **`page.pdf()` prints Letter unless told otherwise.** The print block's numbers are A4's — „A4
-  inside the 14 mm @page margins leaves ~269 mm" is what `.prose-md img`'s 240 mm cap is derived
-  from — and the customer prints A4, so a paging assertion taken at the default measures a page
-  nobody has. Pass `{ format: 'A4' }`.
-- **Overriding a print rule at runtime is how a paper assertion proves it bites**, without
-  touching the source: `page.addStyleTag({ content: '@media print { … !important }' })`, take a
-  second `page.pdf()`, remove the tag. `!important` beats `index.css` on cascade rather than on
-  order. `check:browser` does exactly this twice — `print-color-adjust: economy` must make the
-  group pills vanish, `break-after: auto` must strand the group header — and without those
-  controls both cases would also pass on a Chromium that prints everything anyway.
-- **A Chromium PDF can be read with `node:zlib` alone; `pdfjs-dist` is only needed for *words*.**
-  Skia writes plain PDF 1.4 — `n 0 obj` bodies, a classic xref table, no object streams — with
-  FlateDecode content streams. Two traps in parsing one: slice a stream by its dictionary's own
-  `/Length` (a compressed stream may well contain the bytes „endstream", and a regex that searches
-  for it hands back a truncated stream that inflates to nothing), and take the page order from the
-  `/Pages` node's `/Kids` array, never from the order the objects happen to be written in. What is
-  readable that way: fill colours (`r g b rg`, so `.7255 .1098 .1098` is `rgb(185,28,28)` to within
-  a unit) and paint order, which is DOM order — enough for „did this print" and „where on the page
-  did it land". Text is hex glyph ids against a subset font, and how many glyphs one `Tj` holds is
-  a property of the font, so a `Tj` count is only ever comparable against another measurement of
-  the *same* document.
-- **A sheet prints no done task**, so WP-58's strike is not assertable on paper at all — an
-  Aufgaben Bereich filters on the Status column's done value and says so in its heading
-  („<Titel> (N offen)"). That heading is CSS-uppercased like every other one („AUFGABEN (1 OFFEN)"),
-  so match it case-insensitively.
-- The demo's project sheet only crosses a page boundary at a group header with a tuned fixture
-  (55 „new" + 6 „active" tasks); neighbouring counts silently miss it. A sheet built from a
-  **fresh** season — no description, no contacts, no events, and therefore no custom columns and
-  no `thead` — needs **56 + 6**, which is the fixture `check:browser` builds over the API. The
-  window is one row wide in both directions: at 55 the rule changes nothing, at 57 the header
-  crosses on its own. What makes such a count survive a runner with other fonts is that every line
-  height on the sheet is an explicit Tailwind value, so the page a row lands on is not a font
-  metric — keep anything that could *wrap* out of the fixture and it stays reproducible. A search
-  around the tuned length must go **both ways** (56, 57, 55, 58, …): a boundary can drift down as
-  easily as up, and a search that only grows the list reports „no effect at any length" on a
-  perfectly good build, which reads exactly like the regression it guards.
-- **A sheet reached by `pin()` is not a sheet a customer ever reached.** Every print assertion here
-  used to open `#/print/…` directly and read the bytes, and that is how the sheet stayed a *dead
-  end* for two releases: the routes sit outside `Layout`, so there is no header, no Breadcrumbs and
-  no season switcher on them, and the packaged app has no browser chrome and no „Zurück" in its
-  menu either — the customer could leave the Ein-Pager only by quitting Auftakt (WP-71). Drive the
-  whole walk at least once: click the page bar's „🖨 Ein-Pager" (`[data-print-page]`) on `#/p/1`,
-  then the sheet's own „Zurück", and assert the **URL on the other side** — the origin page,
-  `#/p/1`, never `#/`. The error sheet (`PrintFallback`) is the one that goes to the start page, deliberately, and
-  it is a different component.
-- **„mit Unterseiten" is on by default** (`[data-print-unterseiten]`, offered only on a page that
-  has any), so a Künstler's sheet is one `[data-print-sheet]` per page — itself, then its
-  Unterseiten in the sidebar's order — and `[data-print-sheets]` holds the count. Unchecking it
-  refetches the print data: wait for `[data-print-sheets="1"]` rather than counting at once.
-- **A sheet follows its page's layout in reading order** (y, then x), a Notiz and a Links Bereich
-  where they stand. An empty Notiz prints nothing, so a heading-per-Bereich comparison needs a page
-  whose Notizen are filled — page 21's „Reiseplanung". Read the headings (`[data-print-sheet] >
-  section > h2`) with `textContent`; they are CSS-uppercased.
-- **The sheet waits for the custom columns as well as for its own data** — without them every task
-  would print as open under „Ohne Status". Show it by holding `/api/custom-columns`, and assert the
-  absence only once `/api/print/:id` has answered; before that, „no sheet yet" is the data in flight.
-- **A control on the sheet cannot be found in the PDF by its own colour.** The save button is
-  `bg-neutral-900` and the sheet's body text is `text-neutral-900`, so „is this shade in the bytes"
-  is answered by every line of the handout. Mark it instead — set an inline `color` nothing else
-  paints (`rgb(1, 254, 3)`) and look for that one fill. It has to go on the `<a>` and the `<button>`
-  **themselves**: both carry a `text-*` class, so a colour set on the row they share is inherited
-  by neither. The control for that assertion is `@media print { .no-print { display: flex
-  !important } }`, the same runtime override the two cases above use.
-- **„Als PDF speichern" is a bridge call now, and a real `window.print()` leaves nothing to read.**
-  Since WP-71 the button is `window.auftakt.savePdf(title)` under Electron (main renders the window
-  with `webContents.printToPDF` into a file its save dialog names) and `window.print()` only in the
-  browser, where there is no bridge. Headless Chromium's `print()` is a silent no-op, so „did it
-  open the printer dialog" cannot be observed — override it in an init script
-  (`window.print = () => { window.__printed++ }`) and assert the **pair**: the bridge recorder holds
-  the title *and* `__printed` is still 0. Either half alone passes on a build that does both, which
-  is the defect (a Windows printer list behind a button that says „Als PDF speichern").
-- **Electron's `printToPDF` and Playwright's `page.pdf()` are the same Blink path**, so everything
-  the bullets above read out of the gate's bytes is also true of the file the customer saves — with
-  three deliberate options on the app's side: `pageSize: 'A4'` (this API defaults to **Letter**),
-  `printBackground` left at `false` (`print-color-adjust: exact` on `.print-page` is what carries
-  the sheet's colours; turning it on would lay the page background down as a sheet of ink), and no
-  `margins` at all, because `@page { margin: 14mm }` owns them — Electron's own note that „the
-  `landscape` will be ignored if the `@page` CSS at-rule is used" is the same rule seen from the
-  other side. What no headless run can reach is the save dialog itself: that one is
-  `docs/BACKUP-TESTING.md`'s kind of pass, on a packaged build.
-
 ## SQLite in the packaged app
 
 - **`npm run check` runs your Node's `node:sqlite`, not Electron's.** The app gets SQLite from the
@@ -2251,8 +2128,7 @@ lives on the root page 20. So „task 29 on `#/project/7`" is task 29 on `#/p/7`
   „grey wins" also passes on a build that never paints the colour at all. The demo's
   document-sized colour is project 1's description (a `tc-gruen` list item, and a
   `**<u><span class="tc-rot">…</span></u>**` run in the „Technik" paragraph, i.e. the nesting order
-  the serializer produces); that description is also what the project print sheet renders, so it is
-  the fixture for „what does paper do with it". A short, plain note to colour and un-colour without
+  the serializer produces). A short, plain note to colour and un-colour without
   disturbing anything is project 2's description („Vormittagsformat für zwei Schulklassen.").
 - **Every demo column is season-wide, „Freigabe" included.** It was artist 1's own column in v1;
   the cut-over made it a season column like the rest, so it heads every Aufgaben Bereich, with
@@ -2405,7 +2281,7 @@ lives on the root page 20. So „task 29 on `#/project/7`" is task 29 on `#/p/7`
   and then the code badge, so read its first text node — and read `textContent`, since it is
   CSS-uppercased. Rename the type on „Seitentypen", or by `PATCH /api/types/:id`. **The root page
   has none** (it is the season, not a page of its type): count it, never `evaluate` it there, which
-  waits out the timeout. Its Ein-Pager's kicker (`[data-print-kicker]`) is the season's name alone.
+  waits out the timeout.
 - **An empty Bereich's remove button (`[data-remove="<key>"]`, edit mode) removes it at once** — no
   dialog, a toast „… entfernt" with Rückgängig. Only a Bereich with entries opens
   `[data-remove-bereich-dialog]`, so a script that waits for the dialog after removing an empty one
@@ -2418,7 +2294,7 @@ lives on the root page 20. So „task 29 on `#/project/7`" is task 29 on `#/p/7`
   `getByText('✎')`, `:has-text("▲")` and `innerText()` assertions match nothing. `title` and
   `aria-label` are identical on these buttons and both survive, so `[title="Bearbeiten"]` and
   `getByRole('button', { name: 'Nach oben' })` are the stable handles. The glyphs that *do* still
-  render sit beside a word — „⚙ Spalten", „🖨 Ein-Pager (PDF)", „✎ Bearbeiten" — so a text match
+  render sit beside a word — „⚙ Spalten", „✎ Bearbeiten" — so a text match
   there hits the label, not the symbol.
 - **The rich-text toolbar does not exist until a note is being edited.** `InlineNotes` renders the
   *reading* view — a `.cursor-text` div, or a „+ hinzufügen" button when the note is empty — and
@@ -2693,11 +2569,7 @@ corrections to the ones above.
 - **`#/p/10` („EW1 · Festivalzentrum") is the field-sized page.** 45 tasks (the customer's
   busiest project has 46; the demo's had 11), 23 of them subtasks under 11 parents, ids 100–144.
   This is where to look at anything that changes with length: the grouping rail, a header-click
-  sort, the ⠿ over a long list, the „mitverschoben" count of a move, and the **print sheet** —
-  `#/print/p/10` prints 18 contacts and 30 open tasks in two status groups, which is the
-  first demo sheet long enough to say anything about how paper handles a real list
-  (`check:browser`'s N2 builds its own tuned fixture for the page break itself and does not touch
-  this one).
+  sort, the ⠿ over a long list, the „mitverschoben" count of a move.
 - **Three things are deliberately absent on that page, and each is a measurement.** Not one row
   carries a **due date** (2 of the customer's 208 do, both stale by 18 months, and the built-in
   „Fällig" is switched off in all three of his seasons), not one carries a **colour** (0 in 208),
@@ -2715,8 +2587,7 @@ corrections to the ones above.
   links off sections (41 % of every link across his installation).
 - **`#/p/11` („EW2 · Nachwuchsreihe") is the unsorted, statusless page.** Its `status` is
   **NULL** — 8 of the customer's 10 projects have none, so „every project wears a status pill" was
-  a demo artefact, and this is the page to check what a missing pill does to a header or a print
-  sheet. And **every row that hangs off it sits at `sort_order = 0`** (6 tasks, 8 contacts, 2 live
+  a demo artefact, and this is the page to check what a missing pill does to a header. And **every row that hangs off it sits at `sort_order = 0`** (6 tasks, 8 contacts, 2 live
   widgets, 3 links), because two of his three seasons are exactly that: one distinct ordinal in
   every table (bar a single task), zero — and even the season he works in daily has twelve groups
   of live tasks sharing one, the largest fourteen deep. List order there is the id tiebreak and
@@ -2996,7 +2867,6 @@ The page tree leaves these to a person:
 | Esc mid-drag between two windows: nothing transferred, both windows unchanged | no drag session to cancel |
 | macOS Option-copy: the copy cursor, and the drop copying | an OS cursor and an OS modifier |
 | wobble smoothness and its compositing cost | a trace on real hardware, like WP-61b |
-| the Ein-Pager saved by `printToPDF` into a real file | N4 asserts the bridge call only |
 | how converted real seasons look | an upgrade rehearsal at cut-over |
 
 The Electron half — dialogs, relaunch, the packaged app against a real data directory — has its own

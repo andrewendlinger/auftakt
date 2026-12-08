@@ -130,9 +130,7 @@ const ABOUT_TO_PURGE = -(PURGE_AFTER_DAYS - 2);
 //
 // Two runs are coloured (WP-62), because a colour is only worth looking at in a document: a bare
 // `<span class="tc-…">` in a list item, and the whole stack the toolbar can write —
-// `**<u><span …>…</span></u>**`, in exactly the nesting order the serializer produces. This is
-// also the description the project print sheet renders, i.e. the one place to check what paper
-// does with a font colour.
+// `**<u><span …>…</span></u>**`, in exactly the nesting order the serializer produces.
 const RICH_DESCRIPTION = `# Eröffnungskonzert
 
 Das **Eröffnungskonzert** eröffnet das Festival im großen Saal — der wichtigste Abend der ersten Woche 🎉.
@@ -344,7 +342,7 @@ const BLANK_LINE_NOTES = [
  * project against 11 here, stored layouts of 15–18 entries against 6, 36 contacts against 10, 30
  * links hanging off sections against 4. So nothing in this file had ever been looked at at the
  * size the customer works at: not the task table, not its grouping rail, not the sort, not the
- * print sheet, not the arranger's drag rail.
+ * arranger's drag rail.
  *
  * Everything below is that size, and **nothing above it was touched**: the block is purely
  * additive, because `npm run check:browser` reads the rows above by id, by name and by count, and
@@ -713,8 +711,8 @@ const TASKS: DemoTask[] = [
   //
   // 45 tasks on one page, because the customer has 46 on his busiest project and the demo's
   // busiest had 11. Everything the table does — the grouping rail, a header-click sort, the ⠿, the
-  // print sheet, the „mitverschoben" count of a move — behaves differently at four times the
-  // length, and none of it had ever been seen that way.
+  // „mitverschoben" count of a move — behaves differently at four times the length, and none of it
+  // had ever been seen that way.
   //
   // Three things are *absent* on purpose, and each is a measurement rather than an omission:
   //

@@ -23,7 +23,7 @@
 Auftakt hält an einer Stelle zusammen, was sonst auf Tabellen, Mail-Ordner und Notizzettel
 verteilt liegt:
 
-- **Künstler** mit Notizen, Kontakten und einem Ein-Pager zum Ausdrucken (PDF)
+- **Künstler** mit Notizen und Kontakten
 - **Projekte** je Künstler — Konzert, Workshop, Aufnahme — jedes mit eigenem Stand
 - **Termine**: Auftritte, Proben, Deadlines; ganztägig oder mit Uhrzeit
 - **Aufgaben** mit Unteraufgaben, Fälligkeiten, Farben und selbst angelegten Spalten
@@ -110,8 +110,6 @@ einzurichten gibt:
 Gut zu wissen:
 
 - Die **Suche** oben rechts findet Künstler, Projekte, Aufgaben, Termine und Kontakte.
-- **„Ein-Pager (PDF)"** druckt eine Künstler- oder Projektseite auf ein Blatt; **„⬇ Excel"**
-  exportiert die Aufgabenliste.
 - **„Bereiche bearbeiten"** baut jede Seite um: Abschnitte verschieben, ausblenden, hinzufügen.
   Überschriften lassen sich per **✎** umbenennen.
 - Das **Archiv** hält erledigte Aufgaben und den Papierkorb.

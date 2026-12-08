@@ -1,7 +1,7 @@
-/** A–E · the season matrix in two windows, and the export that carries it */
+/** A–D · the season matrix in two windows */
 
 import { sleep } from '../../lib/wait.mjs';
-import { chip, clickIfThere, open, pin, ready, seasonPin, shown, tile, toast, windows } from '../browser.mjs';
+import { chip, open, pin, ready, seasonPin, shown, tile, toast, windows } from '../browser.mjs';
 import { RUN } from '../config.mjs';
 import { STALE_MS } from '../probes.mjs';
 import { check } from '../report.mjs';
@@ -9,7 +9,7 @@ import { api, scoped, send } from '../stack.mjs';
 
 /** @param {import('../fixtures.mjs').Fixtures} fixtures */
 export async function runSeasons(fixtures) {
-  const { HOME, cloneSeason, context, data, emptySeason } = fixtures;
+  const { HOME, context, data, emptySeason } = fixtures;
   // ======================================================================== A · the #54 canary
   //
   // The focus listener behind `refetchOnWindowFocus` is the backstop under the cross-window
@@ -189,50 +189,4 @@ export async function runSeasons(fixtures) {
       .catch(() => false),
   );
   await send('PATCH', '/seasons/terms', { season: null });
-
-  // ======================================================================== E · the export
-  //
-  // The .xlsx export is a button that fetches through api/client, not an `<a href>`: only that
-  // layer sends the season header, and only it recovers from the 410 that answers a deleted
-  // season — as a navigation that 410 renders as raw JSON and strands the window (PR50-04).
-  // A page with Unterseiten offers two scopes in a menu, a page without them one button: 21 is
-  // the first, 1 the second.
-  console.log('\nE · Excel-Export trägt die Saison');
-  await pin(a, data.id, '/p/21');
-  /** @type {Array<{ season: string, url: string }>} */
-  const exports = [];
-  a.on('request', (r) => {
-    if (r.url().includes('.xlsx')) exports.push({ season: r.headers()['x-auftakt-season'] ?? '', url: r.url() });
-  });
-  const exportMenu = a.locator('[data-export-page]');
-  const below = a.locator('[data-menu-entry="export-below"]');
-  const menuOpened = (await clickIfThere(exportMenu)) && (await shown(below, 5000));
-  const [download] = await Promise.all([
-    a.waitForEvent('download', { timeout: 20_000 }).catch(() => null),
-    menuOpened ? clickIfThere(below) : Promise.resolve(false),
-  ]);
-  const name = download?.suggestedFilename() ?? '';
-  check('the export downloads a file', name.endsWith('.xlsx'), name || (menuOpened ? 'kein Download' : 'kein Menü'));
-  check(
-    'the export request carries this window’s season',
-    exports.some((x) => x.season === String(data.id)),
-    exports.map((x) => x.season).join(','),
-  );
-  check(
-    '„inkl. Unterseiten“ asks for the page and what is below it',
-    exports.some((x) => /[?&]page_id=21\b/.test(x.url) && /[?&]below=1\b/.test(x.url)),
-    exports.map((x) => x.url.replace(/^.*\/api/, '')).join(' '),
-  );
-
-  const doomed3 = await cloneSeason('Opfer 3');
-  await pin(c, doomed3.id, '/p/1');
-  await send('DELETE', `/seasons/${doomed3.id}`);
-  await clickIfThere(c.locator('[data-export-page]'));
-  await c.waitForURL(/#\/saisons$/, { timeout: 15_000 }).catch(() => {});
-  await ready(c);
-  check(
-    'a dead pin does not strand the export',
-    (await c.locator('pre').count()) === 0 && (await c.evaluate(() => location.hash)) === '#/saisons',
-    await c.evaluate(() => location.hash),
-  );
 }

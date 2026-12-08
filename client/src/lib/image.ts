@@ -58,9 +58,8 @@ export async function resizeToDataUrl(file: File, max = 256): Promise<string> {
 
 /**
  * An image for the flowing text (WP-37): bigger, because a Saalplan carries detail an avatar does
- * not. 1200 px across a ~120 mm print column is ~254 dpi, and covers a 2× display at ~600 CSS px;
- * at q0.82 that lands around 150–350 KB, well under the server's 1.5 MB ceiling even after
- * base64's +33 %.
+ * not. 1200 px covers a 2× display at ~600 CSS px; at q0.82 that lands around 150–350 KB, well
+ * under the server's 1.5 MB ceiling even after base64's +33 %.
  */
 export const TEXT_IMAGE_MAX = 1200;
 

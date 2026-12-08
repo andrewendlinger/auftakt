@@ -8,8 +8,7 @@ import { escapeBlockStarts } from './blockEscape';
  * *outcome* but names nothing when it breaks: a failing corpus entry says „render differs", not
  * „a heading may have at most six hashes". Every line below is a boundary the regexes decide, and
  * the ones that must stay untouched matter as much as the ones that must be escaped — over-escaping
- * is invisible in the app and permanent in the database, since the .xlsx export writes stored
- * Markdown verbatim.
+ * is invisible in the app and permanent in the database.
  */
 describe('escapeBlockStarts', () => {
   it('defuses a bullet marker, including one alone on the line', () => {

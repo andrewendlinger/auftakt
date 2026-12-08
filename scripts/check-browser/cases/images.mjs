@@ -25,10 +25,9 @@ export async function runImages(fixtures) {
   ]);
   // ======================================================================== AD–AG · images in the text
   //
-  // WP-37 put pictures into the database and into the editor, and case N asserts the far end of
-  // that pipe — a note's image reaches the printed PDF as an embedded object of its stored size.
-  // Nothing drove the near end: the button that puts one in, the clipboard that must not, the note
-  // that has to give both back unchanged, and the Papierkorb that has to leave the bytes alone.
+  // WP-37 put pictures into the database and into the editor. These cases drive that path: the
+  // button that puts one in, the clipboard that must not, the note that has to give both back
+  // unchanged, and the Papierkorb that has to leave the bytes alone.
   //
   // **The decision table stays with `npm run check:markdown`**, which runs the same `parseHTML`
   // rules over nine clipboard payloads in jsdom and is where „is this `<img>` admitted" is settled.

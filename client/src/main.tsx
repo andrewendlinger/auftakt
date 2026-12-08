@@ -9,7 +9,7 @@ import { isNotFound, reportError } from './lib/errors';
 import { errorParts, logAppEvent } from './lib/logEvent';
 import { signalFailed } from './boot';
 import { installTypedArrows } from './lib/typedArrows';
-import { Layout, LegacyRedirect, PageRoute, Padded } from './components/Layout';
+import { Layout, LegacyRedirect, PageRoute, Padded, StalePrintRedirect } from './components/Layout';
 import { AnnouncementOverlay } from './components/AnnouncementOverlay';
 import { BootReady } from './components/BootReady';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -19,7 +19,6 @@ import { UndoProvider } from './components/UndoProvider';
 import { LandingPage } from './pages/LandingPage';
 import { ArchivePage } from './pages/ArchivePage';
 import { NotFound } from './pages/NotFound';
-import { LegacyPrintRedirect, PrintView } from './pages/PrintView';
 import { TrashPage } from './pages/TrashPage';
 import {
   SettingsPage,
@@ -185,6 +184,7 @@ createRoot(document.getElementById('root')!).render(
                   <Route path="artist/:id" element={<LegacyRedirect kind="artist" />} />
                   <Route path="project/:id" element={<LegacyRedirect kind="project" />} />
                   <Route path="dashboard" element={<Navigate to="/" replace />} />
+                  <Route path="print/*" element={<StalePrintRedirect />} />
                   <Route element={<Padded />}>
                     <Route path="saisons" element={<LandingPage />} />
                     <Route path="einstellungen" element={<SettingsPage />}>
@@ -201,10 +201,6 @@ createRoot(document.getElementById('root')!).render(
                     <Route path="*" element={<NotFound />} />
                   </Route>
                 </Route>
-                {/* Outside Layout: the sheet is the whole window, and what it saves as a PDF. */}
-                <Route path="print/p/:id" element={<PrintView />} />
-                <Route path="print/artist/:id" element={<LegacyPrintRedirect kind="artist" />} />
-                <Route path="print/project/:id" element={<LegacyPrintRedirect kind="project" />} />
               </Routes>
               {/* A sibling of <Routes>, not a route: it has to survive navigation, and it is not
                   a page. Inside ErrorBoundary so a defect in it lands on the German fallback
