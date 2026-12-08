@@ -53,7 +53,6 @@ export const SETUP_SETTINGS = [
   'task_sort',
   'task_stats',
   'attention_window_days',
-  'event_window_days',
   'event_types',
   'page_statuses',
   'link_categories',

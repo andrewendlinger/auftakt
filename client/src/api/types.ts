@@ -559,8 +559,6 @@ export interface WritableSettings {
   task_stats?: string[];
   /** „Braucht Aufmerksamkeit" window in days, stored as a scalar string. */
   attention_window_days?: string;
-  /** Where „Danach" begins in „Nächste Termine", as a scalar string — a divider, not a filter. */
-  event_window_days?: string;
 }
 
 /** `GET /api/settings`: every writable setting plus read-only values the server splices in. */

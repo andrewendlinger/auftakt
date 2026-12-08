@@ -83,6 +83,7 @@ function buildV1Season(file) {
   const add = db.prepare('INSERT INTO settings (key, value, rev) VALUES (?, ?, 3)');
   set.run('Testfest 2026', 'saison');
   db.exec('UPDATE settings SET rev = 2');
+  add.run('event_window_days', '30');
   add.run('labels', json([
     { key: 'dash.artists', label: 'Acts' },
     { key: 'project.kicker', label: 'Produktion' },
@@ -438,7 +439,7 @@ check('no live row under a trashed page', ['texts', 'tasks', 'events', 'contacts
 
 console.log('\n── 4. Settings, columns, type names');
 const setting = (k) => one(A, 'SELECT value, rev FROM settings WHERE key = ?', k);
-check('layout settings removed', ['artist_layout', 'project_layout', 'dashboard_layout', 'artist_layout_saved', 'project_statuses'].every((k) => !setting(k)));
+check('layout settings removed', ['artist_layout', 'project_layout', 'dashboard_layout', 'artist_layout_saved', 'project_statuses', 'event_window_days'].every((k) => !setting(k)));
 check('project_statuses → page_statuses', JSON.parse(setting('page_statuses')?.value ?? '[]').length === 3);
 check('labels reduced to landing.*', setting('labels')?.value === json([{ key: 'landing.notizen', label: 'Merkzettel' }]));
 check('the settings generation moved past the old one', n(A, 'SELECT MAX(rev) AS n FROM settings') === 4);
