@@ -84,22 +84,26 @@ export async function runTree(fixtures) {
     `${progress} · ${barPct} % · ${JSON.stringify(c21)}`,
   );
   const bare = (await api(H('/pages'))).find((p) => p.name === 'Kollektiv Halbton')?.id;
+  // Per row of cards (tile and top): each progress bar's top, and whether its card shows notes.
+  // A grid row stretches its cards anyway; only the pinned footer puts the bars on one line.
   const rows = await w.locator('[data-subpage-card]').evaluateAll((els) => {
     const byTop = new Map();
     for (const e of els) {
-      const r = e.getBoundingClientRect();
-      const key = `${e.parentElement?.closest('[data-tile]')?.getAttribute('data-tile')}:${Math.round(r.top)}`;
-      byTop.set(key, [...(byTop.get(key) ?? []), Math.round(r.height)]);
+      const bar = e.querySelector('[data-card-progress]');
+      if (!bar) continue;
+      const key = `${e.parentElement?.closest('[data-tile]')?.getAttribute('data-tile')}:${Math.round(e.getBoundingClientRect().top)}`;
+      byTop.set(key, [...(byTop.get(key) ?? []), { bar: Math.round(bar.getBoundingClientRect().top), notes: !!e.querySelector('[data-card-notes]') }]);
     }
-    return [...byTop.values()].filter((hs) => hs.length > 1);
+    return [...byTop.values()].filter((cards) => cards.length > 1);
   });
+  const mixed = rows.filter((cards) => cards.some((c) => c.notes) && cards.some((c) => !c.notes));
   check(
-    '…a card without notes shows none, and the cards of a row are one height',
+    '…a card without notes shows none, and in a row of cards with and without notes the progress bars line up',
     !!bare &&
       (await w.locator(`[data-subpage-card="${bare}"]`).count()) > 0 &&
       (await w.locator(`[data-subpage-card="${bare}"] [data-card-notes]`).count()) === 0 &&
-      rows.length > 0 &&
-      rows.every((hs) => Math.max(...hs) - Math.min(...hs) <= 1),
+      mixed.length > 0 &&
+      rows.every((cards) => Math.max(...cards.map((c) => c.bar)) - Math.min(...cards.map((c) => c.bar)) <= 1),
     `${bare} · ${JSON.stringify(rows)}`,
   );
   await clickIfThere(w.locator('[data-subpage-card="21"]'));
