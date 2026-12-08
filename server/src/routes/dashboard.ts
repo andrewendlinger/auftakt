@@ -14,7 +14,8 @@ const NOTES_HEAD = 600;
  * Aufmerksamkeit and „Nächste Termine" over the page, or with `below` its roll-up scope; no
  * `page_id` is the root. `cards` is independent of `below`: the task stats of every page an
  * Unterseiten Bereich of this page can show (its roll-up scope), each over that page's own roll-up,
- * with the start of that page's notes (`notes_head`, raw Markdown) for its preview.
+ * with the start of that page's notes (`notes_head`, raw Markdown) for its preview and `notes_cut`
+ * when the notes go on past it.
  */
 dashboardRouter.get('/', (req, res) => {
   const db = getDb();
@@ -30,13 +31,21 @@ dashboardRouter.get('/', (req, res) => {
   const heads = new Map(
     (
       db
-        .prepare(`SELECT id, substr(notes, 1, ?) AS head FROM pages WHERE id IN (SELECT value FROM json_each(?)) AND trim(notes) <> ''`)
-        .all(NOTES_HEAD, JSON.stringify(cardIds)) as Array<{ id: number; head: string }>
-    ).map((r) => [r.id, r.head]),
+        .prepare(
+          `SELECT id, substr(notes, 1, ?) AS head, length(notes) > ? AS cut FROM pages WHERE id IN (SELECT value FROM json_each(?)) AND trim(notes) <> ''`,
+        )
+        .all(NOTES_HEAD, NOTES_HEAD, JSON.stringify(cardIds)) as Array<{ id: number; head: string; cut: number }>
+    ).map((r) => [r.id, r]),
   );
-  const cards: Record<number, TaskStats & { children: number; notes_head: string | null }> = {};
+  const cards: Record<number, TaskStats & { children: number; notes_head: string | null; notes_cut: boolean }> = {};
   for (const id of cardIds) {
-    cards[id] = { ...statsOver(own, tree.scope(id)), children: tree.children(id).length, notes_head: heads.get(id) ?? null };
+    const head = heads.get(id);
+    cards[id] = {
+      ...statsOver(own, tree.scope(id)),
+      children: tree.children(id).length,
+      notes_head: head?.head ?? null,
+      notes_cut: !!head?.cut,
+    };
   }
 
   res.json({

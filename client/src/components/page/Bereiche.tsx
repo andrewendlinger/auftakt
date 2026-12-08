@@ -585,7 +585,7 @@ function SubpageCard({
   const between = path.slice(path.findIndex((p) => p.id === from) + 1, -1);
   const home = page.parent_id === null ? undefined : tree.byId.get(page.parent_id);
   const kids = stats?.children ?? tree.children.get(page.id)?.length ?? 0;
-  const notes = useMemo(() => notesPreview(stats?.notes_head), [stats?.notes_head]);
+  const notes = useMemo(() => notesPreview(stats?.notes_head, 3, stats?.notes_cut), [stats?.notes_head, stats?.notes_cut]);
   return (
     <button
       type="button"

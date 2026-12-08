@@ -399,7 +399,7 @@ export interface DashboardData {
    * Every page in the roll-up scope except this one, each over its own roll-up, with the first
    * characters of its `notes` (raw Markdown, `null` without any) for the card's preview.
    */
-  cards: Record<string, TaskStats & { children: number; notes_head: string | null }>;
+  cards: Record<string, TaskStats & { children: number; notes_head: string | null; notes_cut: boolean }>;
 }
 
 /* ---------- seasons and the landing ---------- */

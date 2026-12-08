@@ -34,6 +34,29 @@ describe('notesPreview', () => {
     expect(notesPreview('&bogus; bleibt')).toBe('&bogus; bleibt');
   });
 
+  it('reads a table cell like any text: marks, links and images', () => {
+    const md = '| **Zeit** | [Ort](https://x.example) |\n|---|---|\n| 14:00 | ![Plan](auftakt-image://a.png) Saal &amp; Foyer |';
+    expect(notesPreview(md)).toBe('Zeit · Ort\n14:00 · Saal & Foyer');
+  });
+
+  it('drops what a cut head leaves open, and marks the cut where it shows', () => {
+    expect(notesPreview('Bühnenplan:\n\n![Foto](/api/images/0123', 3, true)).toBe('Bühnenplan:…');
+    expect(notesPreview('Text ![Foto](/api/images/0123', 3, true)).toBe('Text…');
+    expect(notesPreview('Siehe [die Technik-Seite](https://x.example/te', 3, true)).toBe('Siehe…');
+    expect(notesPreview('Siehe [die Tech', 3, true)).toBe('Siehe…');
+    expect(notesPreview('Wichtig: <span class="tc-', 3, true)).toBe('Wichtig:…');
+    expect(notesPreview('A &am', 3, true)).toBe('A…');
+    expect(notesPreview('Ein **fett', 3, true)).toBe('Ein fett…');
+    expect(notesPreview('[a](https://x.example?a=1&b', 3, true)).toBe('');
+  });
+
+  it('marks a cut head only when its end is among the lines shown', () => {
+    expect(notesPreview('a\nb\nc\nd\nSaalpl', 3, true)).toBe('a\nb\nc');
+    expect(notesPreview('a\nSaalpl', 3, true)).toBe('a\nSaalpl…');
+    expect(notesPreview('a\nb\nSaalpl', 3, true)).toBe('a\nb\nSaalpl…');
+    expect(notesPreview('Siehe [die Technik-Seite](https://x.example)', 3, false)).toBe('Siehe die Technik-Seite');
+  });
+
   it('keeps a legacy code fence as text, without its fence', () => {
     expect(notesPreview('Ablauf:\n\n```\nSoundcheck 14:00\n```')).toBe('Ablauf:\nSoundcheck 14:00');
   });

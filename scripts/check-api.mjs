@@ -1171,8 +1171,16 @@ try {
     check('a card counts its own roll-up', dash.cards[leaf.id]?.total === 1 && dash.cards[leaf.id]?.children === 0, JSON.stringify(dash.cards[leaf.id]));
     // The preview's source, raw: the start of the notes only — the whole text stays out (WP-33).
     const head = dash.cards[farKid.id]?.notes_head;
-    check('a card carries the start of its page’s notes, and no more', typeof head === 'string' && head.startsWith('**Erste** Zeile\nxx') && head.length === 600, String(head?.length));
-    check('…and null for a page without notes', dash.cards[kid.id]?.notes_head === null, JSON.stringify(dash.cards[kid.id]));
+    check(
+      'a card carries the start of its page’s notes, and no more — and says so',
+      typeof head === 'string' && head.startsWith('**Erste** Zeile\nxx') && head.length === 600 && dash.cards[farKid.id]?.notes_cut === true,
+      `${head?.length} · cut ${dash.cards[farKid.id]?.notes_cut}`,
+    );
+    check(
+      '…and null for a page without notes, not cut',
+      dash.cards[kid.id]?.notes_head === null && dash.cards[kid.id]?.notes_cut === false,
+      JSON.stringify(dash.cards[kid.id]),
+    );
     // Every page on the loop reaches every other, so each card holds the whole loop — once.
     check('…and a loop does not inflate it', dash.cards[far.id]?.total === 5 && dash.cards[far.id]?.children === 1, JSON.stringify(dash.cards[far.id]));
 
