@@ -3970,7 +3970,9 @@ empty „Keine Termine." box on all nine of its pages and a 468 px „Nächste T
 conversion leaves an item kind (Aufgaben, Termine, Kontakte, Dokumente, their roll-ups included) out
 of a season's stored templates when the season never had one row of it, trashed rows counted: one
 trashed event is a season that used Termine, and its restore needs the Bereich. Views and Notizen
-are not counted. What is left re-packs so no half row stays blank — a run of short Bereiche keeps its
+are not counted. A season with no item row of any kind, trashed ones included, keeps the full
+templates like a fresh one: created in v1 and never filled, it says nothing yet about its use, and
+would otherwise start its real use with gutted templates. What is left re-packs so no half row stays blank — a run of short Bereiche keeps its
 two columns, and where one empties, the rest alternate over both, left first: Kontakte | Dokumente
 at 6 + 6, and on the root Aufmerksamkeit 7 | Dokumente 5 in the row Nächste Termine left. Pages
 following the template simply follow the smaller one, so none gets an own layout from this. Only the

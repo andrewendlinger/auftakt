@@ -1248,6 +1248,38 @@ const grid = await import(join(REPO, 'client/src/lib/gridLayout.ts'));
   db.close();
 }
 
+// No item row of any kind, trashed ones included: a season created and never filled says nothing
+// yet about what it is for, so it keeps the full templates like a fresh one. One trashed row of a
+// single kind is enough to count as used, and then the other three kinds go.
+{
+  const noItems = 'PRAGMA foreign_keys = OFF; DELETE FROM links; DELETE FROM events; DELETE FROM contacts; DELETE FROM tasks;';
+  const fileE = freshFile('never-filled.db');
+  const fileT = freshFile('one-trashed-task.db');
+  for (const [f, sql] of [[fileE, noItems], [fileT, `${noItems} INSERT INTO tasks (id, project_id, title, custom_values, deleted_at) VALUES (70, 1, 'Verworfen', '{}', '${OLD_TRASH}');`]]) {
+    const raw = lib.openDb(f);
+    raw.exec(sql);
+    raw.close();
+  }
+  const { db: E, report: RE } = openV2(fileE);
+  const { db: T, report: RT } = openV2(fileT);
+  const tpl = (d, key) => one(d, 'SELECT template FROM page_types WHERE key = ?', key).template;
+  check('a season never filled keeps the full templates, exactly as the season with all its items',
+    tpl(E, 'festival') === json(festival) && tpl(E, 'kuenstler') === json(kT) && tpl(E, 'projekt') === json(pT),
+    ['festival', 'kuenstler', 'projekt'].map((k) => shape(JSON.parse(tpl(E, k)))).join(' | '));
+  check('…and reports nothing omitted', json(RE?.cutover.omitted) === json({ kinds: [], bereiche: { festival: 0, kuenstler: 0, projekt: 0 } }),
+    json(RE?.cutover.omitted));
+  const shapes = ['festival', 'kuenstler', 'projekt'].map((k) => shape(JSON.parse(tpl(T, k))));
+  check('one trashed task is a season that has used Aufgaben: Termine, Kontakte and Dokumente go, Aufgaben stays',
+    json(RT?.cutover.omitted.kinds) === json(['termine', 'kontakte', 'links']) && json(shapes) === json([
+      'aufmerksamkeit:aufmerksamkeit@0/7 kuenstler:unterseiten@0/12 aufgaben:aufgaben@0/12',
+      'projekte:unterseiten@0/12 aufgaben:aufgaben@0/12',
+      'notiz1:notiz@0/12 aufgaben:aufgaben@0/12',
+    ]),
+    `${json(RT?.cutover.omitted.kinds)} ${shapes.join(' | ')}`);
+  E.close();
+  T.close();
+}
+
 rmSync(tmp, { recursive: true, force: true });
 console.log(`\n${count.failures ? `✗ ${count.failures} von ${count.checks} Prüfungen fehlgeschlagen` : `✓ alle ${count.checks} Prüfungen ok`}`);
 process.exit(count.failures ? 1 : 0);

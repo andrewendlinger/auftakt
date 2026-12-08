@@ -527,6 +527,7 @@ function convert(db: Database, generationFound: number): { report: ConversionRep
   for (const p of pages.values()) {
     if (p.parentId !== null && visiblePage(p.id)) childTypes.set(p.parentId, [...(childTypes.get(p.parentId) ?? []), p.type]);
   }
+  const empty = ITEM_TABLES.filter((t) => items[t].length === 0);
   const cut = cutover({
     pages: [...pages.values()].map(
       (p): CutoverPage => ({
@@ -543,8 +544,9 @@ function convert(db: Database, generationFound: number): { report: ConversionRep
     ),
     labels,
     plurals: { kuenstler: kuenstlerName, projekt: BUILTIN_TYPES.find((t) => t.key === 'projekt')!.plural },
-    // A kind with no row at all, not even in the trash, would give every page an empty Bereich.
-    unused: new Set(ITEM_TABLES.filter((t) => items[t].length === 0).map((t) => KIND_OF[t])),
+    // A kind with no row at all, not even in the trash, would give every page an empty Bereich. A
+    // season with no item rows at all was never filled, so it keeps the full templates like a fresh one.
+    unused: new Set(empty.length < ITEM_TABLES.length ? empty.map((t) => KIND_OF[t]) : []),
   });
   const templates = cut.templates;
   report.hiddenContent.inTemplate = hidden.filter((h) => templates[h.type].some((b) => b.kind === h.kind)).reduce((sum, h) => sum + h.rows, 0);
