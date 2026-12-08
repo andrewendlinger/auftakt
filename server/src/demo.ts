@@ -487,8 +487,9 @@ const PROJECTS = [
   { id: 10, artist_id: 5, code: 'EW1', name: 'Festivalzentrum', status: 'In Progress', description: 'Zentrale Spielstätte: Saal, Werkstatt und Büro in einem Haus.' },
   // WP-78 · the lean one, and the only project without a status — 8 of the customer's 10 have
   // none, so „jedes Projekt trägt eine Statuspille" was a demo artefact. Everything that hangs off
-  // it sits at `sort_order: 0` (see FIELD_FLAT).
-  { id: 11, artist_id: 5, code: 'EW2', name: 'Nachwuchsreihe', status: null, description: null },
+  // it sits at `sort_order: 0` (see FIELD_FLAT). No Kürzel either, so „Kürzel hinzufügen" has a
+  // Projekt to show on beside 10, whose Kürzel is edited in the header (check:browser BA2).
+  { id: 11, artist_id: 5, code: null, name: 'Nachwuchsreihe', status: null, description: null },
 ];
 
 const CONTACTS = [
