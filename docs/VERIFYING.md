@@ -72,7 +72,7 @@ here.
 | `reorder.mjs` | AT–AW | the reorderable surfaces (AX is retired) |
 | `routes.mjs` | AY | the old URLs and where they land |
 | `tree.mjs` | AZ–BA | the sidebar's page tree, read and written |
-| `grid.mjs` | BB–BF | the page grid: edit mode, move, resize, catalog, removal, Gruppe |
+| `grid.mjs` | BB–BF | the page grid: edit mode, move, resize, a fixed height as a cap (BC2), catalog, removal, Gruppe |
 | `templates.mjs` | BG–BI | the template marker, adopting a layout, the type editor |
 | `moves.mjs` | BJ–BN | moving items, Bereiche and pages inside a season, and references |
 | `transfer.mjs` | BO–BR | „Neue Saison" and every move or copy into another season |
@@ -1291,6 +1291,14 @@ in `scripts/check-browser/browser.mjs`; call the helper rather than re-deriving 
   `useTemplateWriter` only `push`; a move, a transfer, a Bereich's removal and adopting a template
   `pushWithToast`. A template edit undoes by its journal token (`POST /api/transfer/<token>/undo`),
   so a stale one answers 409 and the toast carries the message.
+- **BC2 · A tile's `h` is a cap, not its height.** `[data-tile]`'s box is its content's height up to
+  `h`, and `h` itself is on the tile as `data-fixed`, so read both, never one for the other. A full
+  capped list ends on whole rows *below* `h` (448 for the Festival template's 468), not at it, so
+  „still capped" is `height <= h` with „alle N anzeigen" shown, not `height === h`. An empty one
+  needs a season of its own: every clone's root rolls up the demo's Termine.
+- **BC2 · A sideways resize is `dy` under 20 px.** `pointerDrag` ends one pixel below its target
+  after a 6 px start, so aim at the corner's own `y`. A box below its cap keeps its `h` exactly on
+  such a drag; a box at its cap still snaps to the 8 px grid (468 → 472), as before.
 - **BD · A Bereich from the catalog scrolls into view smoothly.** An aim taken while the column
   still moves is stale when the pointer arrives: the catalog's second Aufgaben dragged onto
   `aufgaben` landed after `links`. Wait for `[data-main]`'s `scrollTop` to hold (`scrollStill` in

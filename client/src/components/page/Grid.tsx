@@ -177,12 +177,17 @@ export function Grid({
   useEffect(() => onColumns?.(cols), [cols, onColumns]);
 
   const rank = useMemo(() => new Map(readingOrder(layout).map((b, i) => [b.key, i])), [layout]);
-  const hOf = (b: Bereich) => b.h ?? heights[b.key] ?? KIND_SIZE[b.kind].est;
+  // A fixed `h` is a cap: below it the box is as tall as its content, which is what was measured.
+  const hOf = (b: Bereich) =>
+    b.h === undefined ? (heights[b.key] ?? KIND_SIZE[b.kind].est) : Math.min(b.h, heights[b.key] ?? b.h);
   const base: Item[] = layout.map((b) => ({ id: b.key, x: b.x, w: b.w, key: rank.get(b.key) ?? 0, h: hOf(b) }));
 
   // The live height of anything in a plan — the resized Bereich follows the gesture.
   const liveH = (key: string): number => {
-    if (drag?.kind === 'resize' && drag.key === key) return drag.fixedH ?? heights[key] ?? 200;
+    if (drag?.kind === 'resize' && drag.key === key) {
+      const measured = heights[key] ?? 200;
+      return drag.fixedH === null ? measured : Math.min(drag.fixedH, measured);
+    }
     const b = layout.find((x) => x.key === key);
     if (b) return hOf(b);
     return heights[key] ?? 160;
@@ -243,7 +248,9 @@ export function Grid({
         const wPx = clamp(G.originPx.width + dx, minW * L.colW + (minW - 1) * GAP, maxW * L.colW + (maxW - 1) * GAP);
         const w = clamp(Math.round((wPx + GAP) / L.stepX), minW, maxW);
         let fixedH: number | null = null;
-        if (G.origFixed !== null || Math.abs(dy) >= 20) {
+        // A box below its cap shows its content, so a sideways drag keeps the cap instead of lowering it to that.
+        if (G.origFixed !== null && G.originPx.height < G.origFixed && Math.abs(dy) < 20) fixedH = G.origFixed;
+        else if (G.origFixed !== null || Math.abs(dy) >= 20) {
           let h = Math.max(MIN_FIXED_H, Math.round((G.originPx.height + dy) / 8) * 8);
           // A fixed height snaps to a neighbour's bottom edge when close — rails line up.
           for (const o of G.snapshot) {
@@ -515,7 +522,6 @@ export function Grid({
                   left: r.left,
                   top: r.top,
                   width: r.width,
-                  height: fixed ?? undefined,
                   // No z-index at rest: one would make every tile a stacking context, and a dialog
                   // opened inside it (modals are not portalled) would sit under the sticky page bar.
                   zIndex: isDragged ? 30 : undefined,
@@ -530,7 +536,7 @@ export function Grid({
                 onPointerDown={editing ? (e) => begin(e, b.key, 'move') : undefined}
               >
                 <div
-                  className={`relative w-full ${fixed !== null ? 'h-full' : ''} ${editing && !isDragged ? 'arrange-wobble' : ''} ${editing ? 'arrange-edit-tile' : ''}`}
+                  className={`relative w-full ${editing && !isDragged ? 'arrange-wobble' : ''} ${editing ? 'arrange-edit-tile' : ''}`}
                   style={
                     editing
                       ? ({
@@ -543,7 +549,9 @@ export function Grid({
                 >
                   <div
                     ref={measureRef(b.key)}
-                    className={`w-full rounded-2xl transition-[transform,box-shadow] duration-150 ${fixed !== null ? 'h-full' : ''} ${
+                    // The cap: the Frame inside shrinks into it and scrolls its body.
+                    style={fixed !== null ? { maxHeight: fixed } : undefined}
+                    className={`w-full rounded-2xl transition-[transform,box-shadow] duration-150 ${fixed !== null ? 'flex flex-col' : ''} ${
                       isDragged ? (drag?.kind === 'move' ? 'arrange-lifted' : 'shadow-xl') : ''
                     } ${highlight === b.key ? 'arrange-flash' : ''} ${dropInto ? (dropInto.full ? 'ring-4 ring-red-300' : 'ring-4 ring-sky-400') : ''}`}
                   >
@@ -600,7 +608,7 @@ export function Grid({
   );
 }
 
-/** A tile's handles while arranging: (−) to remove, the corner to resize, „automatisch" for a fixed height. */
+/** A tile's handles while arranging: (−) to remove, the corner to resize, „automatisch" for a height cap. */
 function EditChrome({
   b,
   fixed,
@@ -641,7 +649,7 @@ function EditChrome({
           title={
             fixed !== null
               ? 'Ziehen ändert die Größe · Doppelklick: Höhe wieder automatisch'
-              : 'Seitlich ziehen ändert die Breite · nach unten/oben ziehen legt eine feste Höhe fest'
+              : 'Seitlich ziehen ändert die Breite · nach unten/oben ziehen legt eine Höchsthöhe fest'
           }
           className="absolute -bottom-2 -right-2 z-10 inline-flex h-6 w-6 cursor-nwse-resize items-center justify-center rounded-full bg-white text-neutral-500 shadow-md ring-1 ring-black/10 transition hover:scale-110 hover:text-neutral-800"
           onPointerDown={onResize}
@@ -661,7 +669,7 @@ function EditChrome({
           onPointerDown={(e) => e.stopPropagation()}
           onClick={onAutoHeight}
         >
-          Feste Höhe · <span className="text-sky-700">↕ automatisch</span>
+          Höhe begrenzt · <span className="text-sky-700">↕ automatisch</span>
         </button>
       )}
       {resizing && (
@@ -670,7 +678,7 @@ function EditChrome({
           className="pointer-events-none absolute bottom-3 right-6 z-20 whitespace-nowrap rounded-full bg-neutral-900/85 px-2.5 py-1 text-[11px] font-medium text-white shadow"
         >
           {resizing.newW} {resizing.newW === 1 ? 'Spalte' : 'Spalten'} ·{' '}
-          {resizing.fixedH === null ? 'Höhe automatisch' : `Höhe fest ${resizing.fixedH} px`}
+          {resizing.fixedH === null ? 'Höhe automatisch' : `Höhe bis ${resizing.fixedH} px`}
         </span>
       )}
     </>

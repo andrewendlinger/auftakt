@@ -1,7 +1,7 @@
 /**
  * BB–BF · the page grid in `gridSeason`: edit mode and its wobble (BB), moving and resizing a tile
- * (BC), the catalog, reordering two Bereiche of one kind and a Bereich's settings (BD), removing
- * one (BE), the Gruppe (BF).
+ * (BC), a fixed height as a cap (BC2, with an empty season of its own), the catalog, reordering
+ * two Bereiche of one kind and a Bereich's settings (BD), removing one (BE), the Gruppe (BF).
  */
 
 import {
@@ -75,7 +75,7 @@ const taskIds = (page, key) => tile(page, key).locator('tr[data-task-id]').evalu
 
 /** @param {import('../fixtures.mjs').Fixtures} fixtures */
 export async function runGrid(fixtures) {
-  const { browser, context, gridSeason } = fixtures;
+  const { browser, context, gridSeason, emptySeason } = fixtures;
   const G = scoped(gridSeason.id);
   const g = await open(context, '/');
   await pin(g, gridSeason.id, '/p/2');
@@ -197,6 +197,71 @@ export async function runGrid(fixtures) {
     (await layoutOf(G, 2))?.own === false && (await until(marker, (v) => v === 'vorlage', 5000)) === 'vorlage',
     undos.join(' | '),
   );
+
+  // ======================================================================== BC2 · a fixed height is a cap
+  console.log('\nBC2 · eine feste Höhe ist eine Obergrenze');
+  /** The Termine tile: its cap, its box, the nearest tile below it, and whether its list is cut. */
+  const termine = (page) =>
+    page.evaluate(() => {
+      const t = document.querySelector('[data-tile="termine"]');
+      if (!t) return null;
+      const r = t.getBoundingClientRect();
+      const below = [...document.querySelectorAll('[data-tile]')]
+        .map((o) => o.getBoundingClientRect())
+        .filter((o) => o.left < r.right && o.right > r.left && o.top >= r.bottom)
+        .map((o) => o.top);
+      const sc = t.querySelector('[data-fit-scroll]');
+      return {
+        cap: Number(t.getAttribute('data-fixed')),
+        top: Math.round(r.top),
+        h: Math.round(r.height),
+        next: below.length ? Math.round(Math.min(...below)) : null,
+        more: [...t.querySelectorAll('button')].some((b) => /^alle \d+ anzeigen$/.test((b.textContent ?? '').trim())),
+        overflow: sc ? sc.scrollHeight - sc.clientHeight : null,
+      };
+    });
+  const rootOf = async (scope) => (await api(scope('/pages'))).find?.((p) => p.parent_id === null)?.id;
+  const bare = await emptySeason('Obergrenze');
+  const B = scoped(bare.id);
+  const bareRoot = await rootOf(B);
+  const e = await open(context, '/');
+  await pin(e, bare.id, `/p/${bareRoot}`);
+  await shown(tile(e, 'termine'));
+  const empty = await until(() => termine(e), (x) => !!x && x.h > 0 && x.h < 200, 5000);
+  check(
+    'an empty Festival „Nächste Termine“ (h 468) is as tall as its content, well short of its h',
+    empty?.cap === 468 && empty.h > 0 && empty.h < empty.cap / 2,
+    JSON.stringify(empty),
+  );
+  check(
+    '…and the Bereich below it moves up: the grid flows the real height, not the h',
+    empty?.next != null && empty.next >= empty.top + empty.h && empty.next < empty.top + empty.cap,
+    JSON.stringify(empty),
+  );
+  await editMode(e);
+  const corner = e.locator('[data-resize="termine"]');
+  const cb = await corner.boundingBox();
+  const gw = (await e.locator('[data-grid]').boundingBox())?.width ?? 0;
+  const sideways = e
+    .waitForResponse((r) => r.request().method() === 'PATCH' && new URL(r.url()).pathname === `/api/pages/${bareRoot}`, { timeout: 8000 })
+    .then((r) => jsonOr(r.request().postData()))
+    .catch(() => null);
+  if (cb) await pointerDrag(e, corner, { x: cb.x + cb.width / 2 - ((gw - 11 * 16) / 12 + 16), y: cb.y + cb.height / 2 });
+  const kept = (await sideways)?.layout?.find?.((b) => b.key === 'termine');
+  check('…a sideways resize keeps its h, though the box shows less', kept?.w === 4 && kept?.h === 468, JSON.stringify(kept));
+  await e.close();
+
+  // Its own window: BD goes on where BC left `g`, on page 2 in edit mode.
+  const f = await open(context, '/');
+  await pin(f, gridSeason.id, `/p/${await rootOf(G)}`);
+  await shown(tile(f, 'termine'));
+  const full = await until(() => termine(f), (x) => !!x && x.more, 5000);
+  check(
+    'a full one is still capped: whole rows up to its h, then „alle N anzeigen“',
+    full?.cap === 468 && full.more && full.h <= full.cap && full.h > full.cap - 100 && full.overflow !== null && full.overflow <= 1,
+    JSON.stringify(full),
+  );
+  await f.close();
 
   // ======================================================================== BD · catalog, reorder, settings
   console.log('\nBD · Katalog, zwei gleiche Bereiche, Einstellungen');

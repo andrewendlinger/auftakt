@@ -165,7 +165,7 @@ export function PageView({
           {editing ? (
             <>
               <span className="hidden text-xs text-neutral-400 2xl:inline">
-                Ziehen verschiebt · auf eine Seite im Baum ziehen bringt ihn dorthin · Ecke: Breite, nach unten: feste Höhe · Esc beendet
+                Ziehen verschiebt · auf eine Seite im Baum ziehen bringt ihn dorthin · Ecke: Breite, nach unten: Höchsthöhe · Esc beendet
               </span>
               <Btn variant="subtle" onClick={() => arranger.openCatalog(null)} data-add-bereich>
                 <PlusIcon className="h-4 w-4" /> Bereich
