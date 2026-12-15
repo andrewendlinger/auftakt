@@ -7,6 +7,11 @@ Diese Datei beginnt mit der ersten Version, die nach dem 16. August 2026 erschie
 Versionen und die technische Historie stehen auf der
 [Releases-Seite](https://github.com/andrewendlinger/auftakt/releases).
 
+## Unveröffentlicht
+
+- ✍️ **Formatieren direkt am Text**
+  Markierter Text bekommt eine kleine Leiste mit Fett, Kursiv, Farbe und Link.
+
 ## 0.13.2 — 8. Dezember 2026
 
 - 🏷️ **Kürzel bearbeiten**
