@@ -1525,7 +1525,7 @@ function CommentCell({
 }: {
   task: Task;
   done: boolean;
-  /** Counts the row's „Kommentar hinzufügen" clicks; each new one opens the editor. */
+  /** The number of the table's latest „Kommentar hinzufügen" while it is aimed at this row, else 0. */
   asked: number;
   onCommit: (v: string | null) => void;
 }) {
@@ -1552,7 +1552,9 @@ function CommentCell({
   useEffect(() => {
     if (asked === seenAsk.current) return;
     seenAsk.current = asked;
-    edit(null);
+    // Dropping back to 0 means the ask moved to another row; reopening here would put a second
+    // editor on screen, and the typing could land in this task's comment.
+    if (asked > 0) edit(null);
   }, [asked]);
 
   if (editing) {

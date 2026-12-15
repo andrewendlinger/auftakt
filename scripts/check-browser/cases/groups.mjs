@@ -2,12 +2,12 @@
  * BU · „Gruppieren nach" in the task table: one season-wide choice of a column with categories,
  * one heading per category (empty ones too, as drop targets), the grouping column out of the rows,
  * a subtask with its parent, a drop under another heading giving the task that category, „Erledigt"
- * folded at the end with the circle as the way in and out, and a grouping by a hidden column in
- * effect nowhere. Page 1 of its own clone, whose tasks carry the demo's „Bereich" values
+ * folded at the end with the circle as the way in and out, a grouping by a hidden column in
+ * effect nowhere, and „Kommentar hinzufügen" writing to the row it was asked on. Page 1 of its own clone, whose tasks carry the demo's „Bereich" values
  * (Technik, Logistik, none).
  */
 
-import { dragOver, grabHandle, open, pin, ready, shown, tile, until } from '../browser.mjs';
+import { dragOver, grabHandle, open, pin, ready, shown, taskAction, tile, until } from '../browser.mjs';
 import { NO_MATCH } from '../config.mjs';
 import { check } from '../report.mjs';
 import { api, scoped, send } from '../stack.mjs';
@@ -253,4 +253,29 @@ export async function runGroups(fixtures) {
   const cleared = await until(stored, (v) => v === '', 5000);
   const gone = await until(() => table.locator('tbody[data-task-section]').count(), (n) => n === 0, 5000);
   check('„keine“ hebt die Gruppen auf', cleared === '' && gone === 0, `${cleared} · ${gone}`);
+
+  // „Kommentar hinzufügen" opens the editor on the row it was asked on and only there. Asked on a
+  // second row below, the first used to reopen too, take the focus back and get the typing.
+  const onScreen = await table
+    .locator('tbody[data-group-id]')
+    .evaluateAll((els) => els.map((el) => Number(el.getAttribute('data-group-id'))))
+    .catch(() => []);
+  const blank = onScreen.map(task).filter((t) => t.id && !t.comment);
+  const asks = [
+    [blank[0], 'Kommentar oben'],
+    [blank[1], 'Kommentar unten'],
+  ];
+  for (const [t, text] of asks) {
+    await taskAction(row(t?.id), '[aria-label="Kommentar hinzufügen"]');
+    await w.locator('.rte-content.ProseMirror-focused').waitFor({ timeout: 5000 }).catch(() => {});
+    await w.keyboard.type(text);
+    await w.keyboard.press('ControlOrMeta+Enter');
+    await until(() => fresh(t?.id).then((x) => x.comment ?? ''), (c) => c.trim() === text, 5000);
+  }
+  const written = await Promise.all(asks.map(([t]) => fresh(t?.id).then((x) => (x.comment ?? '').trim())));
+  check(
+    '„Kommentar hinzufügen“ auf einer zweiten Aufgabe schreibt in diese, nicht in die zuvor gefragte darüber',
+    blank.length >= 2 && written[0] === asks[0][1] && written[1] === asks[1][1],
+    `${asks.map(([t]) => t?.id)} · ${JSON.stringify(written)}`,
+  );
 }
