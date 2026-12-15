@@ -1,5 +1,6 @@
 import {
   createContext,
+  Fragment,
   useCallback,
   useContext,
   useEffect,
@@ -838,8 +839,11 @@ export function TaskTable({
             </tr>
           </thead>
           {/* One <tbody> per top-level task, so a task and its subtasks form one framed group;
-              grouped, each section opens with a <tbody> of its own for the heading. */}
-          {sectionRows.map(({ section, groups }, si) => [
+              grouped, each section opens with a <tbody> of its own for the heading. Sections are
+              keyed: one that appears or goes would otherwise remount the rows after it and close
+              an editor open there. */}
+          {sectionRows.map(({ section, groups }, si) => (
+            <Fragment key={section.key}>{[
             section.key === DONE_SECTION ? (
               <DoneHeading
                 key="done"
@@ -966,7 +970,8 @@ export function TaskTable({
                 </tbody>
               );
               }),
-          ])}
+          ]}</Fragment>
+          ))}
         </table>
       </div>
 
