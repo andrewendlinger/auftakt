@@ -7,7 +7,7 @@
  */
 
 import { sleep } from '../../lib/wait.mjs';
-import { LINE_END, gone, open, ready, shown, taskAction, tile } from '../browser.mjs';
+import { LINE_END, gone, open, ready, shown, taskAction, tile, unfoldDone } from '../browser.mjs';
 import { RUN, UI } from '../config.mjs';
 import { check } from '../report.mjs';
 import { api } from '../stack.mjs';
@@ -97,6 +97,7 @@ export async function runTasks(fixtures) {
   // navigation — so this case belongs on the cell that does.
   const comment = `Kommentar ${RUN}`;
   const commentRow = d.locator(`[data-task-id="${created?.id ?? 0}"]`);
+  await unfoldDone(d); // F ticked it off, so it sits under the folded „Erledigt"
   await commentRow.scrollIntoViewIfNeeded().catch(() => {});
   // An empty comment takes no line under the title; it is started from the row's ⋯ actions.
   await taskAction(commentRow, '[aria-label="Kommentar hinzufügen"]');
