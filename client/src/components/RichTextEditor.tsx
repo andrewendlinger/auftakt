@@ -600,14 +600,14 @@ function Toolbar({
       if (e.button === 0) setPressing(true);
     };
     const up = () => setPressing(false);
+    // On `window`: a selection drawn past the editor's edge is released somewhere else. And a
+    // dragged text ends in `dragend`, never `mouseup`.
+    const ends = ['mouseup', 'dragend', 'blur'] as const;
     dom.addEventListener('mousedown', down);
-    // On `window`: a selection drawn past the editor's edge is released somewhere else.
-    window.addEventListener('mouseup', up);
-    window.addEventListener('blur', up);
+    for (const e of ends) window.addEventListener(e, up);
     return () => {
       dom.removeEventListener('mousedown', down);
-      window.removeEventListener('mouseup', up);
-      window.removeEventListener('blur', up);
+      for (const e of ends) window.removeEventListener(e, up);
     };
   }, [editor]);
 
