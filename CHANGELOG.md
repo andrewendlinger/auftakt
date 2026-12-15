@@ -7,14 +7,14 @@ Diese Datei beginnt mit der ersten Version, die nach dem 16. August 2026 erschie
 Versionen und die technische Historie stehen auf der
 [Releases-Seite](https://github.com/andrewendlinger/auftakt/releases).
 
-## Unveröffentlicht
+## 0.15.0 — 15. Dezember 2026
 
 - ⭕ **Aufgaben abhaken**
   Der Kreis vor der Aufgabe hakt sie ab, Erledigtes klappt unten ein.
 - 🗂️ **Aufgaben gruppieren**
-  „Gruppieren“ über der Liste ordnet sie z. B. nach Status, in allen Listen.
+  „Gruppieren“ neben „Spalten“ ordnet alle Listen z. B. nach Status.
 - 💬 **Kommentar unter dem Titel**
-  Er steht klein unter der Aufgabe; einen neuen fügt „⋯“ hinzu.
+  Statt in einer eigenen Spalte; einen neuen fügst du über „⋯“ hinzu.
 
 <details>
 <summary>Außerdem</summary>
