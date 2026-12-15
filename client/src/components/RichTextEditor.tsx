@@ -9,11 +9,11 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
 import { useEditor, EditorContent, useEditorState, type Editor } from '@tiptap/react';
-import { Extension, escapeForRegEx, textInputRule } from '@tiptap/core';
+import { Extension, escapeForRegEx, posToDOMRect, textInputRule } from '@tiptap/core';
 import { Placeholder } from '@tiptap/extensions';
-import { Plugin, PluginKey, TextSelection } from '@tiptap/pm/state';
+import { NodeSelection, Plugin, PluginKey, TextSelection, type EditorState } from '@tiptap/pm/state';
 import type { Node as PMNode } from '@tiptap/pm/model';
-import { Decoration, DecorationSet } from '@tiptap/pm/view';
+import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view';
 import { api } from '../api/client';
 import { useErrorToast } from '../hooks';
 import { withSeasonPin, type ImageAlign } from '../lib/imageRef';
@@ -521,6 +521,19 @@ export function RichTextEditor({
 
 // --- toolbar --------------------------------------------------------------------------------
 
+/** Where the link fields open: beside the button that asked for them. */
+type LinkPlace = 'toolbar' | 'bubble';
+
+/**
+ * A selection the floating bar can format: a range with text in it. Not a caret, and not an
+ * image's node selection, which `ImageBar` answers.
+ */
+function formattableRange(state: EditorState): boolean {
+  const { selection, doc } = state;
+  if (selection.empty || selection instanceof NodeSelection) return false;
+  return doc.textBetween(selection.from, selection.to).length > 0;
+}
+
 function Toolbar({
   editor,
   compact,
@@ -540,8 +553,15 @@ function Toolbar({
     url: string;
     origin: string;
     existing: boolean;
+    place: LinkPlace;
   } | null>(null);
   const [emoji, setEmoji] = useState(false);
+  /** The mouse is held down in the text: a selection is being drawn, and the bubble waits for it. */
+  const [pressing, setPressing] = useState(false);
+  /** Focus is inside the bubble — its link fields, or its palette opened from the keyboard. */
+  const [focusInBubble, setFocusInBubble] = useState(false);
+  /** The bubble steps aside rather than cover this row. */
+  const rowRef = useRef<HTMLDivElement>(null);
 
   // Re-render the toolbar on selection/content change so active states stay in sync.
   const active = useEditorState({
@@ -560,23 +580,59 @@ function Toolbar({
       link: editor.isActive('link'),
       // The id, not a boolean: the trigger shows the colour the caret is in, and the menu marks it.
       textColor: (editor.getAttributes('textColor').color as string | undefined) ?? null,
+      range: formattableRange(editor.state),
+      // TipTap dispatches a transaction on focus and blur, so this selector sees both.
+      focused: editor.isFocused,
     }),
   });
+
+  /**
+   * The bubble is up while text is selected and the user is working with it: the caret is in the
+   * text, or focus went into the bubble itself. Focus in the toolbar's own link fields or the
+   * emoji search is neither, so the bubble gives way to them.
+   */
+  const bubble =
+    !!active?.range && !pressing && (!!active.focused || focusInBubble || link?.place === 'bubble');
+
+  useEffect(() => {
+    const dom = editor.view.dom;
+    const down = (e: MouseEvent) => {
+      if (e.button === 0) setPressing(true);
+    };
+    const up = () => setPressing(false);
+    // On `window`: a selection drawn past the editor's edge is released somewhere else. And a
+    // dragged text ends in `dragend`, never `mouseup`.
+    const ends = ['mouseup', 'dragend', 'blur'] as const;
+    dom.addEventListener('mousedown', down);
+    for (const e of ends) window.addEventListener(e, up);
+    return () => {
+      dom.removeEventListener('mousedown', down);
+      for (const e of ends) window.removeEventListener(e, up);
+    };
+  }, [editor]);
+
+  // A bubble that went away takes its link fields with it, and forgets that it held focus: the
+  // element that had it is gone, and no `blur` reports that.
+  useEffect(() => {
+    if (bubble) return;
+    setFocusInBubble(false);
+    setLink((l) => (l?.place === 'bubble' ? null : l));
+  }, [bubble]);
 
   const chain = () => editor.chain().focus();
 
   /**
-   * Open the bar on the link the caret is in (WP-29c). The selection is first extended over the
+   * Open the fields on the link the caret is in (WP-29c). The selection is first extended over the
    * whole mark, so editing and inserting both act on exactly the link rather than adding a second.
    */
-  const openLink = () => {
+  const openLink = (place: LinkPlace) => {
     setEmoji(false);
     if (editor.isActive('link')) chain().extendMarkRange('link').run();
     const { from, to } = editor.state.selection;
     const selected = editor.state.doc.textBetween(from, to, ' ');
     const href = (editor.getAttributes('link').href as string | undefined) ?? '';
     const text = selected.includes('\n') ? '' : selected;
-    setLink({ text, url: href, origin: text, existing: !!href });
+    setLink({ text, url: href, origin: text, existing: !!href, place });
   };
   const insertLink = () => {
     if (!link) return;
@@ -620,26 +676,31 @@ function Toolbar({
     chain().run();
   };
 
+  const linkBar = link && (
+    <LinkBar
+      text={link.text}
+      url={link.url}
+      onText={(text) => setLink({ ...link, text })}
+      onUrl={(url) => setLink({ ...link, url })}
+      onInsert={insertLink}
+      onCancel={closeLink}
+      onRemove={link.existing ? removeLink : undefined}
+    />
+  );
+  const linkBtn = (place: LinkPlace) => (
+    <Btn title={active?.link ? 'Link bearbeiten' : 'Link einfügen'} on={active?.link} onClick={() => openLink(place)}>
+      <LinkIcon className="h-4 w-4" />
+    </Btn>
+  );
+
   return (
     <div className="mb-1">
-      <div className="flex flex-wrap items-center gap-0.5">
-        <Btn title="Fett" on={active?.bold} onClick={() => chain().toggleBold().run()}>
-          <span className="font-bold">B</span>
-        </Btn>
-        <Btn title="Kursiv" on={active?.italic} onClick={() => chain().toggleItalic().run()}>
-          <span className="italic">I</span>
-        </Btn>
-        <Btn title="Unterstrichen" on={active?.underline} onClick={() => chain().toggleUnderline().run()}>
-          <span className="underline">U</span>
-        </Btn>
-        {/* `~~…~~` in the stored Markdown — the dialect has always read and written it (StarterKit's
-            strike, ⌘⇧S), only the button was missing. */}
-        <Btn title="Durchgestrichen" on={active?.strike} onClick={() => chain().toggleStrike().run()}>
-          <span className="line-through">S</span>
-        </Btn>
+      <div ref={rowRef} data-rte-toolbar onMouseDown={keepCaret} className="flex flex-wrap items-center gap-0.5">
+        <MarkButtons editor={editor} active={active} />
         {/* Beside B/I/U/S and not behind the `compact` gate: a colour is inline formatting like
-            those four, not a document-sized construct like a table or an image. */}
-        <TextColorPicker editor={editor} color={active?.textColor ?? null} />
+            those four, not a document-sized construct like a table or an image. ⌘⇧F goes to the
+            bubble's picker while there is one, the one beside the text. */}
+        <TextColorPicker editor={editor} color={active?.textColor ?? null} shortcut={!bubble} />
         <Sep />
         <Btn title="Aufzählung" on={active?.bullet} onClick={() => chain().toggleBulletList().run()}>
           <ListIcon className="h-4 w-4" />
@@ -657,9 +718,7 @@ function Toolbar({
             </Btn>
           </>
         )}
-        <Btn title={active?.link ? 'Link bearbeiten' : 'Link einfügen'} on={active?.link} onClick={openLink}>
-          <LinkIcon className="h-4 w-4" />
-        </Btn>
+        {linkBtn('toolbar')}
         {!compact && (
           <>
             <Sep />
@@ -708,17 +767,7 @@ function Toolbar({
         </Btn>
       </div>
 
-      {link && (
-        <LinkBar
-          text={link.text}
-          url={link.url}
-          onText={(text) => setLink({ ...link, text })}
-          onUrl={(url) => setLink({ ...link, url })}
-          onInsert={insertLink}
-          onCancel={closeLink}
-          onRemove={link.existing ? removeLink : undefined}
-        />
-      )}
+      {link?.place === 'toolbar' && linkBar}
 
       {emoji && (
         // Inside rootRef so the blur guard treats picker focus as "still in the editor", and
@@ -726,12 +775,8 @@ function Toolbar({
         <div className="relative">
           <div
             className={`absolute left-0 ${POPOVER_LAYER} mt-1`}
-            // Keeps the caret in the editor — except on the search field, which cannot take focus
-            // at all if the default is cancelled (RTE-15). Only `input`: focusable emoji buttons
-            // would open a new blur-commit path.
-            onMouseDown={(e) => {
-              if (!(e.target as HTMLElement).closest('input')) e.preventDefault();
-            }}
+            // Only `input` is exempt: focusable emoji buttons would open a new blur-commit path.
+            onMouseDown={keepCaret}
             // LinkBar's guard: the picker autofocuses its own search, so Escape skips the editor's
             // `handleKeyDown` and would reach Modal's window listener, closing the dialog (RTE-05).
             onKeyDown={(e) => {
@@ -747,6 +792,171 @@ function Toolbar({
           </div>
         </div>
       )}
+
+      {bubble && (
+        <SelectionBubble editor={editor} avoid={rowRef} onFocusInside={setFocusInBubble}>
+          <div className="flex items-center gap-0.5">
+            <MarkButtons editor={editor} active={active} />
+            <TextColorPicker editor={editor} color={active?.textColor ?? null} />
+            {linkBtn('bubble')}
+          </div>
+          {/* A width of its own: the fields are `flex-1` and would shrink to nothing in a box
+              that is only as wide as its buttons. */}
+          {link?.place === 'bubble' && <div className="w-[26rem] max-w-[calc(100vw-2rem)]">{linkBar}</div>}
+        </SelectionBubble>
+      )}
+    </div>
+  );
+}
+
+/** B/I/U/S — the first four of the toolbar, and of the bubble over a selection. */
+function MarkButtons({
+  editor,
+  active,
+}: {
+  editor: Editor;
+  active: { bold: boolean; italic: boolean; underline: boolean; strike: boolean } | undefined;
+}) {
+  const chain = () => editor.chain().focus();
+  return (
+    <>
+      <Btn title="Fett" on={active?.bold} onClick={() => chain().toggleBold().run()}>
+        <span className="font-bold">B</span>
+      </Btn>
+      <Btn title="Kursiv" on={active?.italic} onClick={() => chain().toggleItalic().run()}>
+        <span className="italic">I</span>
+      </Btn>
+      <Btn title="Unterstrichen" on={active?.underline} onClick={() => chain().toggleUnderline().run()}>
+        <span className="underline">U</span>
+      </Btn>
+      {/* `~~…~~` in the stored Markdown — the dialect has always read and written it (StarterKit's
+          strike, ⌘⇧S), only the button was missing. */}
+      <Btn title="Durchgestrichen" on={active?.strike} onClick={() => chain().toggleStrike().run()}>
+        <span className="line-through">S</span>
+      </Btn>
+    </>
+  );
+}
+
+/** Space kept between the bubble and the selection, and between the bubble and the window's edge. */
+const BUBBLE_GAP = 8;
+
+/**
+ * The band of the window in which `el` can be seen: the viewport, cut by every ancestor that clips
+ * — a dialog's scrolling body, a Bereich with a fixed height. Vertical only; the bubble is clamped
+ * into the window sideways anyway.
+ */
+function visibleBand(el: HTMLElement): { top: number; bottom: number } {
+  let top = 0;
+  let bottom = window.innerHeight;
+  for (let p: HTMLElement | null = el; p; p = p.parentElement) {
+    const { overflowX, overflowY } = getComputedStyle(p);
+    if (overflowX === 'visible' && overflowY === 'visible') continue;
+    const r = p.getBoundingClientRect();
+    top = Math.max(top, r.top);
+    bottom = Math.min(bottom, r.bottom);
+  }
+  return { top, bottom };
+}
+
+/**
+ * Centre the bubble over the selection; below it when above would leave the window or cover the
+ * toolbar (the first line of a one-line comment sits right under it). A selection taller than what
+ * is visible of it is anchored at its moving end, where the mouse or the arrow keys stopped.
+ * Hidden, not closed, while that anchor is scrolled out of sight.
+ */
+function placeBubble(el: HTMLElement, view: EditorView, avoid: HTMLElement | null) {
+  const { from, to, head } = view.state.selection;
+  const band = visibleBand(view.dom);
+  const range = posToDOMRect(view, from, to);
+  const anchor = range.top >= band.top && range.bottom <= band.bottom ? range : posToDOMRect(view, head, head);
+  if (anchor.bottom < band.top || anchor.top > band.bottom) {
+    el.style.visibility = 'hidden';
+    return;
+  }
+  const { width, height } = el.getBoundingClientRect();
+  const maxLeft = document.documentElement.clientWidth - BUBBLE_GAP - width;
+  const left = Math.max(BUBBLE_GAP, Math.min(anchor.left + anchor.width / 2 - width / 2, maxLeft));
+  const bar = avoid?.getBoundingClientRect();
+  const free = (top: number) =>
+    top >= BUBBLE_GAP &&
+    top + height <= window.innerHeight - BUBBLE_GAP &&
+    !(bar && top < bar.bottom && top + height > bar.top && left < bar.right && left + width > bar.left);
+  const above = anchor.top - BUBBLE_GAP - height;
+  const below = anchor.bottom + BUBBLE_GAP;
+  const top = free(above)
+    ? above
+    : free(below)
+      ? below
+      : Math.max(BUBBLE_GAP, Math.min(above, window.innerHeight - BUBBLE_GAP - height));
+  el.style.left = `${Math.round(left)}px`;
+  el.style.top = `${Math.round(top)}px`;
+  el.style.visibility = 'visible';
+}
+
+/**
+ * The inline marks again, floating over the selection, so a word deep in a long note is formatted
+ * where it stands rather than from the toolbar scrolled out of sight above it. `Toolbar` decides
+ * when it shows and owns the state both bars share; this only places it.
+ *
+ * `fixed` but not portalled, for `TextColorPicker`'s reason: anything under `document.body` is
+ * outside `rootRef`, and a click there commits the note (RTE-02). And never moved by `transform`,
+ * which would make this box the containing block of the palette inside, itself `fixed`.
+ */
+function SelectionBubble({
+  editor,
+  avoid,
+  onFocusInside,
+  children,
+}: {
+  editor: Editor;
+  avoid: React.RefObject<HTMLElement | null>;
+  onFocusInside: (inside: boolean) => void;
+  children: React.ReactNode;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const place = useCallback(() => {
+    if (ref.current && !editor.isDestroyed) placeBubble(ref.current, editor.view, avoid.current);
+  }, [editor, avoid]);
+
+  // Measured, not assumed: the link fields change the bubble's size, so every render re-places it,
+  // before it is painted.
+  useLayoutEffect(() => {
+    place();
+  });
+
+  // A new selection need not re-render anything (the same marks on another word), so the editor's
+  // transactions move the bubble directly; ProseMirror has drawn the new state by then.
+  useEffect(() => {
+    let frame = 0;
+    const later = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(place);
+    };
+    editor.on('transaction', place);
+    // Capture: the text may scroll inside a dialog body or a Bereich, and `scroll` does not bubble.
+    window.addEventListener('scroll', later, true);
+    window.addEventListener('resize', later);
+    return () => {
+      cancelAnimationFrame(frame);
+      editor.off('transaction', place);
+      window.removeEventListener('scroll', later, true);
+      window.removeEventListener('resize', later);
+    };
+  }, [editor, place]);
+
+  return (
+    <div
+      ref={ref}
+      data-rte-bubble
+      onMouseDown={keepCaret}
+      onFocus={() => onFocusInside(true)}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) onFocusInside(false);
+      }}
+      className={`fixed ${POPOVER_LAYER} rounded-xl bg-white p-1 shadow-lg ring-1 ring-black/10`}
+    >
+      {children}
     </div>
   );
 }
@@ -763,7 +973,16 @@ function Toolbar({
  * (RTE-13), as no ancestor here establishes a containing block. No backdrop, so the dismissing click
  * also does what it was aimed at.
  */
-function TextColorPicker({ editor, color }: { editor: Editor; color: string | null }) {
+function TextColorPicker({
+  editor,
+  color,
+  shortcut = true,
+}: {
+  editor: Editor;
+  color: string | null;
+  /** Whether ⌘⇧F opens this one. Never two at once: the toolbar's steps back while the bubble is up. */
+  shortcut?: boolean;
+}) {
   const { open, pos, anchorRef, menuRef, openPopover, closePopover, toggle } = useAnchoredPopover<
     HTMLButtonElement,
     HTMLDivElement
@@ -786,6 +1005,7 @@ function TextColorPicker({ editor, color }: { editor: Editor; color: string | nu
    * takes it, focus leaves `rootRef`, and the note commits and unmounts.
    */
   useEffect(() => {
+    if (!shortcut) return;
     const dom = editor.view.dom;
     const onShortcut = () => {
       if (open) {
@@ -797,7 +1017,7 @@ function TextColorPicker({ editor, color }: { editor: Editor; color: string | nu
     };
     dom.addEventListener(TEXT_COLOR_EVENT, onShortcut);
     return () => dom.removeEventListener(TEXT_COLOR_EVENT, onShortcut);
-  }, [editor, open, openPopover, dismiss]);
+  }, [editor, shortcut, open, openPopover, dismiss]);
 
   // Click-away, capture phase, without preventDefault — see the missing backdrop above.
   useEffect(() => {
@@ -925,7 +1145,7 @@ function TableBar({ editor }: { editor: Editor }) {
   if (!inTable) return null;
   const chain = () => editor.chain().focus();
   return (
-    <div className="mt-1 flex flex-wrap items-center gap-0.5">
+    <div onMouseDown={keepCaret} className="mt-1 flex flex-wrap items-center gap-0.5">
       <span className="mr-1 text-[11px] text-neutral-400">Tabelle</span>
       <Btn title="Zeile darunter einfügen" onClick={() => chain().addRowAfter().run()}>
         <span className="text-[11px] font-semibold">Zeile +</span>
@@ -981,7 +1201,7 @@ function ImageBar({ editor }: { editor: Editor }) {
   // Alignment toggles like the toolbar's marks: clicking the active one returns to text flow.
   const toggleAlign = (align: ImageAlign) => set({ align: img.align === align ? null : align });
   return (
-    <div className="mt-1 flex flex-wrap items-center gap-0.5">
+    <div onMouseDown={keepCaret} className="mt-1 flex flex-wrap items-center gap-0.5">
       <span className="mr-1 text-[11px] text-neutral-400">Bildgröße</span>
       <Btn title={`Klein (${IMAGE_WIDTHS.klein} px)`} on={img.width === IMAGE_WIDTHS.klein} onClick={() => set({ width: IMAGE_WIDTHS.klein })}>
         <span className="text-[11px] font-semibold">Klein</span>
@@ -1009,6 +1229,14 @@ function ImageBar({ editor }: { editor: Editor }) {
       </Btn>
     </div>
   );
+}
+
+/**
+ * A click on a bar's padding or between its buttons must not take focus from the text, or the note
+ * commits and closes (RTE-02). Inputs are exempt: a cancelled default leaves them unfocusable (RTE-15).
+ */
+function keepCaret(e: React.MouseEvent) {
+  if (!(e.target as HTMLElement).closest('input')) e.preventDefault();
 }
 
 function Sep() {

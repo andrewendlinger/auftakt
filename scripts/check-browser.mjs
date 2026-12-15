@@ -84,7 +84,7 @@ const SCENARIOS = [
   { name: 'electron', run: runElectron, checks: 41 },
   { name: 'announcements', run: runAnnouncements, checks: 33 },
   { name: 'subtasks', run: runSubtasks, checks: 55 },
-  { name: 'toolbox', run: runToolbox, checks: 64, needs: ['subtasks'] },
+  { name: 'toolbox', run: runToolbox, checks: 79, needs: ['subtasks'] },
   { name: 'images', run: runImages, checks: 42, needs: ['subtasks', 'toolbox'] },
   { name: 'archive', run: runArchive, checks: 36, needs: ['toolbox'] },
   { name: 'columns', run: runColumns, checks: 52, needs: ['archive'] },
