@@ -402,8 +402,14 @@ export function TaskTable({
   // left a table that had silently snapped back to the default order while `drag.enabled` still
   // read `sort !== null` and refused every drop — with the header whose third click clears the
   // override (TTU-18) no longer rendered, leaving no way out but a navigation. So an override
-  // whose column went away *is* no override, for the ordering and for dragging alike.
-  const override = sort && sortRuleState(sort.id, customColumns) === 'active' ? sort : null;
+  // whose column went away *is* no override, for the ordering and for dragging alike. Grouping by
+  // the sorted column takes its header away too, so that is no override either.
+  const groupId = useTaskGroup().value;
+  const groupCol = useMemo(() => groupColumn(groupId, customColumns), [groupId, customColumns]);
+  const override =
+    sort && sortRuleState(sort.id, customColumns) === 'active' && !(groupCol && sort.id === colId(groupCol))
+      ? sort
+      : null;
   const activeRules = useMemo(
     () => (override ? [override] : activeSortRules(sortRules, customColumns)),
     [override, sortRules, customColumns],
@@ -501,8 +507,6 @@ export function TaskTable({
   // The sorted top-level tasks in sections: by a column's categories when „Gruppieren nach" is
   // set, then the done ones under „Erledigt". A subtask stays with its parent, whatever its own
   // value.
-  const groupId = useTaskGroup().value;
-  const groupCol = useMemo(() => groupColumn(groupId, customColumns), [groupId, customColumns]);
   const sections = useMemo<TaskSection[]>(
     () => sectionTasks(sortedTop, groupCol, doneValue),
     [groupCol, sortedTop, doneValue],
