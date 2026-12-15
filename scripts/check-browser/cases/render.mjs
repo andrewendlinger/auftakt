@@ -706,27 +706,41 @@ export async function runRender(fixtures) {
   await elsewhere.click({ timeout: 5000 }).catch(() => {});
   await until(() => openBar(longTr), (b) => resting(b), 3000);
 
-  // A collapsed comment shows whole lines: its box is padding and border plus exactly two lines,
-  // for one paragraph, across blocks with margins between them, and over a table alike.
-  const clamps = await Promise.all(
-    [longRow.id, blockRow.id, tableRow.id].map((id) =>
-      lp
-        .locator(`tr[data-task-id="${id}"] [data-comment-box]`)
-        .evaluate((box) => {
-          const s = getComputedStyle(box);
-          const px = (v) => parseFloat(v);
-          const want = px(s.borderTopWidth) + px(s.borderBottomWidth) + px(s.paddingTop) + px(s.paddingBottom) + 2 * px(s.lineHeight);
-          const md = box.firstElementChild;
-          const cut = !!md && md.scrollHeight > md.clientHeight;
-          return { h: Math.round(box.getBoundingClientRect().height * 10) / 10, want, cut };
-        })
-        .catch(() => null),
-    ),
-  );
+  // A collapsed comment shows its first line: its box is padding and border plus exactly one line,
+  // for one paragraph, across blocks with margins between them, and over a table alike. Reloaded,
+  // because the clicks „elsewhere" above landed on a comment and unfolded it.
+  await lp.reload();
+  await ready(lp);
+  /** The comment box's height against border, padding and `lines` lines, and whether it cuts. */
+  const commentBox = (id, lines) =>
+    lp
+      .locator(`tr[data-task-id="${id}"] [data-comment-box]`)
+      .evaluate((box, n) => {
+        const s = getComputedStyle(box);
+        const px = (v) => parseFloat(v);
+        const want = px(s.borderTopWidth) + px(s.borderBottomWidth) + px(s.paddingTop) + px(s.paddingBottom) + n * px(s.lineHeight);
+        const md = box.firstElementChild;
+        const cut = !!md && md.scrollHeight > md.clientHeight;
+        return { h: Math.round(box.getBoundingClientRect().height * 10) / 10, want, cut };
+      }, lines)
+      .catch(() => null);
+  const clamps = await Promise.all([longRow.id, blockRow.id, tableRow.id].map((id) => commentBox(id, 1)));
   check(
-    'L3: ein eingeklappter Kommentar ist zwei Zeilen hoch — als Absatz, über Blöcke hinweg und mit Tabelle',
+    'L3: ein eingeklappter Kommentar ist eine Zeile hoch — als Absatz, über Blöcke hinweg und mit Tabelle',
     clamps.every((c) => !!c && c.cut && Math.abs(c.h - c.want) <= 0.5),
     JSON.stringify(clamps),
+  );
+  // A click shows all of it, with „weniger" and „bearbeiten"; „weniger" folds it back.
+  const longTr2 = lp.locator(`tr[data-task-id="${longRow.id}"]`);
+  await longTr2.locator('[data-comment-box]').click({ timeout: 5000 }).catch(() => {});
+  const unfolded = await until(() => commentBox(longRow.id, 1), (c) => !!c && !c.cut && c.h > c.want + 20, 3000);
+  const links = await longTr2.getByRole('button', { name: /^(weniger|bearbeiten)$/ }).allInnerTexts().catch(() => []);
+  await longTr2.getByRole('button', { name: 'weniger' }).click({ timeout: 5000 }).catch(() => {});
+  const refolded = await until(() => commentBox(longRow.id, 1), (c) => !!c && c.cut && Math.abs(c.h - c.want) <= 0.5, 3000);
+  check(
+    'L3: ein Klick zeigt den ganzen Kommentar mit „weniger“ und „bearbeiten“, „weniger“ klappt ihn wieder ein',
+    !!unfolded && !unfolded.cut && JSON.stringify(links) === '["weniger","bearbeiten"]' && !!refolded && refolded.cut && Math.abs(refolded.h - refolded.want) <= 0.5,
+    `${JSON.stringify(unfolded)} · ${links.join('/')} · ${JSON.stringify(refolded)}`,
   );
   await lp.close();
 
@@ -854,11 +868,11 @@ export async function runRender(fixtures) {
       const titleBtn = Array.from(row(dId)?.querySelectorAll('button') ?? []).find(
         (b) => b.textContent?.trim() === title,
       );
-      const commentBox = row(dId)?.querySelector('div.cursor-text');
+      const commentBox = row(dId)?.querySelector('[data-comment-box]');
       const para = commentBox?.querySelector('.prose-md p');
       const quote = commentBox?.querySelector('.prose-md blockquote');
       const doneSpan = commentBox?.querySelector('[class*="tc-"]');
-      const openSpan = row(oId)?.querySelector('div.cursor-text [class*="tc-"]');
+      const openSpan = row(oId)?.querySelector('[data-comment-box] [class*="tc-"]');
       const pill = row(dId)?.querySelector('button[aria-haspopup="listbox"]');
       const dashes = Array.from(row(eId)?.querySelectorAll('td span') ?? [])
         .filter((s) => s.textContent?.trim() === '—')
@@ -875,7 +889,7 @@ export async function runRender(fixtures) {
         quote: quote ? cs(quote)?.color : null,
         doneSpan: doneSpan ? cs(doneSpan)?.color : null,
         openSpan: openSpan ? cs(openSpan)?.color : null,
-        openColour: cs(row(oId)?.querySelector('div.cursor-text'))?.color,
+        openColour: cs(row(oId)?.querySelector('[data-comment-box]'))?.color,
         pill: pill ? { filter: cs(pill)?.filter, opacity: cs(pill)?.opacity } : null,
         dashes,
       };

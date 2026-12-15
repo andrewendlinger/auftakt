@@ -51,6 +51,7 @@ interface Option {
 /** What „Einrichtung übernehmen" carries besides types and columns (SPEC §4 „setup ="). */
 export const SETUP_SETTINGS = [
   'task_sort',
+  'task_group',
   'task_stats',
   'attention_window_days',
   'event_types',
@@ -457,8 +458,16 @@ export class SeasonMatcher {
     const entries: Array<[string, string | null]> = [];
     for (const key of SETUP_SETTINGS) {
       const value = getSetting(this.src, key);
-      if (value !== null) entries.push([key, value]);
+      if (value !== null) entries.push([key, key === 'task_group' ? this.groupId(value) : value]);
     }
     if (entries.length) writeSettings(this.dst, entries);
+  }
+
+  /** „Gruppieren nach" names a custom column by its id, which the target has under another. */
+  private groupId(id: string): string {
+    const m = /^custom:(\d+)$/.exec(id);
+    if (!m) return id;
+    const to = this.columns.get(Number(m[1]));
+    return to == null ? '' : `custom:${to}`;
   }
 }

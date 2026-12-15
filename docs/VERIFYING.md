@@ -77,6 +77,7 @@ here.
 | `moves.mjs` | BJ–BN | moving items, Bereiche and pages inside a season, and references |
 | `transfer.mjs` | BO–BR | „Neue Saison" and every move or copy into another season |
 | `trash.mjs` | BS–BT | the Papierkorb by batch: the list, restore and purge |
+| `groups.mjs` | BU | „Gruppieren nach" in the task table: the headings, a subtask with its parent, drops, a hidden column |
 
 **The second committed gate is `npm run check:boot`** (WP-61c) — the boot gesture exists only in a
 built bundle, which is the one surface `check:browser` deliberately cannot reach, so this one

@@ -60,6 +60,7 @@ import { runTemplates } from './check-browser/cases/templates.mjs';
 import { runMoves } from './check-browser/cases/moves.mjs';
 import { runTransfer } from './check-browser/cases/transfer.mjs';
 import { runTrash } from './check-browser/cases/trash.mjs';
+import { runGroups } from './check-browser/cases/groups.mjs';
 
 /**
  * The run, in order — load-bearing, not alphabetical: the fixture seasons are taken before any file
@@ -78,14 +79,14 @@ const SCENARIOS = [
   { name: 'seasons', run: runSeasons, checks: 17 },
   { name: 'tasks', run: runTasks, checks: 7 },
   { name: 'records', run: runRecords, checks: 37 },
-  { name: 'render', run: runRender, checks: 158 },
+  { name: 'render', run: runRender, checks: 159 },
   { name: 'settings', run: runSettings, checks: 59 },
   { name: 'keyboard', run: runKeyboard, checks: 35 },
   { name: 'electron', run: runElectron, checks: 41 },
   { name: 'announcements', run: runAnnouncements, checks: 33 },
   { name: 'subtasks', run: runSubtasks, checks: 55 },
   { name: 'toolbox', run: runToolbox, checks: 79, needs: ['subtasks'] },
-  { name: 'images', run: runImages, checks: 42, needs: ['subtasks', 'toolbox'] },
+  { name: 'images', run: runImages, checks: 43, needs: ['subtasks', 'toolbox'] },
   { name: 'archive', run: runArchive, checks: 36, needs: ['toolbox'] },
   { name: 'columns', run: runColumns, checks: 52, needs: ['archive'] },
   { name: 'landing', run: runLanding, checks: 48 },
@@ -97,6 +98,7 @@ const SCENARIOS = [
   { name: 'moves', run: runMoves, checks: 30 },
   { name: 'transfer', run: runTransfer, checks: 59 },
   { name: 'trash', run: runTrash, checks: 21 },
+  { name: 'groups', run: runGroups, checks: 12 },
 ];
 
 /** Every assertion a green full run makes, exactly — the sum of the per-file counts above. */
@@ -239,6 +241,8 @@ try {
   // BO–BR: two clones, so a transfer finds every id on both sides.
   const quelle = await cloneSeason('Quelle');
   const ziel = await cloneSeason('Ziel');
+  // BU: „Gruppieren nach" is season-wide, so it is chosen in a clone of its own.
+  const groupsSeason = await cloneSeason('Gruppen');
 
   /**
    * Everything that crosses a scenario file's boundary. Handed only *forwards*: the prologue's
@@ -272,6 +276,7 @@ try {
     trashSeason,
     quelle,
     ziel,
+    groupsSeason,
   };
 
   /** What each file asserted, for the summary — and for writing its `checks` line. */

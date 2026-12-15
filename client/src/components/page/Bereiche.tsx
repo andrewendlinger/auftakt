@@ -8,6 +8,8 @@ import { daysUntil } from '../../lib/dates';
 import { useFitCount } from '../../lib/fitCount';
 import { notesPreview } from '../../lib/notesPreview';
 import { descendants, pageColor, pathTo, type PageTree } from '../../lib/pageTree';
+import { colId } from '../../lib/taskColumns';
+import { groupColumn, groupableColumns } from '../../lib/taskGroups';
 import { duePhrase } from '../../lib/taskStats';
 import {
   useDashboard,
@@ -17,10 +19,11 @@ import {
   usePageItems,
   usePageTexts,
   useTaskColumns,
+  useTaskGroup,
   useUndoablePatch,
   type KindRows,
 } from '../../hooks';
-import { AliasIcon, MoreIcon, PencilIcon, PlusIcon, SlidersIcon } from '../icons';
+import { AliasIcon, ChevronRightIcon, ListIcon, MoreIcon, PencilIcon, PlusIcon, SlidersIcon } from '../icons';
 import { Btn, ProgressBar } from '../ui';
 import { ContactList } from '../ContactList';
 import { EventList } from '../EventList';
@@ -296,6 +299,41 @@ function ColumnsDoor() {
   );
 }
 
+/**
+ * „Gruppieren nach", one choice for every task table of the season, like the sort. A native
+ * `<select>`, like the sort editor's column picker; offered while a column has categories.
+ */
+function GroupPicker() {
+  const columns = useTaskColumns();
+  const group = useTaskGroup();
+  const choices = groupableColumns(columns);
+  if (choices.length === 0) return null;
+  const active = groupColumn(group.value, columns);
+  return (
+    <label
+      className="inline-flex min-w-0 cursor-pointer items-center gap-1 rounded-lg bg-neutral-100 px-2 py-0.5 text-xs font-medium text-neutral-700 transition hover:bg-neutral-200"
+      title="Aufgaben nach einer Spalte gruppieren – gilt für alle Aufgaben-Listen dieser Saison"
+    >
+      <ListIcon className="h-3.5 w-3.5 shrink-0" />
+      <span className="shrink-0">Gruppieren:</span>
+      <select
+        data-group-picker
+        value={active ? colId(active) : ''}
+        onChange={(e) => void group.write(e.target.value)}
+        className="field-sizing-content min-w-0 cursor-pointer appearance-none bg-transparent outline-none"
+      >
+        <option value="">keine</option>
+        {choices.map((c) => (
+          <option key={c.id} value={colId(c)}>
+            {c.name}
+          </option>
+        ))}
+      </select>
+      <ChevronRightIcon className="h-3 w-3 shrink-0 rotate-90 opacity-60" />
+    </label>
+  );
+}
+
 function Aufgaben(props: BereichProps) {
   const { b, page, tree, inGroup, auto } = props;
   const columns = useTaskColumns();
@@ -313,6 +351,7 @@ function Aufgaben(props: BereichProps) {
       controls={
         <>
           <RollupToggle {...props} />
+          <GroupPicker />
           <ColumnsDoor />
         </>
       }

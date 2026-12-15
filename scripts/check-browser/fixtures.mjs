@@ -46,6 +46,7 @@
  * @property {any} trashSeason BS–BT · clone · its Papierkorb is restored and purged
  * @property {any} quelle BO–BR · clone · the source of every transfer
  * @property {any} ziel BO–BR · clone · the target, picked by `[data-target-season]` (trap 14)
+ * @property {any} groupsSeason BU · clone · „Gruppieren nach" is chosen in it
  *
  * Handed over rather than built here, so they are optional on the object the prologue makes:
  * each is present from the moment its own file has run, which is always before its first reader.

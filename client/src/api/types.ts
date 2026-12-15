@@ -562,6 +562,8 @@ export interface WritableSettings {
   task_stats?: string[];
   /** „Braucht Aufmerksamkeit" window in days, stored as a scalar string. */
   attention_window_days?: string;
+  /** „Gruppieren nach": a column id (`colId`), `''` for none. Read via `useTaskGroup`. */
+  task_group?: string;
 }
 
 /** `GET /api/settings`: every writable setting plus read-only values the server splices in. */

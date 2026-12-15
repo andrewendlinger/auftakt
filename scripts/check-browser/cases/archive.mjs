@@ -50,7 +50,7 @@ export async function runArchive(fixtures) {
           links: [...(zuordnung?.querySelectorAll('a') ?? [])].map((a) => a.getAttribute('href') ?? ''),
           chip: [...(zuordnung?.querySelectorAll('button') ?? [])].map((b) => (b.textContent ?? '').trim()).join(' '),
           controls: others.reduce(
-            (n, td) => n + td.querySelectorAll('button, input, select, textarea, [contenteditable], div.cursor-text').length,
+            (n, td) => n + td.querySelectorAll('button, input, select, textarea, [contenteditable], [data-comment-box]').length,
             0,
           ),
           taskId: tr.getAttribute('data-task-id'),
@@ -365,7 +365,7 @@ export async function runArchive(fixtures) {
       return {
         buttons: done?.querySelectorAll('button').length ?? 0,
         titled: [...(done?.querySelectorAll('button') ?? [])].some((b) => (b.textContent ?? '').trim() === title),
-        commentBox: commented?.querySelectorAll('div.cursor-text').length ?? 0,
+        commentBox: commented?.querySelectorAll('[data-comment-box]').length ?? 0,
       };
     },
     youngDone?.title ?? '',

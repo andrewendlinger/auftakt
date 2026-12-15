@@ -471,6 +471,14 @@ because Priorität and Fällig ship hidden (WP-32). Since WP-59 „hidden" is pe
 season-wide rule orders one project's table and not the next one's; `TaskSortEditor` resolves
 against the season default and says so („sortiert nur auf Seiten, die sie zeigen").
 
+**Grouping is one more season-wide scalar.** `task_group` („Gruppieren nach") holds a `colId` or
+`''`, and `groupColumn` (`client/src/lib/taskGroups.ts`) resolves it against the page's visible
+status, priority and select columns. Like a sort rule, it is inert where the column is hidden and
+is never rewritten. The sections split the already sorted list, so the rules still order inside a
+heading. A subtask stays under its parent's heading, whatever its own value. A drag never crosses a
+heading, because that drop would have to change the category. „Einrichtung übernehmen" carries the
+setting and maps a custom id to the copy's (`SeasonMatcher.groupId`).
+
 ### Section layout (client)
 
 _Describes the v1 client; rewritten with the core-v2 client (M4)._

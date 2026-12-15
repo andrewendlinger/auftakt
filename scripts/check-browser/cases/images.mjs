@@ -621,6 +621,24 @@ export async function runImages(fixtures) {
   const cellRow = pic.locator('[data-task-id="30"]');
   await cellRow.scrollIntoViewIfNeeded().catch(() => {}); // a missing row must report AG, not abort the run
   const cellReader = cellRow.locator('.prose-md:not(.rte-content)').first();
+  // Folded, the comment is one line, and the picture a thumbnail on it rather than a strip of it.
+  const thumb = await until(
+    () =>
+      cellRow
+        .locator('img')
+        .first()
+        .evaluate((i) => {
+          const line = parseFloat(getComputedStyle(/** @type {HTMLElement} */ (i.closest('.prose-md'))).lineHeight);
+          const r = i.getBoundingClientRect();
+          const box = /** @type {HTMLElement} */ (i.closest('.prose-md')).getBoundingClientRect();
+          return { h: Math.round(r.height), line, inside: r.top >= box.top - 0.5 && r.bottom <= box.bottom + 0.5, loaded: /** @type {HTMLImageElement} */ (i).complete && /** @type {HTMLImageElement} */ (i).naturalWidth > 0 };
+        })
+        .catch(() => null),
+    (t) => !!t?.loaded,
+    8000,
+  );
+  check('eingeklappt ist das Bild im Kommentar ein Vorschaubild, eine Zeile hoch und ganz zu sehen', !!thumb && thumb.h === thumb.line && thumb.inside, JSON.stringify(thumb));
+  await cellRow.locator('[data-comment-box]').click({ timeout: 5000 }).catch(() => {});
   const cellPicture = await until(
     () =>
       cellRow
