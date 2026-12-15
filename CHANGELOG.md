@@ -9,7 +9,7 @@ Versionen und die technische Historie stehen auf der
 
 ## Unveröffentlicht
 
-- ✍️ **Formatieren direkt am Text**
+- ✍️ **Formatieren direkt am Text**
   Markierter Text bekommt eine kleine Leiste mit Fett, Kursiv, Farbe und Link.
 
 ## 0.13.2 — 8. Dezember 2026
