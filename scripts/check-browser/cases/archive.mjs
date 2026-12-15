@@ -11,7 +11,7 @@
  */
 
 import { sleep } from '../../lib/wait.mjs';
-import { clickIfThere, gone, gotoPage, open, pageView, pin, shown, topDialog, until } from '../browser.mjs';
+import { clickIfThere, gone, gotoPage, open, pageView, pin, shown, topDialog, unfoldDone, until } from '../browser.mjs';
 import { UI } from '../config.mjs';
 import { handedOver } from '../fixtures.mjs';
 import { check } from '../report.mjs';
@@ -69,10 +69,13 @@ export async function runArchive(fixtures) {
     });
 
   /** Whatever task table is on screen, as row ids. */
-  const rowIds = (page) =>
-    page.evaluate(() =>
+  // Every row the table holds, „Erledigt" unfolded: done rows start folded under it.
+  const rowIds = async (page) => {
+    await unfoldDone(page);
+    return page.evaluate(() =>
       [...document.querySelectorAll('tr[data-task-id]')].map((tr) => tr.getAttribute('data-task-id') ?? ''),
     );
+  };
   Object.assign(fixtures, { rowIds });
 
   /**
