@@ -64,7 +64,7 @@ here.
 | `electron.mjs` | U–U2 | the two Electron surfaces, against a recording bridge stub |
 | `announcements.mjs` | V | the announcement overlay (WP-63) |
 | `subtasks.mjs` | W–Z | the task tree |
-| `toolbox.mjs` | AA–AC | the rich-text toolbar |
+| `toolbox.mjs` | AA–AC | the rich-text toolbar, and the bubble over a selection (AA2) |
 | `images.mjs` | AD–AG | images in the text |
 | `archive.mjs` | AH–AK | the archive and its boundary |
 | `columns.mjs` | AL–AO | the custom column types |

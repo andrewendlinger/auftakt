@@ -1,6 +1,6 @@
 /**
  * AA–AC · the rich-text toolbar — page 2's notes (`/pages/2`), a Termin dialog on page 1, a task
- * comment on page 7. All three carried; nothing retired.
+ * comment on page 7. All three carried; nothing retired. AA2, the bubble over a selection, is new.
  */
 
 import { sleep } from '../../lib/wait.mjs';
@@ -43,10 +43,14 @@ export async function runToolbox(fixtures) {
       .boundingBox()
       .catch(() => null);
 
-  const toolbarBtn = (page, title) => page.locator(`.rte-root button[title="${title}"]`);
+  /**
+   * The toolbar's own buttons. Scoped to its row: with text selected, the bubble over the selection
+   * carries a second „Fett", „Kursiv" … (AA2), and an unscoped title matches both.
+   */
+  const toolbarBtn = (page, title) => page.locator(`.rte-root [data-rte-toolbar] button[title="${title}"]`);
   Object.assign(fixtures, { boxOf, toolbarBtn });
   /** The trigger's tooltip carries the platform's own spelling of the chord — anchor with `^=`. */
-  const colorTrigger = (page) => page.locator('.rte-root button[title^="Schriftfarbe"]');
+  const colorTrigger = (page) => page.locator('.rte-root [data-rte-toolbar] button[title^="Schriftfarbe"]');
   const palette = (page) => page.locator('[role="dialog"][aria-label="Schriftfarbe"]');
   /**
    * Leave nothing open behind a failed assertion. The palette has no backdrop, so an open one does
@@ -334,6 +338,144 @@ export async function runToolbox(fixtures) {
     arrowTask ? `„${arrowTask.title}“` : 'keine Aufgabe',
   );
 
+  // ======================================================================== AA2 · the bubble
+  //
+  // The same marks again, floating over the selection — for the note longer than the window, where
+  // the toolbar is scrolled out of sight above and every bold word used to mean a trip up to it and
+  // back. So the case builds exactly that note and works from where the customer stands: far below
+  // the toolbar, with a double click, which is how a word is selected by hand.
+  console.log('\nAA2 · Die Leiste über der Auswahl');
+  const BUBBLE_WORD = 'Blasenprobe';
+  const LONG_NOTE = [
+    PLAIN_NOTE,
+    ...Array.from({ length: 40 }, (_, i) => `Zeile ${i + 1}: Probe um zehn, danach Soundcheck.`),
+    `Zum Schluss die ${BUBBLE_WORD} am Ende.`,
+  ].join('\n\n');
+  const bubbleBox = t.locator('[data-rte-bubble]');
+  const bubbleBtn = (title) => bubbleBox.locator(`button[title="${title}"]`);
+  /**
+   * Where a word stands on screen, after scrolling it to the middle of the window — a double click
+   * needs a point, and a rect measured before the scroll would be one the page has since left.
+   */
+  const wordAt = (page, word) =>
+    page
+      .evaluate((w) => {
+        const root = document.querySelector('.rte-content');
+        if (!root) return null;
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+        for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+          const i = (n.textContent ?? '').indexOf(w);
+          if (i < 0) continue;
+          n.parentElement?.scrollIntoView({ block: 'center', behavior: 'instant' });
+          const r = document.createRange();
+          r.setStart(n, i);
+          r.setEnd(n, i + w.length);
+          const b = r.getBoundingClientRect();
+          return { x: b.left + b.width / 2, y: b.top + b.height / 2, top: b.top, left: b.left, right: b.right };
+        }
+        return null;
+      }, word)
+      .catch(() => null);
+
+  await send('PATCH', BOX('/pages/2'), { notes: LONG_NOTE });
+  await t.reload();
+  await ready(t);
+  await openNote(t);
+  check('mit dem Cursor allein steht keine Leiste über dem Text', (await bubbleBox.count()) === 0);
+
+  const word = await wordAt(t, BUBBLE_WORD);
+  if (word) await t.mouse.dblclick(word.x, word.y);
+  const picked = await until(() => caretIn(t), (s) => !!s && s.text === BUBBLE_WORD, 4000);
+  check('ein Doppelklick wählt ein Wort weit unten in einer langen Notiz', picked?.text === BUBBLE_WORD, picked ? `„${picked.text}“` : 'keine Auswahl');
+  const toolbarAt = await boxOf(t.locator('[data-rte-toolbar]'));
+  check(
+    '…so weit unten, dass die Leiste oben am Feld aus dem Fenster gescrollt ist',
+    !!toolbarAt && toolbarAt.y + toolbarAt.height < 0,
+    toolbarAt ? `Leiste bei y = ${Math.round(toolbarAt.y)}` : 'keine Leiste',
+  );
+
+  const bubbleUp = await shown(bubbleBox, 4000);
+  const bubbleTitles = await bubbleBox
+    .locator('button[title]')
+    .evaluateAll((els) => els.map((e) => e.getAttribute('title')))
+    .catch(() => []);
+  check(
+    '…und über dem Wort steht eine eigene Leiste: B/I/U/S, Schriftfarbe, Link',
+    bubbleUp &&
+      bubbleTitles.length === 6 &&
+      ['Fett', 'Kursiv', 'Unterstrichen', 'Durchgestrichen', 'Link einfügen'].every((x) => bubbleTitles.includes(x)) &&
+      bubbleTitles.some((x) => x.startsWith('Schriftfarbe')),
+    bubbleTitles.join(' | ') || 'keine Leiste',
+  );
+  const bubbleAt = await boxOf(bubbleBox);
+  const gap = bubbleAt && word ? Math.round(word.top - (bubbleAt.y + bubbleAt.height)) : null;
+  check(
+    '…ganz im Fenster, knapp über dem Wort und waagrecht darüber',
+    !!bubbleAt &&
+      !!word &&
+      bubbleAt.y >= 0 &&
+      gap !== null &&
+      gap >= 0 &&
+      gap < 24 &&
+      bubbleAt.x <= word.left &&
+      bubbleAt.x + bubbleAt.width >= word.right,
+    bubbleAt && word ? `Leiste ${Math.round(bubbleAt.x)}…${Math.round(bubbleAt.x + bubbleAt.width)}, Wort ${Math.round(word.left)}…${Math.round(word.right)}, Abstand ${gap} px` : 'nichts zu messen',
+  );
+  // Geometry says where it is, not that it can be clicked: a stacking context it does not escape
+  // would draw the next Bereich over it, and every box above would still read right.
+  const onTop = await bubbleBtn('Fett')
+    .evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return !!hit && el.contains(hit);
+    })
+    .catch(() => false);
+  check('…und liegt obenauf: an ihrem „Fett“ ist wirklich ihr „Fett“', onTop);
+
+  await clickIfThere(bubbleBtn('Fett'));
+  const bubbleBold = await until(() => bubbleBtn('Fett').getAttribute('aria-pressed').catch(() => null), (v) => v === 'true', 4000);
+  const boldRun = t.locator('.rte-content strong');
+  check(
+    '„Fett“ in ihr macht genau das Wort fett, und sie meldet es',
+    bubbleBold === 'true' && (await boldRun.count()) === 1 && (await textOf(boldRun)) === BUBBLE_WORD,
+    `${bubbleBold}, ${await boldRun.count()}× fett: „${await textOf(boldRun)}“`,
+  );
+  check('…ohne dass der Klick die Notiz speichert und schließt', (await t.locator('.rte-content').count()) === 1 && (await bubbleBox.count()) === 1);
+
+  // The link fields open *in* the bubble: opened up at the toolbar, they would pull the page back
+  // up there, which is the trip this whole bar exists to save.
+  await clickIfThere(bubbleBtn('Link einfügen'));
+  const linkField = bubbleBox.locator('input[aria-label="Link-Adresse"]');
+  const fieldUp = await shown(linkField, 4000);
+  const focusedField = await t.evaluate(() => document.activeElement?.getAttribute('aria-label') ?? null);
+  check(
+    '„Link“ öffnet die Felder in der Leiste selbst, mit dem Cursor in der Adresse',
+    fieldUp && (await t.locator('input[aria-label="Link-Adresse"]').count()) === 1 && focusedField === 'Link-Adresse',
+    String(focusedField),
+  );
+  await t.keyboard.type('www.example.org');
+  await t.keyboard.press('Enter');
+  const linkRun = t.locator('.rte-content a');
+  const href = await until(() => linkRun.first().getAttribute('href').catch(() => null), (h) => !!h, 4000);
+  check(
+    '…und Enter verlinkt das Wort, die Adresse ergänzt',
+    href === 'https://www.example.org' && (await linkRun.count()) === 1 && (await textOf(linkRun)) === BUBBLE_WORD,
+    `${href} · ${await linkRun.count()}× „${await textOf(linkRun)}“`,
+  );
+
+  const elsewhere = await wordAt(t, 'Zeile 3:');
+  if (elsewhere) await t.mouse.click(elsewhere.x, elsewhere.y);
+  check('ein Klick in den Text nimmt die Leiste wieder weg', await gone(bubbleBox, 4000));
+  check('…und lässt die Notiz offen', (await t.locator('.rte-content').count()) === 1);
+
+  await saveNote(t, noteReader);
+  const storedBubble = await until(pageNotes, (d) => d.includes('example.org'), 8000);
+  check(
+    'gespeichert steht das Wort fett und verlinkt — und nur es',
+    storedBubble.includes(`[**${BUBBLE_WORD}**](https://www.example.org)`) && storedBubble.split('**').length === 3,
+    storedBubble.slice(-80),
+  );
+
   // ======================================================================== AB · the colour palette
   //
   // Back to the plain note first: this case grows its own run, and starting on the previous one's
@@ -514,6 +656,12 @@ export async function runToolbox(fixtures) {
   const openedByKey = await shown(colorMenu, 4000);
   const grabbed = await t.evaluate(() => document.activeElement?.getAttribute('data-color') ?? null);
   check('⌘⇧F öffnet sie und setzt den Fokus auf den Ton, der schon gilt', openedByKey && grabbed === 'blau', String(grabbed));
+  // Text is selected, so the bubble is up, and the chord goes to *its* palette — beside the text.
+  // The toolbar's may be a long note's height away, scrolled out of the window (AA2).
+  check(
+    '…und zwar die an der Leiste über der Auswahl, nicht die oben am Feld',
+    await colorMenu.evaluate((el) => !!el.closest('[data-rte-bubble]')).catch(() => false),
+  );
   await t.keyboard.press('ControlOrMeta+Shift+F');
   check('…ein zweites Mal schließt sie wieder', await gone(colorMenu, 4000));
   check('…ohne die Notiz zu speichern und den Editor abzuräumen', (await t.locator('.rte-content').count()) === 1);
@@ -613,7 +761,7 @@ export async function runToolbox(fixtures) {
     const fit = await c
       .evaluate(() => {
         const menu = document.querySelector('[role="dialog"][aria-label="Schriftfarbe"]');
-        const anchor = document.querySelector('.rte-root button[title^="Schriftfarbe"]');
+        const anchor = document.querySelector('.rte-root [data-rte-toolbar] button[title^="Schriftfarbe"]');
         if (!menu || !anchor) return null;
         const m = menu.getBoundingClientRect();
         const a = anchor.getBoundingClientRect();
@@ -693,7 +841,7 @@ export async function runToolbox(fixtures) {
   if (commentBox) await t.mouse.dblclick(commentBox.x + 20, commentBox.y + 8);
   const compactOpen = await shown(t.locator('.rte-content.ProseMirror-focused'), 8000);
   const bar = await t
-    .locator('.rte-root button[title]')
+    .locator('.rte-root [data-rte-toolbar] button[title]')
     .evaluateAll((els) => els.map((e) => e.getAttribute('title')))
     .catch(() => []);
   check(
