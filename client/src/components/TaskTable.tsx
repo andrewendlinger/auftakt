@@ -228,6 +228,13 @@ interface TaskTableApi {
   doneValue: string;
   /** What un-ticking a task's circle sets: the status a new task gets. */
   openStatus: string;
+  /** Whether a Status option is the done one; without it (legacy seasons) there is no circle. */
+  hasDone: boolean;
+  /**
+   * The „Gruppieren nach" column, which has no column of its own while grouped: a subtask stays
+   * under its parent's heading, so it carries its own value next to its title instead.
+   */
+  groupCol: CustomColumn | null;
   statusOptions: CustomColumnOption[];
   priorityOptions: CustomColumnOption[];
   childrenByParent: Map<number, Task[]>;
@@ -735,6 +742,8 @@ export function TaskTable({
     colById,
     doneValue,
     openStatus: defaultStatus,
+    hasDone: statusOptions.some((o) => o.done),
+    groupCol,
     statusOptions,
     priorityOptions,
     childrenByParent,
@@ -1144,7 +1153,8 @@ function DataCell({ row, columnId }: TaskCellProps) {
 /**
  * The Aufgabe cell: the circle that ticks the task off, the title, and the comment under it, small
  * and grey (WP-56 still holds there: its reading box and its editor are one box). The comment
- * shows only while the Kommentar column is switched on. A parent also carries its subtask counter.
+ * shows only while the Kommentar column is switched on. A parent also carries its subtask counter,
+ * and while the list is grouped a subtask its own value of the grouping column.
  */
 function TitleBlock({ row, done }: { row: TaskRow; done: boolean }) {
   const api = useTaskTableApi();
@@ -1174,6 +1184,19 @@ function TitleBlock({ row, done }: { row: TaskRow; done: boolean }) {
           />
         )}
       </div>
+      {row.depth > 0 && api.groupCol && (
+        <div className="shrink-0">
+          <ColumnCell
+            task={task}
+            col={api.groupCol}
+            done={done}
+            statusOptions={api.statusOptions}
+            priorityOptions={api.priorityOptions}
+            commit={api.commit}
+            commitCustom={api.commitCustom}
+          />
+        </div>
+      )}
       {kids.length > 0 && (
         // A second, larger disclosure target for anyone who never notices the chevron.
         <button
@@ -1208,6 +1231,7 @@ function TitleBlock({ row, done }: { row: TaskRow; done: boolean }) {
  */
 function DoneCircle({ task, done }: { task: Task; done: boolean }) {
   const api = useTaskTableApi();
+  if (!api.hasDone) return null;
   return (
     <button
       type="button"
@@ -1519,6 +1543,7 @@ function CommentCell({
   // text, and must clear whatever the last double click left behind or the caret would honour
   // that one. The comment folds back to its one line once edited, so the row is compact again.
   const edit = (at: CaretPoint | null) => {
+    setValue(task.comment ?? ''); // not a draft from before an undo or another window's write
     setClickedAt(at);
     setExpanded(false);
     setEditing(true);

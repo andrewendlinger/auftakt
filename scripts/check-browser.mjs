@@ -98,7 +98,7 @@ const SCENARIOS = [
   { name: 'moves', run: runMoves, checks: 30 },
   { name: 'transfer', run: runTransfer, checks: 59 },
   { name: 'trash', run: runTrash, checks: 21 },
-  { name: 'groups', run: runGroups, checks: 19 },
+  { name: 'groups', run: runGroups, checks: 20 },
 ];
 
 /** Every assertion a green full run makes, exactly — the sum of the per-file counts above. */

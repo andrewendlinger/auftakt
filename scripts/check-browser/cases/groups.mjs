@@ -115,6 +115,11 @@ export async function runGroups(fixtures) {
   );
   const parentGroup = placed.find((g) => g.id === 1);
   check('eine Unteraufgabe bleibt bei ihrer Aufgabe, welchen Wert sie selbst hat', parentGroup?.section === 'logistik' && !!parentGroup?.rows.includes(2), JSON.stringify(parentGroup));
+  // …and since the grouping column has left the rows, the subtask carries its own value next to
+  // its title, where it can still be changed; a top-level task's value is its heading.
+  const titlePills = (id) => table.locator(`tr[data-task-id="${id}"] td:has([data-done-circle]) button[aria-haspopup="listbox"]`).count();
+  const [subPills, topPills] = [await titlePills(2), await titlePills(1)];
+  check('…und trägt ihren eigenen Wert als Auswahl neben dem Titel, die Aufgabe selbst nicht', subPills === 1 && topPills === 0, `${subPills} / ${topPills}`);
 
   // Season-wide: a table on another page groups by the same choice.
   const other = await open(context, '/');

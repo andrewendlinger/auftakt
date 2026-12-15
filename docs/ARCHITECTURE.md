@@ -479,10 +479,11 @@ a heading: the open tasks by category (every category, empty ones too), then „
 the done ones under „Erledigt", which is folded and which an ungrouped table has too. A subtask
 stays under its parent's heading, whatever its own value. The grouping column is not rendered as a
 column, so a drop under another heading (on a row or on the heading) is how a task changes
-category: `groupPatch`, no reorder. „Einrichtung übernehmen" carries the setting and maps a custom
+category: `groupPatch`, no reorder. A subtask, which no heading speaks for, shows its own value as
+a pill beside its title (`TitleBlock`). „Einrichtung übernehmen" carries the setting and maps a custom
 id to the copy's (`SeasonMatcher.groupId`). The Kommentar column is not rendered as a column
 either: `TitleBlock` puts the circle (done ↔ the default status), the title and the comment under
-it into the Aufgabe cell. See docs/DECISIONS.md „The task list reads like the sketch".
+it into the Aufgabe cell; a season whose Status has no done option (legacy) gets no circle. See docs/DECISIONS.md „The task list reads like the sketch".
 
 ### Section layout (client)
 
