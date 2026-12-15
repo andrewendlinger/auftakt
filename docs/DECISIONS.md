@@ -4156,7 +4156,8 @@ overlay scrollbar shows nothing at rest and a column cut at the tile's edge look
 the table. Case L4 pins it.
 
 Since 2026-12-15 the comment sits under the title, and the Kommentar column's 192 px minimum went
-with the column (see „The task list reads like the sketch").
+with the column (see „The task list reads like the sketch"). The demo's page 1 now fits the
+laptop, so L4 uses a narrower window.
 
 ## The Ein-Pager and the Excel export are removed (2026-12-08)
 

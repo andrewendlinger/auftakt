@@ -8,7 +8,7 @@
  */
 
 import { sleep } from '../../lib/wait.mjs';
-import { gone, gotoPage, menuItem, open, openRowMove, pageView, pin, ready, shown, taskAction, topDialog, until } from '../browser.mjs';
+import { gone, gotoPage, menuItem, open, openRowMove, pageView, pin, ready, shown, taskAction, topDialog, unfoldDone, until } from '../browser.mjs';
 import { API, RUN, UI } from '../config.mjs';
 import { check } from '../report.mjs';
 import { api, scoped, send } from '../stack.mjs';
@@ -310,8 +310,11 @@ export async function runSubtasks(fixtures) {
   check('…der Elterntask wird davon nicht miterledigt', parentAfterKid.status !== subDone, String(parentAfterKid.status));
 
   await setStatus(x, 1, subDone);
+  // Done, it goes under „Erledigt", which starts folded.
+  await shown(x.locator('tbody[data-done-section]'));
+  await unfoldDone(x);
   const sunk = await until(() => treeGroups(x), (g) => g[g.length - 1] === '1', 8000);
-  check('ein erledigter Elterntask sinkt ans Ende der Tabelle', sunk[sunk.length - 1] === '1', sunk.join(' '));
+  check('ein erledigter Elterntask sinkt ans Ende der Tabelle, unter „Erledigt“', sunk[sunk.length - 1] === '1', sunk.join(' '));
   const travelled = await treeRows(x, 1);
   check(
     '…und nimmt seine Unteraufgaben mit, statt sie oben zurückzulassen',

@@ -3,7 +3,7 @@
  * the task table in its Bereich, and a done row's strike, grey and colour.
  */
 
-import { NARROW, PLACEHOLDER_SELECT_PX, cardWith, clickIfThere, gone, open, pin, ready, scrollSettled, shown, taskAction, tile, toast, topDialog, until, windowContext } from '../browser.mjs';
+import { NARROW, PLACEHOLDER_SELECT_PX, cardWith, clickIfThere, gone, open, pin, ready, scrollSettled, shown, taskAction, tile, toast, topDialog, unfoldDone, until, windowContext } from '../browser.mjs';
 import { UI } from '../config.mjs';
 import { overflowReport, sweepWithProbe } from '../probes.mjs';
 import { check } from '../report.mjs';
@@ -416,8 +416,9 @@ export async function runRender(fixtures) {
   // The customer's laptop at 125 %: a 1426×670 window. With the full-width Aufgaben there the
   // tile is 1074 px, and the real tables — the built-ins, one custom text column, comments of a
   // few hundred characters, the row actions — still overhung it by 17–133 px. L3 is that table,
-  // built over the API so its columns are exactly those; L4 is the demo's page 1, whose four
-  // custom columns cannot fit, and asserts that the scroll this leaves is not silent.
+  // built over the API so its columns are exactly those; L4 is the demo's page 1 in a narrower
+  // window, whose four custom columns cannot fit it, and asserts that the scroll this leaves is not
+  // silent.
   console.log('\nL3, L4 · Die Aufgabentabelle in ihrem Bereich');
   const LAPTOP = { width: 1426, height: 670 };
   const lctx = await chrome.newContext({ reducedMotion: 'reduce', viewport: LAPTOP, deviceScaleFactor: 1.25 });
@@ -778,15 +779,18 @@ export async function runRender(fixtures) {
   );
   await touchCtx.close();
 
-  // L4 · four custom columns cannot fit 1074 px. Asserted: that this really is the overflow case;
-  // that the hidden side carries a cue over the scroller's full height and the other side none;
-  // and that scrolled to the end the cues swap and the last column and the ⋯ are wholly inside the
-  // scroller — nothing is cut off at either end.
-  const many = await open(lctx, '/p/1');
+  // L4 · the demo's page 1 with its four custom columns, in a window too narrow for them. Since
+  // the comment sits under the title it fits the laptop's 1074 px, so the case takes a narrower
+  // window. Asserted: that this really is the overflow case; that the hidden side carries a cue
+  // over the scroller's full height and the other side none; and that scrolled to the end the
+  // cues swap and the last column and the ⋯ are wholly inside the scroller — nothing is cut off
+  // at either end.
+  const nctx = await chrome.newContext({ reducedMotion: 'reduce', viewport: { width: 1100, height: 670 }, deviceScaleFactor: 1.25 });
+  const many = await open(nctx, '/p/1');
   await shown(tile(many, 'aufgaben').locator('tr[data-task-id]'));
   const atStart = await scrollerOf(many);
   check(
-    'L4: Seite 1 mit vier eigenen Spalten passt bei 1426×670 nicht — der Fall ist echt',
+    'L4: Seite 1 mit vier eigenen Spalten passt bei 1100×670 nicht — der Fall ist echt',
     atStart.scroll > atStart.client + 20,
     `scrollWidth ${atStart.scroll}, clientWidth ${atStart.client}`,
   );
@@ -817,6 +821,7 @@ export async function runRender(fixtures) {
   });
   check('L4: …und die letzte Spalte und das ⋯ stehen dann ganz im Bild', endCut === '', endCut);
   await many.close();
+  await nctx.close();
   await lctx.close();
 
   // ======================================================================== M · a done row
@@ -859,6 +864,9 @@ export async function runRender(fixtures) {
 
   const h = await open(context, '/p/7');
   await shown(h.locator('div.overflow-x-auto table tbody tr'));
+  // Done tasks start folded under „Erledigt".
+  await unfoldDone(h);
+  await shown(h.locator(`[data-task-id="${doneId}"]`));
   // One evaluate for every reading: two round trips can straddle a background refetch's
   // re-render and compare styles from different commits.
   const marks = await h.evaluate(
