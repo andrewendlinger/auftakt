@@ -483,10 +483,11 @@ export async function runToolbox(fixtures) {
   check('…und lässt die Notiz offen', (await t.locator('.rte-content').count()) === 1);
 
   await saveNote(t, noteReader);
-  const storedBubble = await until(pageNotes, (d) => d.includes('example.org'), 8000);
+  const linked = `[**${BUBBLE_WORD}**](https://www.example.org)`;
+  const storedBubble = await until(pageNotes, (d) => d.includes(linked), 8000);
   check(
     'gespeichert steht das Wort fett und verlinkt — und nur es',
-    storedBubble.includes(`[**${BUBBLE_WORD}**](https://www.example.org)`) && storedBubble.split('**').length === 3,
+    storedBubble.includes(linked) && storedBubble.split('**').length === 3,
     storedBubble.slice(-80),
   );
 
