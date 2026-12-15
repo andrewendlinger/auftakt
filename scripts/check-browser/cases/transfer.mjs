@@ -23,6 +23,7 @@ import {
   toast,
   topDialog,
   treeRow,
+  unfoldDone,
   until,
 } from '../browser.mjs';
 import { FIXTURE, RUN } from '../config.mjs';
@@ -396,6 +397,7 @@ export async function runTransfer(fixtures) {
 
   // An item copy from the row's ⇄: a done task with a due date arrives open and undated.
   await gotoPage(a, 7);
+  await unfoldDone(a); // task 29 is done, so it sits under the folded „Erledigt"
   const zOpen = await firstOpen(Z);
   const zDone = (await list(Z, 'tasks')).filter((t) => t.title === 'Programmtext eingereicht').map((t) => t.id);
   await aimAtZiel(a, await openRowMove(a, a.locator('tr[data-task-id="29"]')), 'copy');
