@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import type { CustomColumn, Task } from '../api/types';
-import { NO_CATEGORY, groupColumn, groupTasks, groupableColumns } from './taskGroups';
+import {
+  DONE_LABEL,
+  DONE_SECTION,
+  NO_CATEGORY,
+  canMoveInto,
+  groupColumn,
+  groupPatch,
+  groupableColumns,
+  sectionTasks,
+} from './taskGroups';
 
 // Only the fields the module reads.
 const col = (over: Partial<CustomColumn>): CustomColumn =>
@@ -38,9 +47,9 @@ describe('groupColumn', () => {
   });
 });
 
-describe('groupTasks', () => {
+describe('sectionTasks', () => {
   it('follows the category order, keeps each section in the order given, and ends with the rest', () => {
-    const sections = groupTasks([task(1, 'haus'), task(2), task(3, 'ich'), task(4, 'haus'), task(5, 'weg')], wer);
+    const sections = sectionTasks([task(1, 'haus'), task(2), task(3, 'ich'), task(4, 'haus'), task(5, 'weg')], wer, 'done');
     expect(sections.map((s) => [s.label, ids(s.tasks)])).toEqual([
       ['ICH', [3]],
       ['HAUS', [1, 4]],
@@ -48,16 +57,55 @@ describe('groupTasks', () => {
     ]);
   });
 
-  it('leaves out a category no task carries', () => {
-    expect(groupTasks([task(1, 'ich')], wer).map((s) => s.key)).toEqual(['ich']);
-    expect(groupTasks([], wer)).toEqual([]);
+  it('keeps an empty category as a heading to drag to, but „Ohne Angabe" only when it holds something', () => {
+    expect(sectionTasks([task(1, 'ich')], wer, 'done').map((s) => [s.key, ids(s.tasks)])).toEqual([
+      ['ich', [1]],
+      ['haus', []],
+    ]);
+    expect(sectionTasks([], wer, 'done').map((s) => s.key)).toEqual(['ich', 'haus']);
   });
 
-  it('reads a built-in column from the task itself', () => {
-    const sections = groupTasks([task(1, undefined, 'done'), task(2)], status);
+  it('collects the done tasks under „Erledigt" at the end, whatever their category', () => {
+    const sections = sectionTasks([task(1, 'ich', 'done'), task(2, 'haus'), task(3, 'ich')], wer, 'done');
+    expect(sections.map((s) => [s.key, s.label, ids(s.tasks)])).toEqual([
+      ['ich', 'ICH', [3]],
+      ['haus', 'HAUS', [2]],
+      [DONE_SECTION, DONE_LABEL, [1]],
+    ]);
+  });
+
+  it('ungrouped, splits only the done tasks off, under „Erledigt"', () => {
+    expect(sectionTasks([task(1, 'ich', 'done'), task(2), task(3)], null, 'done').map((s) => [s.key, ids(s.tasks)])).toEqual([
+      ['', [2, 3]],
+      [DONE_SECTION, [1]],
+    ]);
+    expect(sectionTasks([task(2)], null, 'done').map((s) => s.key)).toEqual(['']);
+  });
+
+  it('reads a built-in column from the task itself, and Status’s done category is „Erledigt"', () => {
+    const sections = sectionTasks([task(1, undefined, 'done'), task(2)], status, 'done');
     expect(sections.map((s) => [s.key, ids(s.tasks)])).toEqual([
       ['new', [2]],
-      ['done', [1]],
+      [DONE_SECTION, [1]],
     ]);
+  });
+});
+
+describe('canMoveInto', () => {
+  it('takes any category, but not „Erledigt" and not a blank Status', () => {
+    expect(canMoveInto(wer, 'ich')).toBe(true);
+    expect(canMoveInto(wer, '')).toBe(true);
+    expect(canMoveInto(wer, DONE_SECTION)).toBe(false);
+    expect(canMoveInto(status, 'new')).toBe(true);
+    expect(canMoveInto(status, '')).toBe(false);
+    expect(canMoveInto(status, DONE_SECTION)).toBe(false);
+  });
+});
+
+describe('groupPatch', () => {
+  it('writes the grouping column, and for a custom one only its own key', () => {
+    expect(groupPatch(status, 'new')).toEqual({ status: 'new' });
+    expect(groupPatch(priority, 'hoch')).toEqual({ priority: 'hoch' });
+    expect(groupPatch(wer, '')).toEqual({ custom_values: { '8': '' } });
   });
 });

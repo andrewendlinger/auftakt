@@ -245,6 +245,24 @@ export function CheckSquareIcon({ className = 'h-4 w-4' }: IconProps) {
   );
 }
 
+/** A speech bubble: „Kommentar hinzufügen" in a task row's actions. */
+export function CommentIcon({ className = 'h-4 w-4' }: IconProps) {
+  return (
+    <svg className={className} {...common}>
+      <path d="M21 12a8 8 0 0 1-11.6 7.1L4 20.5l1.4-4.9A8 8 0 1 1 21 12z" />
+    </svg>
+  );
+}
+
+/** The tick inside a task's circle (`DoneCircle`). Thicker than the rest: it is drawn at 12 px. */
+export function CheckIcon({ className = 'h-4 w-4' }: IconProps) {
+  return (
+    <svg className={className} {...common} strokeWidth={3}>
+      <path d="M5 12.5l4.5 4.5L19 7.5" />
+    </svg>
+  );
+}
+
 export function CalendarIcon({ className = 'h-4 w-4' }: IconProps) {
   return (
     <svg className={className} {...common}>

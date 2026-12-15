@@ -7,7 +7,7 @@
  */
 
 import { sleep } from '../../lib/wait.mjs';
-import { LINE_END, gone, open, ready, shown, tile } from '../browser.mjs';
+import { LINE_END, gone, open, ready, shown, taskAction, tile } from '../browser.mjs';
 import { RUN, UI } from '../config.mjs';
 import { check } from '../report.mjs';
 import { api } from '../stack.mjs';
@@ -98,7 +98,8 @@ export async function runTasks(fixtures) {
   const comment = `Kommentar ${RUN}`;
   const commentRow = d.locator(`[data-task-id="${created?.id ?? 0}"]`);
   await commentRow.scrollIntoViewIfNeeded().catch(() => {});
-  await commentRow.locator('button', { hasText: '+ Kommentar' }).first().click().catch(() => {});
+  // An empty comment takes no line under the title; it is started from the row's ⋯ actions.
+  await taskAction(commentRow, '[aria-label="Kommentar hinzufügen"]');
   await d.locator('.rte-content.ProseMirror-focused').waitFor({ timeout: 8000 }).catch(() => {});
   await d.keyboard.type(comment);
   await d.goto(`${UI}/#/`); // a hash navigation unmounts the editor without a reload

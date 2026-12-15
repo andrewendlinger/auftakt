@@ -4155,6 +4155,9 @@ hides columns now carries a shadow over the table's full height (`[data-scroll-c
 overlay scrollbar shows nothing at rest and a column cut at the tile's edge looked like the end of
 the table. Case L4 pins it.
 
+Since 2026-12-15 the comment sits under the title, and the Kommentar column's 192 px minimum went
+with the column (see „The task list reads like the sketch").
+
 ## The Ein-Pager and the Excel export are removed (2026-12-08)
 
 Decided by Andre on 2026-12-08, verbatim: „also lets drop the pdf print and excel sheet. nobody
@@ -4191,3 +4194,36 @@ reading order is read from `/api/dashboard`'s `scope`, and a moved task's custom
 
 Older entries that decided something about the Ein-Pager, the print sheets or the .xlsx carry a
 one-line pointer here; their text is left as it was.
+
+## The task list reads like the sketch: a circle, the comment under the title, headings, „Erledigt" folded (2026-12-15)
+
+Asked for by the customer, with a sketch: „zu wenig auf einen Blick" and „alles durcheinander".
+The sketch grouped the list into „Ich bin dran / Warte auf Antwort / Später", ticked a task off
+with a circle, set the comment small and grey under the title, and folded the done tasks away.
+
+- **„Gruppieren nach" is one season-wide setting** (`task_group`), like `task_sort`, and not per
+  page or per Bereich: the customer wanted the same view in every list. Any Status, Priorität or
+  Auswahl column can be picked. A hidden column groups nothing (WP-32's rule).
+- **The grouping column leaves the rows.** The heading already says the value, so a pill repeating
+  it in every row is the noise the sketch left out. Grouped by Status, that is how the status pill
+  goes away. Ungrouped, the pill stays, because there it is the only way to set a status other than
+  done. The cost: while the table is grouped by a column, a subtask's own value in it is neither
+  shown nor editable, since a subtask stays under its parent's heading. Ungrouping shows it again.
+- **A drop under another heading sets the category.** With the column gone, that is how the value
+  changes. Dropping onto a row there or onto the heading itself both work, and neither orders
+  anything: the task lands where the rules put it. Every category keeps its heading even when
+  empty, or a category with no tasks could never get one. A drop never goes into or out of
+  „Erledigt" (the circle does that), and never onto a blank Status, which the server refuses.
+- **„Erledigt" is folded at the end of every list**, grouped or not. When grouped by Status, the
+  done category is that section rather than a heading of its own. Unfolded, it stays open for the
+  session (per list, in memory) but not across a restart: a setting for it would be one more thing
+  to find.
+- **The circle sets the done status, and unticking sets the status a new task gets**
+  (`defaultStatus`, TTU-36). It sits in the title cell, not in a column of its own, so it stays
+  beside the title wherever the Aufgabe column is placed.
+- **The comment is no longer a column of its own.** It renders under the title on one line; a click
+  unfolds it, and a double click edits it in the same box (WP-56). The Kommentar column's switch
+  still hides comments, but its position no longer matters. An empty comment takes no line, so
+  „Kommentar hinzufügen" moved into the row's ⋯ actions. A „+ Kommentar" behind the title that
+  showed only on hover was tried and dropped: even invisible it kept its width, so titles wrapped a
+  line earlier.

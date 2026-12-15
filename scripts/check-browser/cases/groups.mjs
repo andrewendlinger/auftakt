@@ -1,8 +1,10 @@
 /**
  * BU · „Gruppieren nach" in the task table: one season-wide choice of a column with categories,
- * one heading per category, a subtask with its parent, no drop across a heading, and a grouping by
- * a hidden column in effect nowhere. Page 1 of its own clone, whose tasks carry the demo's
- * „Bereich" values (Technik, Logistik, none).
+ * one heading per category (empty ones too, as drop targets), the grouping column out of the rows,
+ * a subtask with its parent, a drop under another heading giving the task that category, „Erledigt"
+ * folded at the end with the circle as the way in and out, and a grouping by a hidden column in
+ * effect nowhere. Page 1 of its own clone, whose tasks carry the demo's „Bereich" values
+ * (Technik, Logistik, none).
  */
 
 import { dragOver, grabHandle, open, pin, ready, shown, tile, until } from '../browser.mjs';
@@ -18,32 +20,38 @@ export async function runGroups(fixtures) {
 
   const columns = await api(q('/custom-columns'));
   const bereich = columns.find?.((c) => c.name === 'Bereich' && c.type === 'select');
+  const statusCol = columns.find?.((c) => c.key === 'status');
   const groupable = columns
     .filter((c) => !c.deleted_at && c.enabled && ['status', 'priority', 'select'].includes(c.type))
     .sort((a, b) => a.sort_order - b.sort_order || a.id - b.id)
     .map((c) => c.name);
   const options = JSON.parse(bereich?.options ?? '[]');
-  const tasks = await api(q('/tasks?page_id=1'));
+  const statuses = JSON.parse(statusCol?.options ?? '[]');
+  const doneValue = statuses.find((o) => o.done)?.value;
+  const openStatuses = statuses.filter((o) => !o.done);
+  const tasksNow = () => api(q('/tasks?page_id=1'));
+  const tasks = await tasksNow();
   const live = new Set(tasks.map((t) => t.id));
   const top = tasks.filter((t) => t.parent_id === null || !live.has(t.parent_id));
-  const valueOf = (t) => {
-    const v = JSON.parse(t.custom_values || '{}')[String(bereich?.id)] ?? '';
-    return options.some((o) => o.value === v) ? v : '';
-  };
-  /** The headings the table should show: the categories in their order, then „Ohne Angabe". */
-  const want = [...options, { value: '', label: 'Ohne Angabe' }]
-    .map((o) => ({ key: o.value, text: `${o.label} ${top.filter((t) => valueOf(t) === o.value).length}` }))
-    .filter((s) => !s.text.endsWith(' 0'));
-  // For the drags: two „In Arbeit" rows without a value and one with, so under the status sort
-  // only the heading can refuse the first drop.
-  const loose = top.filter((t) => valueOf(t) === '' && t.status === 'active');
-  const filed = top.find((t) => valueOf(t) !== '' && t.status === 'active');
+  const valueIn = (t) => JSON.parse(t?.custom_values || '{}')[String(bereich?.id)] ?? '';
+  const valueOf = (t) => (options.some((o) => o.value === valueIn(t)) ? valueIn(t) : '');
+  /** The headings the table should show: every category in its order, then „Ohne Angabe" if used. */
+  const count = (v) => top.filter((t) => t.status !== doneValue && valueOf(t) === v).length;
+  const want = options.map((o) => ({ key: o.value, text: `${o.label} ${count(o.value)}` }));
+  if (count('') > 0) want.push({ key: '', text: `Ohne Angabe ${count('')}` });
+  // For the drags, rows without a value: two of one status (a reorder between them is decided by
+  // nothing but the heading), and a third to carry across headings.
+  const spare = top.filter((t) => valueOf(t) === '');
+  const pair = spare.filter((t) => t.status === 'active').slice(0, 2);
+  const mover = spare.find((t) => !pair.includes(t));
+  const filed = top.find((t) => valueOf(t) !== '');
   const task = (id) => tasks.find((t) => t.id === id) ?? {};
   check(
-    'Vorbedingung: Seite 1 hat Aufgaben in mehreren Bereich-Kategorien und ohne, Aufgabe 2 ohne Wert unter Aufgabe 1 (Logistik)',
-    !!bereich && want.length >= 3 && want.at(-1)?.key === '' && valueOf(task(1)) === 'logistik' &&
-      task(2).parent_id === 1 && valueOf(task(2)) === '' && loose.length >= 2 && !!filed,
-    `${JSON.stringify(want)} · ohne Wert in Arbeit: ${loose.map((t) => t.id)} · mit: ${filed?.id}`,
+    'Vorbedingung: Seite 1 hat offene Aufgaben in mehreren Bereich-Kategorien und ohne, Aufgabe 2 ohne Wert unter Aufgabe 1 (Logistik), keine erledigte oben',
+    !!bereich && options.length >= 2 && want.at(-1)?.key === '' && valueOf(task(1)) === 'logistik' &&
+      task(2).parent_id === 1 && valueOf(task(2)) === '' && pair.length === 2 && !!mover && !!filed &&
+      !!doneValue && openStatuses.length >= 2 && top.every((t) => t.status !== doneValue),
+    `${JSON.stringify(want)} · Paar: ${pair.map((t) => t.id)} · dazu: ${mover?.id} · mit Wert: ${filed?.id}`,
   );
 
   const w = await open(context, '/');
@@ -64,8 +72,24 @@ export async function runGroups(fixtures) {
       .locator('tbody[data-task-section]')
       .evaluateAll((els) => els.map((el) => ({ key: el.getAttribute('data-task-section'), text: el.innerText.replace(/\s+/g, ' ').trim() })))
       .catch(() => []);
-  const shownHeadings = await until(headings, (h) => h.length === want.length, 5000);
-  check('eine Überschrift je Kategorie mit Aufgaben, in Kategorienreihenfolge, mit Anzahl, „Ohne Angabe“ zuletzt', JSON.stringify(shownHeadings) === JSON.stringify(want), JSON.stringify(shownHeadings));
+  const shownHeadings = await until(headings, (h) => JSON.stringify(h) === JSON.stringify(want), 5000);
+  check(
+    'eine Überschrift je Kategorie, auch ohne Aufgaben, in Kategorienreihenfolge, mit Anzahl, „Ohne Angabe“ zuletzt',
+    JSON.stringify(shownHeadings) === JSON.stringify(want),
+    JSON.stringify(shownHeadings),
+  );
+  const headers = () =>
+    table
+      .locator('thead th')
+      .allInnerTexts()
+      .then((h) => h.map((x) => x.trim()).filter(Boolean))
+      .catch(() => []);
+  const groupedHeaders = await headers();
+  check(
+    'die gruppierende Spalte ist keine Spalte mehr (die Überschriften sagen es), und „Kommentar“ steht unter dem Titel statt daneben',
+    !groupedHeaders.some((h) => /bereich/i.test(h)) && !groupedHeaders.some((h) => /kommentar/i.test(h)) && groupedHeaders.some((h) => /aufgabe/i.test(h)),
+    groupedHeaders.join(' | '),
+  );
 
   /** Each task group with the heading it stands under and the rows it holds, in display order. */
   const placement = () =>
@@ -74,6 +98,7 @@ export async function runGroups(fixtures) {
       const out = [];
       for (const el of els) {
         if (el.hasAttribute('data-task-section')) section = el.getAttribute('data-task-section');
+        else if (el.hasAttribute('data-done-section')) section = 'erledigt';
         else if (el.hasAttribute('data-group-id')) {
           const rows = [...el.querySelectorAll('tr[data-task-id]')].map((r) => Number(r.getAttribute('data-task-id')));
           out.push({ id: Number(el.getAttribute('data-group-id')), section, rows });
@@ -97,29 +122,110 @@ export async function runGroups(fixtures) {
   await other.close();
 
   const row = (id) => table.locator(`tr[data-task-id="${id}"]`);
-  const order = () => api(q('/tasks?page_id=1')).then((rows) => rows.filter((t) => t.parent_id === null).map((t) => `${t.id}:${t.sort_order}`).join(' '));
-  const before = await order();
+  const heading = (key) => table.locator(`tbody[data-task-section="${key}"]`);
+  const fresh = (id) => tasksNow().then((rows) => rows.find((t) => t.id === id) ?? {});
+  const order = () =>
+    tasksNow().then((rows) =>
+      rows
+        .filter((t) => t.parent_id === null)
+        .map((t) => `${t.id}:${t.sort_order}`)
+        .join(' '),
+    );
   const highlighted = () =>
-    table.locator('tr[data-task-id]').evaluateAll((els) => els.filter((el) => getComputedStyle(el).outlineStyle !== 'none').map((el) => el.getAttribute('data-task-id')));
-  let refused = false;
-  if (filed && loose.length >= 2 && (await grabHandle(w, row(loose[0].id))) && (await dragOver(w, row(filed.id)))) {
-    await w.waitForTimeout(300);
-    refused = (await highlighted()).length === 0;
+    table
+      .locator('tr')
+      .evaluateAll((els) =>
+        els
+          .filter((el) => getComputedStyle(el).outlineStyle !== 'none')
+          .map((el) => el.getAttribute('data-task-id') ?? `heading:${el.closest('tbody')?.getAttribute('data-task-section')}`),
+      );
+
+  // Onto a row under another heading: the task takes that heading's category, and no order moves.
+  const before = await order();
+  let lit = [];
+  if (filed && mover && (await grabHandle(w, row(mover.id))) && (await dragOver(w, row(filed.id)))) {
+    lit = await until(highlighted, (h) => h.includes(String(filed.id)), 3000);
     await w.mouse.up();
   }
-  await w.waitForTimeout(500);
-  check('über eine Überschrift hinweg lässt sich keine Zeile ablegen', refused && (await order()) === before, `${refused} · ${await order()}`);
+  const took = await until(() => fresh(mover?.id).then(valueIn), (v) => v === valueOf(filed), 5000);
+  const moved = await until(placement, (p) => p.find((g) => g.id === mover?.id)?.section === valueOf(filed), 5000);
+  check(
+    'auf eine Zeile unter einer anderen Überschrift gezogen, bekommt die Aufgabe deren Kategorie und steht dort, an der Reihenfolge ändert sich nichts',
+    lit.includes(String(filed?.id)) && took === valueOf(filed) && moved.find((g) => g.id === mover?.id)?.section === valueOf(filed) && (await order()) === before,
+    `${lit} · ${took} · ${(await order()) === before}`,
+  );
+  // Onto the „Ohne Angabe" heading: the category is emptied again.
+  lit = [];
+  if (mover && (await grabHandle(w, row(mover.id))) && (await dragOver(w, heading('')))) {
+    lit = await until(highlighted, (h) => h.includes('heading:'), 3000);
+    await w.mouse.up();
+  }
+  const back = await until(() => fresh(mover?.id).then(valueIn), (v) => v === '', 5000);
+  check('auf eine Überschrift gezogen ebenso, hier „Ohne Angabe“: der Wert ist wieder leer', lit.includes('heading:') && back === '', `${lit} · ${JSON.stringify(back)}`);
+
+  // Under the same heading, a drop still orders.
   let accepted = false;
-  if (loose.length >= 2 && (await grabHandle(w, row(loose[1].id))) && (await dragOver(w, row(loose[0].id)))) {
-    accepted = (await until(highlighted, (h) => h.includes(String(loose[0].id)), 3000)).includes(String(loose[0].id));
+  if (pair.length === 2 && (await grabHandle(w, row(pair[1].id))) && (await dragOver(w, row(pair[0].id)))) {
+    accepted = (await until(highlighted, (h) => h.includes(String(pair[0].id)), 3000)).includes(String(pair[0].id));
     await w.mouse.up();
   }
   const ahead = (s) => {
     const at = (id) => Number(s.split(' ').find((x) => x.startsWith(`${id}:`))?.split(':')[1]);
-    return at(loose[1]?.id) < at(loose[0]?.id);
+    return at(pair[1]?.id) < at(pair[0]?.id);
   };
   const after = await until(order, ahead, 5000);
-  check('…unter derselben Überschrift schon', accepted && ahead(after), `${accepted} · ${after}`);
+  check('…unter derselben Überschrift ordnet ein Ablegen weiterhin', accepted && ahead(after), `${accepted} · ${after}`);
+
+  // The circle ticks a task off: under „Erledigt", folded, and back out the same way.
+  const ticked = pair[0];
+  const statusNow = (id) => fresh(id).then((t) => t.status);
+  await row(ticked?.id).locator('[data-done-circle]').click({ timeout: 5000 }).catch(() => {});
+  const doneNow = await until(() => statusNow(ticked?.id), (s) => s === doneValue, 5000);
+  const doneHead = table.locator('tbody[data-done-section]');
+  const folded = await until(
+    async () => ({ head: (await doneHead.innerText({ timeout: 1000 }).catch(() => '')).replace(/\s+/g, ' ').trim(), rows: await row(ticked?.id).count() }),
+    (s) => s.head === 'Erledigt 1' && s.rows === 0,
+    5000,
+  );
+  check('der Kreis hakt ab: erledigt, und die Aufgabe steht eingeklappt unter „Erledigt 1“ am Ende', doneNow === doneValue && folded.head === 'Erledigt 1' && folded.rows === 0, `${doneNow} · ${JSON.stringify(folded)}`);
+  await doneHead.locator('button').click({ timeout: 5000 }).catch(() => {});
+  const unfolded = await until(placement, (p) => p.find((g) => g.id === ticked?.id)?.section === 'erledigt', 5000);
+  check('ein Klick auf „Erledigt“ klappt die erledigten Aufgaben auf', unfolded.find((g) => g.id === ticked?.id)?.section === 'erledigt', JSON.stringify(unfolded.map((g) => `${g.id}→${g.section}`)));
+  await row(ticked?.id).locator('[data-done-circle]').click({ timeout: 5000 }).catch(() => {});
+  const reopened = await until(() => statusNow(ticked?.id), (s) => s !== doneValue, 5000);
+  const home = await until(placement, (p) => p.find((g) => g.id === ticked?.id)?.section === '', 5000);
+  check(
+    '…und ein zweiter Klick auf den Kreis öffnet sie wieder, mit dem Status einer neuen Aufgabe, unter ihrer Überschrift',
+    reopened === openStatuses[0]?.value && home.find((g) => g.id === ticked?.id)?.section === '',
+    `${reopened} · ${JSON.stringify(home.find((g) => g.id === ticked?.id))}`,
+  );
+
+  // Grouped by Status, the status column leaves the rows, and a drop on another status's heading is
+  // how a task gets that status.
+  await picker.selectOption('status').catch(() => {});
+  await until(stored, (v) => v === 'status', 5000);
+  const statusKeys = await until(
+    () => headings().then((h) => h.map((x) => x.key)),
+    (k) => JSON.stringify(k) === JSON.stringify(openStatuses.map((o) => o.value)),
+    5000,
+  );
+  const statusHeaders = await headers();
+  check(
+    'nach Status gruppiert: je offenem Status eine Überschrift, Erledigt ist keine davon, und keine Status-Spalte',
+    JSON.stringify(statusKeys) === JSON.stringify(openStatuses.map((o) => o.value)) && !statusHeaders.some((h) => /^status$/i.test(h)),
+    `${statusKeys} · ${statusHeaders.join(' | ')}`,
+  );
+  const carried = pair[1];
+  const target = openStatuses.find((o) => o.value !== carried?.status);
+  lit = [];
+  if (carried && (await grabHandle(w, row(carried.id))) && (await dragOver(w, heading(target?.value)))) {
+    lit = await until(highlighted, (h) => h.includes(`heading:${target?.value}`), 3000);
+    await w.mouse.up();
+  }
+  const newStatus = await until(() => statusNow(carried?.id), (s) => s === target?.value, 5000);
+  check('…auf eine andere Status-Überschrift gezogen, bekommt die Aufgabe diesen Status', lit.includes(`heading:${target?.value}`) && newStatus === target?.value, `${lit} · ${newStatus}`);
+  await picker.selectOption(`custom:${bereich?.id}`).catch(() => {});
+  await until(stored, (v) => v === `custom:${bereich?.id}`, 5000);
 
   // A grouping by a hidden column is in effect nowhere, and comes back with the column.
   await send('PATCH', q(`/custom-columns/${bereich?.id}`), { enabled: 0 });
@@ -128,7 +234,7 @@ export async function runGroups(fixtures) {
   await shown(table.locator('tbody[data-group-id]').first());
   const hiddenState = { sections: await table.locator('tbody[data-task-section]').count(), picked: await picker.inputValue().catch(() => NO_MATCH), stored: await stored() };
   check(
-    'ist die Spalte ausgeblendet, gruppiert nichts, und „Gruppieren“ zeigt „keine“ — gespeichert bleibt die Wahl',
+    'ist die Spalte ausgeblendet, gruppiert nichts, und „Gruppieren“ zeigt „keine“, gespeichert bleibt die Wahl',
     hiddenState.sections === 0 && hiddenState.picked === '' && hiddenState.stored === `custom:${bereich?.id}`,
     JSON.stringify(hiddenState),
   );

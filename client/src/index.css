@@ -115,7 +115,9 @@ body {
 }
 /* A collapsed comment (TaskTable's CommentCell): its first line, counted across its blocks, with
    no margins so the box is exactly that line. Two classes to outrank the rules above. `max-height`
-   is the backstop: the clamp counts no line inside a table. */
+   is the backstop: the clamp counts no line inside a table. Without the clearfix (`.prose-md::after`
+   below): Chromium reads that empty block as more text after the clamped line and puts „…" behind
+   every comment that fits. Nothing floats here anyway (the thumbnail rule further down). */
 .prose-md.prose-md--clamp {
   display: -webkit-box;
   -webkit-box-orient: vertical;
@@ -125,6 +127,9 @@ body {
 }
 .prose-md.prose-md--clamp * {
   margin-block: 0;
+}
+.prose-md.prose-md--clamp::after {
+  display: none;
 }
 
 /* Roomy variant for the large notes fields and their reading view (WP-29a). At 0.35em two
