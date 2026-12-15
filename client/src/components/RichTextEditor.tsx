@@ -695,7 +695,7 @@ function Toolbar({
 
   return (
     <div className="mb-1">
-      <div ref={rowRef} data-rte-toolbar className="flex flex-wrap items-center gap-0.5">
+      <div ref={rowRef} data-rte-toolbar onMouseDown={keepCaret} className="flex flex-wrap items-center gap-0.5">
         <MarkButtons editor={editor} active={active} />
         {/* Beside B/I/U/S and not behind the `compact` gate: a colour is inline formatting like
             those four, not a document-sized construct like a table or an image. ⌘⇧F goes to the
@@ -775,12 +775,8 @@ function Toolbar({
         <div className="relative">
           <div
             className={`absolute left-0 ${POPOVER_LAYER} mt-1`}
-            // Keeps the caret in the editor — except on the search field, which cannot take focus
-            // at all if the default is cancelled (RTE-15). Only `input`: focusable emoji buttons
-            // would open a new blur-commit path.
-            onMouseDown={(e) => {
-              if (!(e.target as HTMLElement).closest('input')) e.preventDefault();
-            }}
+            // Only `input` is exempt: focusable emoji buttons would open a new blur-commit path.
+            onMouseDown={keepCaret}
             // LinkBar's guard: the picker autofocuses its own search, so Escape skips the editor's
             // `handleKeyDown` and would reach Modal's window listener, closing the dialog (RTE-05).
             onKeyDown={(e) => {
@@ -953,6 +949,7 @@ function SelectionBubble({
     <div
       ref={ref}
       data-rte-bubble
+      onMouseDown={keepCaret}
       onFocus={() => onFocusInside(true)}
       onBlur={(e) => {
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) onFocusInside(false);
@@ -1148,7 +1145,7 @@ function TableBar({ editor }: { editor: Editor }) {
   if (!inTable) return null;
   const chain = () => editor.chain().focus();
   return (
-    <div className="mt-1 flex flex-wrap items-center gap-0.5">
+    <div onMouseDown={keepCaret} className="mt-1 flex flex-wrap items-center gap-0.5">
       <span className="mr-1 text-[11px] text-neutral-400">Tabelle</span>
       <Btn title="Zeile darunter einfügen" onClick={() => chain().addRowAfter().run()}>
         <span className="text-[11px] font-semibold">Zeile +</span>
@@ -1204,7 +1201,7 @@ function ImageBar({ editor }: { editor: Editor }) {
   // Alignment toggles like the toolbar's marks: clicking the active one returns to text flow.
   const toggleAlign = (align: ImageAlign) => set({ align: img.align === align ? null : align });
   return (
-    <div className="mt-1 flex flex-wrap items-center gap-0.5">
+    <div onMouseDown={keepCaret} className="mt-1 flex flex-wrap items-center gap-0.5">
       <span className="mr-1 text-[11px] text-neutral-400">Bildgröße</span>
       <Btn title={`Klein (${IMAGE_WIDTHS.klein} px)`} on={img.width === IMAGE_WIDTHS.klein} onClick={() => set({ width: IMAGE_WIDTHS.klein })}>
         <span className="text-[11px] font-semibold">Klein</span>
@@ -1232,6 +1229,14 @@ function ImageBar({ editor }: { editor: Editor }) {
       </Btn>
     </div>
   );
+}
+
+/**
+ * A click on a bar's padding or between its buttons must not take focus from the text, or the note
+ * commits and closes (RTE-02). Inputs are exempt: a cancelled default leaves them unfocusable (RTE-15).
+ */
+function keepCaret(e: React.MouseEvent) {
+  if (!(e.target as HTMLElement).closest('input')) e.preventDefault();
 }
 
 function Sep() {

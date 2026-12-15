@@ -441,6 +441,20 @@ export async function runToolbox(fixtures) {
     `${bubbleBold}, ${await boldRun.count()}× fett: „${await textOf(boldRun)}“`,
   );
   check('…ohne dass der Klick die Notiz speichert und schließt', (await t.locator('.rte-content').count()) === 1 && (await bubbleBox.count()) === 1);
+  // A near miss: the rim beside „Fett“ is the bubble, not a button, and must not count as leaving.
+  const rim = await bubbleBox
+    .evaluate((el) => {
+      const b = el.getBoundingClientRect();
+      const first = el.querySelector('button')?.getBoundingClientRect();
+      return first ? { x: (b.left + first.left) / 2, y: b.top + b.height / 2 } : null;
+    })
+    .catch(() => null);
+  if (rim) await t.mouse.click(rim.x, rim.y);
+  await sleep(300);
+  check(
+    '…und ein Klick auf ihren Rand neben den Knöpfen auch nicht',
+    !!rim && (await t.locator('.rte-content').count()) === 1 && (await bubbleBox.count()) === 1,
+  );
 
   // The link fields open *in* the bubble: opened up at the toolbar, they would pull the page back
   // up there, which is the trip this whole bar exists to save.
