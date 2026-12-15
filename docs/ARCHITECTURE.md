@@ -471,6 +471,20 @@ because Priorität and Fällig ship hidden (WP-32). Since WP-59 „hidden" is pe
 season-wide rule orders one project's table and not the next one's; `TaskSortEditor` resolves
 against the season default and says so („sortiert nur auf Seiten, die sie zeigen").
 
+**Grouping is one more season-wide scalar.** `task_group` („Gruppieren nach") holds a `colId` or
+`''`, and `groupColumn` (`client/src/lib/taskGroups.ts`) resolves it against the page's visible
+status, priority and select columns. Like a sort rule, it is inert where the column is hidden and
+is never rewritten. `sectionTasks` splits the already sorted list, so the rules still order inside
+a heading: the open tasks by category (every category, empty ones too), then „Ohne Angabe", then
+the done ones under „Erledigt", which is folded and which an ungrouped table has too. A subtask
+stays under its parent's heading, whatever its own value. The grouping column is not rendered as a
+column, so a drop under another heading (on a row or on the heading) is how a task changes
+category: `groupPatch`, no reorder. A subtask, which no heading speaks for, shows its own value as
+a pill beside its title (`TitleBlock`). „Einrichtung übernehmen" carries the setting and maps a custom
+id to the copy's (`SeasonMatcher.groupId`). The Kommentar column is not rendered as a column
+either: `TitleBlock` puts the circle (done ↔ the default status), the title and the comment under
+it into the Aufgabe cell; a season whose Status has no done option (legacy) gets no circle. See docs/DECISIONS.md „The task list reads like the sketch".
+
 ### Section layout (client)
 
 _Describes the v1 client; rewritten with the core-v2 client (M4)._

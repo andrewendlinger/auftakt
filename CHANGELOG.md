@@ -7,6 +7,23 @@ Diese Datei beginnt mit der ersten Version, die nach dem 16. August 2026 erschie
 Versionen und die technische Historie stehen auf der
 [Releases-Seite](https://github.com/andrewendlinger/auftakt/releases).
 
+## Unveröffentlicht
+
+- ⭕ **Aufgaben abhaken**
+  Der Kreis vor der Aufgabe hakt sie ab, Erledigtes klappt unten ein.
+- 🗂️ **Aufgaben gruppieren**
+  „Gruppieren“ über der Liste ordnet sie z. B. nach Status, in allen Listen.
+- 💬 **Kommentar unter dem Titel**
+  Er steht klein unter der Aufgabe; einen neuen fügt „⋯“ hinzu.
+
+<details>
+<summary>Außerdem</summary>
+
+- Aufgabenzeilen sind kompakter.
+- Weitere kleine Verbesserungen.
+
+</details>
+
 ## 0.14.0 — 15. Dezember 2026
 
 - ✍️ **Formatieren direkt am Text**

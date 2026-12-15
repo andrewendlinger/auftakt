@@ -303,6 +303,25 @@ export async function taskAction(row, selector, timeout = 5000) {
 }
 
 /**
+ * Unfold every task list's „Erledigt" within `scope`: done tasks start folded, so a case that reads
+ * a done row has to open them first. Returns how many it opened.
+ * @param {import('playwright-core').Page | import('playwright-core').Locator} scope
+ */
+export async function unfoldDone(scope) {
+  const folded = scope.locator('tbody[data-done-section]:not([data-open]) button');
+  const left = () => folded.count().catch(() => 0);
+  let opened = 0;
+  // One at a time, each awaited: clicking the same heading twice before React re-rendered it would
+  // fold it again.
+  for (let n = await left(); n > 0 && opened < 20; n = await left()) {
+    await folded.first().click({ timeout: 5000 }).catch(() => {});
+    opened++;
+    await until(left, (m) => m < n, 3000);
+  }
+  return opened;
+}
+
+/**
  * Poll `read()` until `ok` accepts the answer, then hand the last value back — the *caller* still
  * makes the assertion, so a run that never reaches the expected state fails with the value that
  * was really there instead of with a bare timeout.

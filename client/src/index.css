@@ -113,19 +113,23 @@ body {
   padding: 0.25em 0.5em;
   text-align: left;
 }
-/* A collapsed comment (TaskTable's CommentCell): two whole lines counted across its blocks, with
-   no margins so the box is exactly those lines. Trap: a double click on a later block's line then
-   resolves its caret (WP-56) up to one margin (~5 px) high. Two classes to outrank the rules above.
-   `max-height` is the backstop: the clamp counts no line inside a table. */
+/* A collapsed comment (TaskTable's CommentCell): its first line, counted across its blocks, with
+   no margins so the box is exactly that line. Two classes to outrank the rules above. `max-height`
+   is the backstop: the clamp counts no line inside a table. Without the clearfix (`.prose-md::after`
+   below): Chromium reads that empty block as more text after the clamped line and puts „…" behind
+   every comment that fits. Nothing floats here anyway (the thumbnail rule further down). */
 .prose-md.prose-md--clamp {
   display: -webkit-box;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  max-height: 2lh;
+  -webkit-line-clamp: 1;
+  max-height: 1lh;
   overflow: hidden;
 }
 .prose-md.prose-md--clamp * {
   margin-block: 0;
+}
+.prose-md.prose-md--clamp::after {
+  display: none;
 }
 
 /* Roomy variant for the large notes fields and their reading view (WP-29a). At 0.35em two
@@ -368,6 +372,18 @@ body {
   display: block;
   float: none;
   margin: 0.4em auto;
+}
+/* In a collapsed comment (`.prose-md--clamp`) a picture is a thumbnail on its one line rather than
+   a strip cut out of it. The second selector outranks the only-child rule above; the order outranks
+   the aligned ones. */
+.prose-md.prose-md--clamp img,
+.prose-md.prose-md--clamp p > img:only-child:not([align='left']):not([align='right']):not([align='center']) {
+  display: inline;
+  float: none;
+  width: auto;
+  height: 1lh;
+  margin: 0;
+  vertical-align: top;
 }
 /* A float escapes its container: a right-floated plan at the end of a note would hang out of the
    card. Clearfix rather than `display: flow-root`, which would also stop margins collapsing and

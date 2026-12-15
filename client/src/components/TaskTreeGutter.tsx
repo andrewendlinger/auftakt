@@ -18,15 +18,15 @@ export const TREE = {
   handleLane: 16,
   /** X of the vertical rail = horizontal centre of the rail column, after the handle lane. */
   spineX: 36,
-  /** Y of a connector = centre of the first text line of a `py-2` row. */
-  lineY: 18,
+  /** Y of a connector = centre of the first text line of a `py-1` row (`TD_FIT`). */
+  lineY: 14,
   /** Elbow arm length — this is the subtask indent, absorbed entirely by the gutter so that
    *  data columns stay aligned between a parent and its children. */
   stub: 12,
   /** Shorter arm for a `branch` row, so its 16px chevron fits between the rail and `width`. */
   branchStub: 4,
-  /** Where a parent's rail starts: below the chevron (pt-1 = 4px + h-7 = 28px). */
-  spineTop: 32,
+  /** Where a parent's rail starts: below the chevron (h-7 = 28px, centred on `lineY`). */
+  spineTop: 28,
 } as const;
 
 /** Tailwind `neutral-300`, as a paintable value for the inline-styled connector lines. */
@@ -120,7 +120,7 @@ export function TreeGutterCell({
       {kind === 'parent' && (
         <>
           {/* Centre the chevron in the rail column, not the whole cell, so it stays over the rail. */}
-          <div className="flex justify-center pt-1" style={{ paddingLeft: TREE.handleLane }}>
+          <div className="flex justify-center" style={{ paddingLeft: TREE.handleLane }}>
             <IconButton
               size="sm"
               aria-expanded={expanded}

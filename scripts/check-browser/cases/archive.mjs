@@ -11,7 +11,7 @@
  */
 
 import { sleep } from '../../lib/wait.mjs';
-import { clickIfThere, gone, gotoPage, open, pageView, pin, shown, topDialog, until } from '../browser.mjs';
+import { clickIfThere, gone, gotoPage, open, pageView, pin, shown, topDialog, unfoldDone, until } from '../browser.mjs';
 import { UI } from '../config.mjs';
 import { handedOver } from '../fixtures.mjs';
 import { check } from '../report.mjs';
@@ -50,7 +50,7 @@ export async function runArchive(fixtures) {
           links: [...(zuordnung?.querySelectorAll('a') ?? [])].map((a) => a.getAttribute('href') ?? ''),
           chip: [...(zuordnung?.querySelectorAll('button') ?? [])].map((b) => (b.textContent ?? '').trim()).join(' '),
           controls: others.reduce(
-            (n, td) => n + td.querySelectorAll('button, input, select, textarea, [contenteditable], div.cursor-text').length,
+            (n, td) => n + td.querySelectorAll('button, input, select, textarea, [contenteditable], [data-comment-box]').length,
             0,
           ),
           taskId: tr.getAttribute('data-task-id'),
@@ -69,10 +69,13 @@ export async function runArchive(fixtures) {
     });
 
   /** Whatever task table is on screen, as row ids. */
-  const rowIds = (page) =>
-    page.evaluate(() =>
+  // Every row the table holds, „Erledigt" unfolded: done rows start folded under it.
+  const rowIds = async (page) => {
+    await unfoldDone(page);
+    return page.evaluate(() =>
       [...document.querySelectorAll('tr[data-task-id]')].map((tr) => tr.getAttribute('data-task-id') ?? ''),
     );
+  };
   Object.assign(fixtures, { rowIds });
 
   /**
@@ -365,7 +368,7 @@ export async function runArchive(fixtures) {
       return {
         buttons: done?.querySelectorAll('button').length ?? 0,
         titled: [...(done?.querySelectorAll('button') ?? [])].some((b) => (b.textContent ?? '').trim() === title),
-        commentBox: commented?.querySelectorAll('div.cursor-text').length ?? 0,
+        commentBox: commented?.querySelectorAll('[data-comment-box]').length ?? 0,
       };
     },
     youngDone?.title ?? '',

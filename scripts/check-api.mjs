@@ -1915,6 +1915,9 @@ try {
     const open = await ok('POST', '/tasks', { page_id: project.id, title: 'offen', status: 'active', due_date: '2026-09-20', custom_values: { [budget.id]: 'hoch' } });
     await ok('POST', '/tasks', { parent_id: open.id, title: 'offenes Kind' });
     await ok('POST', '/tasks', { page_id: project.id, title: 'erledigt', status: 'done' });
+    // Ahead of Budget in the column order, so the copy creates it first and the ids swap.
+    const wer = await ok('POST', '/custom-columns', { name: 'Wer ist dran?', type: 'select', sort_order: -1, options: [{ value: 'ich', label: 'Ich', color: '#dbeafe' }] });
+    await ok('PATCH', '/settings', { task_group: `custom:${wer.id}` });
 
     const made = await ok('POST', '/seasons', {
       label: 'Setup-Saison',
@@ -1930,6 +1933,14 @@ try {
     const columns = await ok('GET', '/custom-columns', undefined, H);
     const budgetThere = columns.find((c) => c.key === budget.key);
     check('a custom column comes with the setup, under the same key', !!budgetThere, JSON.stringify(columns.map((c) => c.key)));
+    const werThere = columns.find((c) => c.key === wer.key);
+    const groupThere = (await ok('GET', '/settings', undefined, H)).task_group;
+    check(
+      '„Gruppieren nach“ comes with the setup, naming the column by the copy’s id',
+      !!werThere && werThere.id !== wer.id && groupThere === `custom:${werThere.id}`,
+      `custom:${wer.id} → ${groupThere} (copy: ${werThere?.id})`,
+    );
+    await ok('PATCH', '/settings', { task_group: '' });
     const pages = await ok('GET', '/pages', undefined, H);
     const root = pages.find((p) => p.parent_id === null);
     check('the new root is named after the season', root?.name === 'Setup-Saison', String(root?.name));

@@ -1,5 +1,6 @@
 import {
   createContext,
+  Fragment,
   useCallback,
   useContext,
   useEffect,
@@ -8,6 +9,8 @@ import {
   useRef,
   useState,
   type ComponentType,
+  type KeyboardEvent,
+  type MouseEvent,
   type ReactNode,
 } from 'react';
 import { api } from '../api/client';
@@ -33,11 +36,19 @@ import { arrayMoveTo } from '../lib/arrays';
 import { useDragReorder } from '../lib/dragReorder';
 import { descendantsOf } from '../lib/taskTree';
 import { buildTaskRows, groupRows, type TaskRow } from '../lib/taskRows';
+import {
+  DONE_SECTION,
+  canMoveInto,
+  groupColumn,
+  groupPatch,
+  sectionTasks,
+  type TaskSection,
+} from '../lib/taskGroups';
 import { Markdown } from './Markdown';
 import { caretPointIn, RichTextEditor, type CaretPoint } from './RichTextEditor';
 import { ColorSwatchPicker } from './ColorSwatchPicker';
 import { CHILD_BAND, TREE, TreeGutterCell, spineColorFor } from './TaskTreeGutter';
-import { MoreIcon, PlusIcon, TrashIcon } from './icons';
+import { CheckIcon, ChevronRightIcon, CommentIcon, MoreIcon, PlusIcon, TrashIcon } from './icons';
 import type { ItemMoveRequest } from './page/arrangeCtx';
 import { PillSelect } from './PillSelect';
 import { InlineInput } from './InlineInput';
@@ -49,6 +60,7 @@ import {
   useCurrentSeasonId,
   useGuardedAction,
   useInvalidateAll,
+  useTaskGroup,
   useTaskSortRules,
   useUndoableDelete,
   useUndoablePatch,
@@ -59,6 +71,8 @@ import { RowMoveButton } from './page/MovePickers';
 /** Shared modern inline-edit input style (soft border, focus ring). */
 const INLINE_INPUT =
   'rounded-lg border border-neutral-300 bg-white px-2 py-1 text-sm text-neutral-800 outline-none transition focus:border-neutral-500 focus:ring-2 focus:ring-neutral-900/5';
+/** The same at the comment's size, which is smaller than the title's (`CommentCell`). */
+const COMMENT_INPUT = INLINE_INPUT.replace('text-sm', 'text-xs');
 
 /**
  * What a done row adds to each of its cells (WP-58). Both halves have to be set *per cell*,
@@ -82,8 +96,8 @@ const INLINE_INPUT =
  * paints text.
  *
  * Deliberately left alone, as chrome or as a destination rather than as the task's content: the
- * drag handle, the chevron, the colour swatch, the trash can, the „mehr"/„bearbeiten" links, the
- * „+ Kommentar" placeholder — and **links inside a comment**, which keep `EXTERNAL_LINK_CLASS`.
+ * drag handle, the chevron, the circle, the colour swatch, the trash can, the „weniger"/„bearbeiten"
+ * links — and **links inside a comment**, which keep `EXTERNAL_LINK_CLASS`.
  * A link is where the row leads, not what it says: greying one out reads as „no longer works"
  * while it still navigates, and the strike reaches it anyway (an `<a>` is a non-atomic inline).
  * It is the rule the Archiv applies to its Zuordnung cell, one level down.
@@ -136,11 +150,12 @@ const fitOf = (col: CustomColumn): ColumnFit =>
   col.type === 'title' || col.type === 'comment' || col.type === 'text' ? 'text' : 'compact';
 
 const TH_FIT: Record<ColumnFit, string> = { text: 'px-3', compact: 'w-px px-3', actions: 'w-px px-1' };
+/** `py-1` keeps the rows compact; `TREE.lineY` is the first text line's centre at this padding. */
 const TD_FIT: Record<ColumnFit, string> = {
-  text: 'px-3 py-2',
-  compact: 'px-3 py-2',
+  text: 'px-3 py-1',
+  compact: 'px-3 py-1',
   // `relative`: the anchor of the row's action toolbar (`ROW_ACTIONS`).
-  actions: 'group/actions relative px-1 py-2',
+  actions: 'group/actions relative px-1 py-1',
 };
 
 /**
@@ -153,7 +168,14 @@ const TD_FIT: Record<ColumnFit, string> = {
  * over the cell, and the next click on the cell's value hit 🗑.
  */
 const ROW_ACTIONS =
-  'pointer-events-none absolute right-1 top-2 z-10 flex items-center gap-0.5 rounded-lg bg-white opacity-0 shadow-sm ring-1 ring-black/5 transition group-hover/actions:pointer-events-auto group-hover/actions:opacity-100 data-open:pointer-events-auto data-open:opacity-100 has-focus-visible:pointer-events-auto has-focus-visible:opacity-100 has-[[aria-expanded=true]]:pointer-events-auto has-[[aria-expanded=true]]:opacity-100';
+  'pointer-events-none absolute right-1 top-1 z-10 flex items-center gap-0.5 rounded-lg bg-white opacity-0 shadow-sm ring-1 ring-black/5 transition group-hover/actions:pointer-events-auto group-hover/actions:opacity-100 data-open:pointer-events-auto data-open:opacity-100 has-focus-visible:pointer-events-auto has-focus-visible:opacity-100 has-[[aria-expanded=true]]:pointer-events-auto has-[[aria-expanded=true]]:opacity-100';
+
+/** A section heading's key in the table's drag: tasks are keyed by their numeric id. */
+const HEADING_PREFIX = 'section:';
+const headingKey = (section: string) => `${HEADING_PREFIX}${section}`;
+
+/** The lists whose „Erledigt" is unfolded: kept across navigation, folded again on a restart. */
+const openDoneLists = new Set<string>();
 
 /**
  * Which edges of the table's scroller hide columns. Sideways scrolling is the last resort (many
@@ -205,6 +227,15 @@ interface TaskTableApi {
   /** `colId(col)` → the column, so a stable cell component can resolve its own column. */
   colById: Map<string, CustomColumn>;
   doneValue: string;
+  /** What un-ticking a task's circle sets: the status a new task gets. */
+  openStatus: string;
+  /** Whether a Status option is the done one; without it (legacy seasons) there is no circle. */
+  hasDone: boolean;
+  /**
+   * The „Gruppieren nach" column, which has no column of its own while grouped: a subtask stays
+   * under its parent's heading, so it carries its own value next to its title instead.
+   */
+  groupCol: CustomColumn | null;
   statusOptions: CustomColumnOption[];
   priorityOptions: CustomColumnOption[];
   childrenByParent: Map<number, Task[]>;
@@ -215,6 +246,9 @@ interface TaskTableApi {
   toggleExpand: (id: number) => void;
   /** Expand the row and open its inline subtask composer. */
   startSubtask: (id: number) => void;
+  /** Open the comment editor under a task's title; `commentAsk` is the latest such request. */
+  startComment: (id: number) => void;
+  commentAsk: { id: number; n: number } | null;
   /** A marker after the title — the page chip of a row rolled up from another page. */
   titleAside?: (task: Task) => ReactNode;
   /** What a row's move button moves: the row, in the list it shows in here. */
@@ -369,8 +403,14 @@ export function TaskTable({
   // left a table that had silently snapped back to the default order while `drag.enabled` still
   // read `sort !== null` and refused every drop — with the header whose third click clears the
   // override (TTU-18) no longer rendered, leaving no way out but a navigation. So an override
-  // whose column went away *is* no override, for the ordering and for dragging alike.
-  const override = sort && sortRuleState(sort.id, customColumns) === 'active' ? sort : null;
+  // whose column went away *is* no override, for the ordering and for dragging alike. Grouping by
+  // the sorted column takes its header away too, so that is no override either.
+  const groupId = useTaskGroup().value;
+  const groupCol = useMemo(() => groupColumn(groupId, customColumns), [groupId, customColumns]);
+  const override =
+    sort && sortRuleState(sort.id, customColumns) === 'active' && !(groupCol && sort.id === colId(groupCol))
+      ? sort
+      : null;
   const activeRules = useMemo(
     () => (override ? [override] : activeSortRules(sortRules, customColumns)),
     [override, sortRules, customColumns],
@@ -379,6 +419,8 @@ export function TaskTable({
   // and the parent awaiting a delete-with-children confirmation.
   const [collapsed, setCollapsed] = useState<Set<number>>(new Set());
   const [addingChildFor, setAddingChildFor] = useState<number | null>(null);
+  const [commentAsk, setCommentAsk] = useState<{ id: number; n: number } | null>(null);
+  const startComment = useCallback((id: number) => setCommentAsk((a) => ({ id, n: (a?.n ?? 0) + 1 })), []);
   const [confirmDelete, setConfirmDelete] = useState<{ task: Task; children: Task[] } | null>(null);
 
   // Live + archived — the only list that shows the whole subtree.
@@ -463,6 +505,26 @@ export function TaskTable({
     return m;
   }, [childrenByParent, activeRules, getSortValue, doneValue]);
 
+  // The sorted top-level tasks in sections: by a column's categories when „Gruppieren nach" is
+  // set, then the done ones under „Erledigt". A subtask stays with its parent, whatever its own
+  // value.
+  const sections = useMemo<TaskSection[]>(
+    () => sectionTasks(sortedTop, groupCol, doneValue),
+    [groupCol, sortedTop, doneValue],
+  );
+  const sectionOf = useMemo(
+    () => new Map(sections.flatMap((s) => s.tasks.map((t) => [t.id, s.key] as const))),
+    [sections],
+  );
+  // „Erledigt" starts folded. Unfolded, it stays so for the session, per list.
+  const listKey = target ? `${target.page_id}:${target.bereich_key ?? ''}` : '';
+  const [doneOpen, setDoneOpen] = useState(() => openDoneLists.has(listKey));
+  const toggleDone = () => {
+    if (doneOpen) openDoneLists.delete(listKey);
+    else openDoneLists.add(listKey);
+    setDoneOpen(!doneOpen);
+  };
+
   // --- manual reordering ---
   // A row may only be dropped on a sibling of equal rank: same list (both top-level, or the same
   // parent's children) and indistinguishable under the active rules.
@@ -497,7 +559,11 @@ export function TaskTable({
     },
     [effectiveParent, sortedChildren, sortedTop],
   );
-  const drag = useDragReorder<number>({
+  // Rows are dragged by their task id; a section heading is a drop target only, keyed by
+  // `headingKey`, and a drop there gives the task that heading's category.
+  const sectionAt = (key: number | string) =>
+    typeof key === 'string' ? key.slice(HEADING_PREFIX.length) : sectionOf.get(key);
+  const drag = useDragReorder<number | string>({
     mode: 'armed',
     // Under a header-click sort a row may still be carried away (no order involved) — only the
     // in-table reorder is off, in `canDrop` (TTU-04). Without a target there is nowhere to carry it.
@@ -505,11 +571,11 @@ export function TaskTable({
     // The same grab also carries the row onto another Bereich or page (`components/page/dropTargets.ts`).
     payload: target
       ? (id) => {
-          const t = byId.get(id);
+          const t = typeof id === 'number' ? byId.get(id) : undefined;
           if (!t) return null;
           return {
             v: 1,
-            what: { kind: 'task', id },
+            what: { kind: 'task', id: t.id },
             season,
             page_id: t.page_id,
             bereich_key: t.page_id === target.page_id ? target.bereich_key : t.bereich_key,
@@ -518,16 +584,33 @@ export function TaskTable({
           };
         }
       : undefined,
-    canDrop: (fromId, toId) => {
+    canDrop: (fromKey, toKey) => {
+      const from = typeof fromKey === 'number' ? byId.get(fromKey) : undefined;
+      if (!from) return false;
+      // Under another heading, the drop gives the task that heading's category and orders
+      // nothing, so neither the rank nor a header-click sort has a say. Only a top-level task
+      // carries a section (a subtask stays with its parent), and only an open one: „Erledigt"
+      // is the circle's business, both ways.
+      const fromSection = sectionOf.get(from.id);
+      const toSection = sectionAt(toKey);
+      if (typeof toKey === 'string' || (fromSection !== undefined && toSection !== undefined && toSection !== fromSection)) {
+        return (
+          !!groupCol &&
+          fromSection !== undefined &&
+          fromSection !== DONE_SECTION &&
+          toSection !== undefined &&
+          toSection !== fromSection &&
+          canMoveInto(groupCol, toSection)
+        );
+      }
       // `sort_order` may only ever be renumbered against an ordering the user actually configured.
       // A header click is a temporary *view*: dragging under it renumbered every top-level task to
       // match the peeked-at order, so clicking „Titel" to eyeball the list alphabetically and then
       // nudging one row permanently replaced a hand-curated order with the alphabetical one — no
       // undo entry, unrecoverable (TTU-04). The third header click (TTU-18) is the way back.
       if (override) return false;
-      const from = byId.get(fromId);
-      const to = byId.get(toId);
-      if (!from || !to) return false;
+      const to = byId.get(toKey);
+      if (!to) return false;
       // *Effective* parents, the same promotion the rows are grouped by. Comparing raw parent_id
       // made an orphan a sibling of nobody: it renders among the top-level rows and `siblingsOf`
       // counts it as one, but no drop target ever highlighted, so it snapped back at opacity-40
@@ -536,9 +619,17 @@ export function TaskTable({
       if (from.page_id !== to.page_id) return false;
       return compareByRules(from, to, rankRules, getSortValue, doneValue) === 0;
     },
-    onReorder: async (fromId, toId) => {
-      const from = byId.get(fromId);
+    onReorder: async (fromKey, toKey) => {
+      const from = typeof fromKey === 'number' ? byId.get(fromKey) : undefined;
       if (!from) return;
+      const toSection = sectionAt(toKey);
+      if (groupCol && toSection !== undefined && toSection !== sectionOf.get(from.id)) {
+        await commit(from, groupPatch(groupCol, toSection), groupCol.type === 'status' ? 'Statusänderung' : 'Änderung');
+        return;
+      }
+      if (typeof toKey !== 'number') return;
+      const fromId = from.id;
+      const toId = toKey;
       // A roll-up shows several pages' tasks; the renumber stays within the dragged one's page.
       const siblings = siblingsOf(from).filter((t) => t.page_id === from.page_id);
       const next = arrayMoveTo(
@@ -611,11 +702,16 @@ export function TaskTable({
    * reads the moving parts from `TaskTableCtx`. See the interface's docstring for why the dep
    * list must stay this short (TTU-12).
    */
+  const groupColId = groupCol ? colId(groupCol) : null;
   const columns = useMemo<TaskColumn[]>(() => {
     const cols: TaskColumn[] = [];
     for (const col of visibleCols) {
+      const id = colId(col);
+      // Not columns of their own: the comment sits under the title (`TitleBlock`), and the
+      // grouping column's value is the heading its row sits under.
+      if (id === 'comment' || id === groupColId) continue;
       cols.push({
-        id: colId(col),
+        id,
         header: col.icon ? `${col.icon} ${col.name}` : col.name,
         cell: DataCell,
         fit: fitOf(col),
@@ -623,53 +719,8 @@ export function TaskTable({
     }
     cols.push({ id: 'actions', header: '', cell: ActionsCell, fit: 'actions' });
     return cols;
-  }, [visibleCols]);
+  }, [visibleCols, groupColId]);
   const scroll = useScrollEdges();
-
-  const cellApi: TaskTableApi = {
-    colById,
-    doneValue,
-    statusOptions,
-    priorityOptions,
-    childrenByParent,
-    commit,
-    commitCustom,
-    requestDelete,
-    toggleExpand,
-    startSubtask,
-    titleAside,
-    moveRequest: (t) => ({
-      what: { kind: 'task', id: t.id },
-      page_id: t.page_id,
-      bereich_key: target && t.page_id === target.page_id ? target.bereich_key : t.bereich_key,
-      label: t.title,
-      sub: t.parent_id !== null,
-    }),
-  };
-
-  // The rendered rows: the sorted tree flattened depth-first, minus whatever is folded away.
-  // Both lists arrive already sorted, so this only decides depth and visibility.
-  const rows = useMemo(
-    () => buildTaskRows(sortedTop, sortedChildren, collapsed),
-    [sortedTop, sortedChildren, collapsed],
-  );
-
-  const sortableIds = new Set([
-    ...SORTABLE_TASK_COLUMNS.map((c) => c.id),
-    ...visibleCols.filter((c) => c.kind === 'custom').map(colId),
-  ]);
-  /**
-   * asc → desc → off. Without the third state a single header click made the configured
-   * automatic hierarchy unreachable for the rest of the table's life — nothing else ever set
-   * `sort` back to null, so the only way out was to navigate away and come back (TTU-18).
-   */
-  const toggleSort = (id: string) => {
-    if (!sortableIds.has(id)) return;
-    setSort((s) => {
-      if (s?.id !== id) return { id, dir: 'asc' };
-      return s.dir === 'asc' ? { id, dir: 'desc' } : null;
-    });
-  };
 
   // Display order and default status are separate concerns. OptionsEditor's ↑ ↓ exist so users
   // can order the pill dropdown (and with it `status asc` sorting), so taking whatever sits
@@ -691,6 +742,57 @@ export function TaskTable({
   // which is the half of TTU-11 that still matters.
   const defaultPriority =
     priorityOptions[Math.floor(priorityOptions.length / 2)]?.value ?? 'mittel';
+
+  const cellApi: TaskTableApi = {
+    colById,
+    doneValue,
+    openStatus: defaultStatus,
+    hasDone: statusOptions.some((o) => o.done),
+    groupCol,
+    statusOptions,
+    priorityOptions,
+    childrenByParent,
+    commit,
+    commitCustom,
+    requestDelete,
+    toggleExpand,
+    startSubtask,
+    startComment,
+    commentAsk,
+    titleAside,
+    moveRequest: (t) => ({
+      what: { kind: 'task', id: t.id },
+      page_id: t.page_id,
+      bereich_key: target && t.page_id === target.page_id ? target.bereich_key : t.bereich_key,
+      label: t.title,
+      sub: t.parent_id !== null,
+    }),
+  };
+
+  // The rendered rows, per section: the sorted tree flattened depth-first, minus whatever is
+  // folded away. The lists arrive already sorted, so this only decides depth and visibility.
+  const sectionRows = useMemo(
+    () => sections.map((section) => ({ section, groups: groupRows(buildTaskRows(section.tasks, sortedChildren, collapsed)) })),
+    [sections, sortedChildren, collapsed],
+  );
+
+  const sortableIds = new Set([
+    ...SORTABLE_TASK_COLUMNS.map((c) => c.id),
+    ...visibleCols.filter((c) => c.kind === 'custom').map(colId),
+  ]);
+  /**
+   * asc → desc → off. Without the third state a single header click made the configured
+   * automatic hierarchy unreachable for the rest of the table's life — nothing else ever set
+   * `sort` back to null, so the only way out was to navigate away and come back (TTU-18).
+   */
+  const toggleSort = (id: string) => {
+    if (!sortableIds.has(id)) return;
+    setSort((s) => {
+      if (s?.id !== id) return { id, dir: 'asc' };
+      return s.dir === 'asc' ? { id, dir: 'desc' } : null;
+    });
+  };
+
 
   return (
     <TaskTableCtx.Provider value={cellApi}>
@@ -736,112 +838,140 @@ export function TaskTable({
               })}
             </tr>
           </thead>
-          {/* One <tbody> per top-level task, so a task and its subtasks form one framed group. */}
-          {groupRows(rows).map((group) => {
-            const head = group[0]!;
-            const spineColor = spineColorFor(head.original.color);
-            const composerOpen = addingChildFor === head.original.id;
-            const lastIdx = group.length - 1;
-            return (
-              <tbody key={head.id} data-group-id={head.original.id}>
-                {group.map((row, i) => {
-                  const done = row.original.status === doneValue;
-                  const color = row.original.color;
-                  const colored = !done && !!color;
-                  const child = row.depth > 0;
-                  const closesGroup = i === lastIdx && !composerOpen;
-                  // Three cues, three channels that cannot overwrite one another: `done` owns
-                  // background-color, the colour tint and the nesting band composite as
-                  // background-image layers, and the colour accent moves to the gutter cell.
-                  const layers: string[] = [];
-                  if (colored) {
-                    const tint = withAlpha(color, 0.16);
-                    layers.push(`linear-gradient(${tint}, ${tint})`);
-                  }
-                  if (child) layers.push(CHILD_BAND);
-                  return (
-                    <tr
-                      key={row.id}
-                      data-task-id={row.original.id}
-                      data-depth={row.depth}
-                      className={`group border-b align-top ${
-                        closesGroup ? 'border-neutral-200/60' : 'border-neutral-100/70'
-                      } ${
-                        done
-                          ? 'bg-neutral-50/60 text-neutral-400'
-                          : child
-                            ? 'hover:bg-neutral-50/70'
-                            : 'hover:bg-neutral-50/40'
-                      } ${
-                        drag.isDropTarget(row.original.id)
-                          ? 'outline outline-2 -outline-offset-2 outline-neutral-500'
-                          : ''
-                      } ${drag.isDragging(row.original.id) ? 'opacity-40' : ''}`}
-                      style={layers.length ? { backgroundImage: layers.join(', ') } : undefined}
-                      {...drag.itemProps(row.original.id)}
-                    >
-                      <TreeGutterCell
-                        // A subtask that has subtasks of its own gets the connector *and* a
-                        // chevron. The UI only builds two levels, but an import can produce more,
-                        // and without the third kind those rows rendered exactly like their own
-                        // children and could not be folded (TTU-37).
-                        kind={
-                          child
-                            ? row.canExpand
-                              ? 'branch'
-                              : 'child'
-                            : row.canExpand
-                              ? 'parent'
-                              : 'leaf'
-                        }
-                        expanded={row.isExpanded}
-                        continues={i < lastIdx || composerOpen}
-                        spineColor={spineColor}
-                        accentColor={colored ? color : null}
-                        onToggle={() => toggleExpand(row.original.id)}
-                        dragHandle={
-                          // `override`, not `sort`: an override whose column has been hidden no
-                          // longer orders anything, so a handle explaining itself with „Spalten-
-                          // sortierung aktiv" would point at a header that is not on screen to
-                          // click a third time.
-                          override && !target ? (
-                            <DragHandle
-                              disabled
-                              title="Spaltensortierung aktiv — zum Verschieben die Sortierung zurücksetzen (Spaltenkopf erneut klicken)"
-                            />
-                          ) : override ? (
-                            <DragHandle
-                              title="Ziehen: in einen anderen Bereich oder auf eine Seite — umsortieren erst ohne Spaltensortierung (Spaltenkopf erneut klicken)"
-                              {...drag.handleProps(row.original.id)}
-                            />
-                          ) : (
-                            <DragHandle {...drag.handleProps(row.original.id)} />
-                          )
-                        }
-                      />
-                      {columns.map(({ id, cell: Cell, fit }) => (
-                        <td key={id} className={TD_FIT[fit]}>
-                          <Cell row={row} columnId={id} />
-                        </td>
-                      ))}
-                    </tr>
-                  );
-                })}
-                {composerOpen && (
-                  <SubtaskAddRow
-                    parentTask={head.original}
-                    /* Data columns only — the composer supplies its own gutter cell. */
-                    colSpan={columns.length}
-                    spineColor={spineColor}
-                    defaultStatus={defaultStatus}
-                    defaultPriority={defaultPriority}
-                    onAdded={invalidate}
-                    onClose={() => setAddingChildFor(null)}
-                  />
-                )}
-              </tbody>
-            );
-          })}
+          {/* One <tbody> per top-level task, so a task and its subtasks form one framed group;
+              grouped, each section opens with a <tbody> of its own for the heading. Sections are
+              keyed: one that appears or goes would otherwise remount the rows after it and close
+              an editor open there. */}
+          {sectionRows.map(({ section, groups }, si) => (
+            <Fragment key={section.key}>{[
+            section.key === DONE_SECTION ? (
+              <DoneHeading
+                key="done"
+                count={section.tasks.length}
+                open={doneOpen}
+                onToggle={toggleDone}
+                colSpan={columns.length + 1}
+                first={si === 0}
+              />
+            ) : (
+              groupCol && (
+                <SectionHeading
+                  key={headingKey(section.key)}
+                  section={section}
+                  colSpan={columns.length + 1}
+                  first={si === 0}
+                  dropTarget={drag.isDropTarget(headingKey(section.key))}
+                  dropProps={drag.itemProps(headingKey(section.key))}
+                />
+              )
+            ),
+            ...(section.key === DONE_SECTION && !doneOpen ? [] : groups).map((group) => {
+              const head = group[0]!;
+              const spineColor = spineColorFor(head.original.color);
+              const composerOpen = addingChildFor === head.original.id;
+              const lastIdx = group.length - 1;
+              return (
+                <tbody key={head.id} data-group-id={head.original.id}>
+                  {group.map((row, i) => {
+                    const done = row.original.status === doneValue;
+                    const color = row.original.color;
+                    const colored = !done && !!color;
+                    const child = row.depth > 0;
+                    const closesGroup = i === lastIdx && !composerOpen;
+                    // Three cues, three channels that cannot overwrite one another: `done` owns
+                    // background-color, the colour tint and the nesting band composite as
+                    // background-image layers, and the colour accent moves to the gutter cell.
+                    const layers: string[] = [];
+                    if (colored) {
+                      const tint = withAlpha(color, 0.16);
+                      layers.push(`linear-gradient(${tint}, ${tint})`);
+                    }
+                    if (child) layers.push(CHILD_BAND);
+                    return (
+                      <tr
+                        key={row.id}
+                        data-task-id={row.original.id}
+                        data-depth={row.depth}
+                        className={`group border-b align-top ${
+                          closesGroup ? 'border-neutral-200/60' : 'border-neutral-100/70'
+                        } ${
+                          done
+                            ? 'bg-neutral-50/60 text-neutral-400'
+                            : child
+                              ? 'hover:bg-neutral-50/70'
+                              : 'hover:bg-neutral-50/40'
+                        } ${
+                          drag.isDropTarget(row.original.id)
+                            ? 'outline outline-2 -outline-offset-2 outline-neutral-500'
+                            : ''
+                        } ${drag.isDragging(row.original.id) ? 'opacity-40' : ''}`}
+                        style={layers.length ? { backgroundImage: layers.join(', ') } : undefined}
+                        {...drag.itemProps(row.original.id)}
+                      >
+                        <TreeGutterCell
+                          // A subtask that has subtasks of its own gets the connector *and* a
+                          // chevron. The UI only builds two levels, but an import can produce more,
+                          // and without the third kind those rows rendered exactly like their own
+                          // children and could not be folded (TTU-37).
+                          kind={
+                            child
+                              ? row.canExpand
+                                ? 'branch'
+                                : 'child'
+                              : row.canExpand
+                                ? 'parent'
+                                : 'leaf'
+                          }
+                          expanded={row.isExpanded}
+                          continues={i < lastIdx || composerOpen}
+                          spineColor={spineColor}
+                          accentColor={colored ? color : null}
+                          onToggle={() => toggleExpand(row.original.id)}
+                          dragHandle={
+                            // `override`, not `sort`: an override whose column has been hidden no
+                            // longer orders anything, so a handle explaining itself with „Spalten-
+                            // sortierung aktiv" would point at a header that is not on screen to
+                            // click a third time.
+                            override && !target ? (
+                              <DragHandle
+                                disabled
+                                title="Spaltensortierung aktiv — zum Verschieben die Sortierung zurücksetzen (Spaltenkopf erneut klicken)"
+                              />
+                            ) : override ? (
+                              <DragHandle
+                                title="Ziehen: in einen anderen Bereich oder auf eine Seite — umsortieren erst ohne Spaltensortierung (Spaltenkopf erneut klicken)"
+                                {...drag.handleProps(row.original.id)}
+                              />
+                            ) : (
+                              <DragHandle {...drag.handleProps(row.original.id)} />
+                            )
+                          }
+                        />
+                        {columns.map(({ id, cell: Cell, fit }) => (
+                          <td key={id} className={TD_FIT[fit]}>
+                            <Cell row={row} columnId={id} />
+                          </td>
+                        ))}
+                      </tr>
+                    );
+                  })}
+                  {composerOpen && (
+                    <SubtaskAddRow
+                      parentTask={head.original}
+                      /* Data columns only — the composer supplies its own gutter cell. */
+                      colSpan={columns.length}
+                      spineColor={spineColor}
+                      defaultStatus={defaultStatus}
+                      defaultPriority={defaultPriority}
+                      onAdded={invalidate}
+                      onClose={() => setAddingChildFor(null)}
+                    />
+                  )}
+                </tbody>
+              );
+              }),
+          ]}</Fragment>
+          ))}
         </table>
       </div>
 
@@ -923,14 +1053,89 @@ export function TaskTable({
   );
 }
 
+/**
+ * A „Gruppieren nach" section's heading: the category, as its pill menu shows it, and its count.
+ * Also a drop target: a task dropped on it takes that category.
+ */
+function SectionHeading({
+  section,
+  colSpan,
+  first,
+  dropTarget,
+  dropProps,
+}: {
+  section: TaskSection;
+  colSpan: number;
+  first: boolean;
+  dropTarget: boolean;
+  dropProps: object;
+}) {
+  return (
+    <tbody data-task-section={section.key} {...dropProps}>
+      <tr
+        className={`border-b border-neutral-200 ${dropTarget ? 'outline outline-2 -outline-offset-2 outline-neutral-500' : ''}`}
+      >
+        <th scope="rowgroup" colSpan={colSpan} className={`px-3 pb-1.5 text-left ${first ? 'pt-3' : 'pt-6'}`}>
+          <span className="inline-flex items-center gap-2">
+            {section.color ? (
+              <span aria-hidden className="h-3 w-3 shrink-0 rounded-full" style={{ background: section.color }} />
+            ) : (
+              <span aria-hidden className="h-3 w-3 shrink-0 rounded-full ring-1 ring-inset ring-neutral-300" />
+            )}
+            <span className="text-sm font-semibold text-neutral-800">{section.label}</span>
+            <span className={COUNT_BADGE}>{section.tasks.length}</span>
+          </span>
+        </th>
+      </tr>
+    </tbody>
+  );
+}
+
+const COUNT_BADGE = 'rounded-full bg-neutral-100 px-1.5 text-[11px] font-semibold tabular-nums text-neutral-500';
+
+/** „Erledigt": the done tasks at the end of every list, folded by default. */
+function DoneHeading({
+  count,
+  open,
+  onToggle,
+  colSpan,
+  first,
+}: {
+  count: number;
+  open: boolean;
+  onToggle: () => void;
+  colSpan: number;
+  first: boolean;
+}) {
+  return (
+    <tbody data-done-section data-open={open || undefined}>
+      <tr className={open ? 'border-b border-neutral-200' : ''}>
+        <th scope="rowgroup" colSpan={colSpan} className={`px-3 pb-1.5 text-left ${first ? 'pt-3' : 'pt-6'}`}>
+          <button
+            type="button"
+            aria-expanded={open}
+            onClick={onToggle}
+            title={open ? 'Erledigte einklappen' : 'Erledigte zeigen'}
+            className="inline-flex items-center gap-2 rounded-lg text-sm font-semibold text-neutral-500 transition hover:text-neutral-800"
+          >
+            <ChevronRightIcon className={`h-3 w-3 transition-transform ${open ? 'rotate-90' : ''}`} />
+            Erledigt
+            <span className={COUNT_BADGE}>{count}</span>
+          </button>
+        </th>
+      </tr>
+    </tbody>
+  );
+}
+
 /* ---------- cell components ---------- */
 /* Module-level and therefore stable component *types* — see TaskTableApi's docstring (TTU-12). */
 
 /**
- * Any data column. Resolves its own `CustomColumn` from the column id, and adds the subtask
- * counter to the Titel column: the hierarchy chrome lives in the leading gutter, so all that
- * belongs in a data cell is the counter — a property of the task itself, and the one cue that
- * stays meaningful wherever the user has ordered the Titel column.
+ * Any data column. Resolves its own `CustomColumn` from the column id; the Titel column is a
+ * `TitleBlock`. The hierarchy chrome lives in the leading gutter, so all a data cell adds to it is
+ * the subtask counter: a property of the task itself, and the one cue that stays meaningful
+ * wherever the user has ordered the Titel column.
  */
 function DataCell({ row, columnId }: TaskCellProps) {
   const api = useTaskTableApi();
@@ -940,11 +1145,11 @@ function DataCell({ row, columnId }: TaskCellProps) {
   // the column model, whose memo has to stay `[visibleCols]`-shallow or every cell in the table
   // remounts on every render (TTU-12/TTU-38; see `TaskTableApi`). A cell already has its row.
   const done = row.original.status === api.doneValue;
-  const inner = (
+  if (col.kind === 'builtin' && col.key === 'title') return <TitleBlock row={row} done={done} />;
+  return (
     <ColumnCell
       task={row.original}
       col={col}
-      isChild={row.depth > 0}
       done={done}
       statusOptions={api.statusOptions}
       priorityOptions={api.priorityOptions}
@@ -952,38 +1157,107 @@ function DataCell({ row, columnId }: TaskCellProps) {
       commitCustom={api.commitCustom}
     />
   );
-  if (!(col.kind === 'builtin' && col.key === 'title')) return inner;
-  const kids = api.childrenByParent.get(row.original.id) ?? [];
-  if (kids.length === 0) return inner;
+}
+
+/**
+ * The Aufgabe cell: the circle that ticks the task off, the title, and the comment under it, small
+ * and grey (WP-56 still holds there: its reading box and its editor are one box). The comment
+ * shows only while the Kommentar column is switched on. A parent also carries its subtask counter,
+ * and while the list is grouped a subtask its own value of the grouping column.
+ */
+function TitleBlock({ row, done }: { row: TaskRow; done: boolean }) {
+  const api = useTaskTableApi();
+  const task = row.original;
+  const commentAsked = api.commentAsk?.id === task.id ? api.commentAsk.n : 0;
+  const withComment = api.colById.has('comment');
+  const kids = api.childrenByParent.get(task.id) ?? [];
   const doneKids = kids.filter((k) => k.status === api.doneValue).length;
   const isExpanded = row.isExpanded;
-  const pct = Math.round((doneKids / kids.length) * 100);
+  const pct = kids.length ? Math.round((doneKids / kids.length) * 100) : 0;
   return (
     <div className="flex items-start gap-2">
-      <div className="min-w-0 flex-1">{inner}</div>
-      {/* A second, larger disclosure target for anyone who never notices the chevron. */}
-      <button
-        type="button"
-        onClick={() => api.toggleExpand(row.original.id)}
-        title={`${doneKids} von ${kids.length} Unteraufgaben erledigt — ${isExpanded ? 'einklappen' : 'ausklappen'}`}
-        className={`mt-0.5 shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium tabular-nums transition ${
-          isExpanded
-            ? 'text-neutral-400 hover:bg-neutral-100 hover:text-neutral-600'
-            : 'text-neutral-600 ring-1 ring-neutral-200 ring-inset hover:ring-neutral-300'
-        }`}
-        // Expanded the children speak for themselves, so the pill recedes. Collapsed it
-        // carries the progress it is standing in for, as its own fill.
-        style={
-          isExpanded
-            ? undefined
-            : {
-                backgroundImage: `linear-gradient(to right, rgb(229 229 229) ${pct}%, rgb(245 245 245) ${pct}%)`,
-              }
-        }
-      >
-        {doneKids}/{kids.length}
-      </button>
+      <DoneCircle task={task} done={done} />
+      <div className="min-w-0 flex-1">
+        <TitleCell
+          task={task}
+          isChild={row.depth > 0}
+          done={done}
+          onCommit={(v) => api.commit(task, { title: v }, 'Titeländerung')}
+        />
+        {withComment && (
+          <CommentCell
+            task={task}
+            done={done}
+            asked={commentAsked}
+            onCommit={(v) => api.commit(task, { comment: v }, 'Kommentaränderung')}
+          />
+        )}
+      </div>
+      {row.depth > 0 && api.groupCol && (
+        <div className="shrink-0">
+          <ColumnCell
+            task={task}
+            col={api.groupCol}
+            done={done}
+            statusOptions={api.statusOptions}
+            priorityOptions={api.priorityOptions}
+            commit={api.commit}
+            commitCustom={api.commitCustom}
+          />
+        </div>
+      )}
+      {kids.length > 0 && (
+        // A second, larger disclosure target for anyone who never notices the chevron.
+        <button
+          type="button"
+          onClick={() => api.toggleExpand(task.id)}
+          title={`${doneKids} von ${kids.length} Unteraufgaben erledigt — ${isExpanded ? 'einklappen' : 'ausklappen'}`}
+          className={`mt-0.5 shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium tabular-nums transition ${
+            isExpanded
+              ? 'text-neutral-400 hover:bg-neutral-100 hover:text-neutral-600'
+              : 'text-neutral-600 ring-1 ring-neutral-200 ring-inset hover:ring-neutral-300'
+          }`}
+          // Expanded the children speak for themselves, so the pill recedes. Collapsed it
+          // carries the progress it is standing in for, as its own fill.
+          style={
+            isExpanded
+              ? undefined
+              : {
+                  backgroundImage: `linear-gradient(to right, rgb(229 229 229) ${pct}%, rgb(245 245 245) ${pct}%)`,
+                }
+          }
+        >
+          {doneKids}/{kids.length}
+        </button>
+      )}
     </div>
+  );
+}
+
+/**
+ * The circle in front of a title: a click ticks the task off (the done status), and on a done
+ * task opens it again with the status a new task gets.
+ */
+function DoneCircle({ task, done }: { task: Task; done: boolean }) {
+  const api = useTaskTableApi();
+  if (!api.hasDone) return null;
+  return (
+    <button
+      type="button"
+      role="checkbox"
+      aria-checked={done}
+      aria-label={done ? 'Wieder öffnen' : 'Abhaken'}
+      title={done ? 'Erledigt – Klick: wieder öffnen' : 'Abhaken'}
+      data-done-circle
+      onClick={() => void api.commit(task, { status: done ? api.openStatus : api.doneValue }, 'Statusänderung')}
+      className={`mt-px flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full border-[1.5px] transition ${
+        done
+          ? 'border-neutral-400 bg-neutral-400 text-white hover:border-neutral-500 hover:bg-neutral-500'
+          : 'border-neutral-300 text-transparent hover:border-neutral-500 hover:text-neutral-400'
+      }`}
+    >
+      <CheckIcon className="h-3 w-3" />
+    </button>
   );
 }
 
@@ -1051,6 +1325,17 @@ function ActionsCell({ row }: TaskCellProps) {
             <PlusIcon className="h-4 w-4" />
           </IconButton>
         )}
+        {/* An empty comment takes no line under the title, so it is started from here. */}
+        {!task.comment && api.colById.has('comment') && (
+          <IconButton
+            size="sm"
+            title="Kommentar hinzufügen"
+            aria-label="Kommentar hinzufügen"
+            onClick={run(() => api.startComment(task.id))}
+          >
+            <CommentIcon className="h-4 w-4" />
+          </IconButton>
+        )}
         <RowMoveButton dense req={api.moveRequest(task)} />
         <ColorSwatchPicker
           value={task.color}
@@ -1087,7 +1372,6 @@ function ActionsCell({ row }: TaskCellProps) {
 function ColumnCell({
   task,
   col,
-  isChild,
   done,
   statusOptions,
   priorityOptions,
@@ -1096,8 +1380,6 @@ function ColumnCell({
 }: {
   task: Task;
   col: CustomColumn;
-  /** Subtask row — the one nesting cue that survives any column ordering. */
-  isChild: boolean;
   /** The row is erledigt: every cell greys out, and the ones holding text are struck (WP-58). */
   done: boolean;
   statusOptions: CustomColumnOption[];
@@ -1116,15 +1398,6 @@ function ColumnCell({
             onChange={(v) => commit(task, { status: v }, 'Statusänderung')}
           />
         );
-      case 'title':
-        return (
-          <TitleCell
-            task={task}
-            isChild={isChild}
-            done={done}
-            onCommit={(v) => commit(task, { title: v }, 'Titeländerung')}
-          />
-        );
       case 'priority':
         return (
           <PillSelect
@@ -1141,14 +1414,6 @@ function ColumnCell({
             task={task}
             done={done}
             onCommit={(v) => commit(task, { due_date: v }, 'Datumsänderung')}
-          />
-        );
-      case 'comment':
-        return (
-          <CommentCell
-            task={task}
-            done={done}
-            onCommit={(v) => commit(task, { comment: v }, 'Kommentaränderung')}
           />
         );
       case 'created':
@@ -1255,13 +1520,22 @@ function DueCell({
   );
 }
 
+/**
+ * The comment under a task's title. The reading box and the editor are the same box, pulled left
+ * by its border and padding so the text starts where the title does.
+ */
+const COMMENT_SPOT = '-mb-1 -ml-[9px] max-w-md min-w-48';
+
 function CommentCell({
   task,
   done,
+  asked,
   onCommit,
 }: {
   task: Task;
   done: boolean;
+  /** The number of the table's latest „Kommentar hinzufügen" while it is aimed at this row, else 0. */
+  asked: number;
   onCommit: (v: string | null) => void;
 }) {
   const [editing, setEditing] = useState(false);
@@ -1274,25 +1548,37 @@ function CommentCell({
   useCommitOnUnmount(editing, () => {
     if (next() !== (task.comment ?? null)) onCommit(next());
   });
-  // The point travels with the *way in*: „bearbeiten" and „+ Kommentar" point at no text, and
-  // must clear whatever the last double click left behind or the caret would honour that one.
+  // The point travels with the *way in*: „bearbeiten" and „Kommentar hinzufügen" point at no
+  // text, and must clear whatever the last double click left behind or the caret would honour
+  // that one. The comment folds back to its one line once edited, so the row is compact again.
   const edit = (at: CaretPoint | null) => {
+    setValue(task.comment ?? ''); // not a draft from before an undo or another window's write
     setClickedAt(at);
+    setExpanded(false);
     setEditing(true);
   };
+  const seenAsk = useRef(asked);
+  useEffect(() => {
+    if (asked === seenAsk.current) return;
+    seenAsk.current = asked;
+    // Dropping back to 0 means the ask moved to another row; reopening here would put a second
+    // editor on screen, and the typing could land in this task's comment.
+    if (asked > 0) edit(null);
+  }, [asked]);
 
   if (editing) {
     return (
+      <div className={COMMENT_SPOT}>
       <RichTextEditor
         autoFocus
         caretAt={clickedAt}
         compact
         value={value}
         onChange={setValue}
-        // `max-w-md` and the padding are the reading view's, not decoration: the caret is resolved
-        // from the click after this mounts, so a different width would wrap the text elsewhere and
-        // a different padding would move it (WP-56).
-        className={`min-h-24 w-full max-w-md min-w-48 ${INLINE_INPUT}`}
+        // The size and the padding are the reading view's, not decoration: the caret is resolved
+        // from the click after this mounts, so a different width or font would wrap the text
+        // elsewhere and a different padding would move it (WP-56).
+        className={`min-h-24 w-full ${COMMENT_INPUT}`}
         onBlur={() => {
           setEditing(false);
           if (next() !== (task.comment ?? null)) onCommit(next());
@@ -1310,18 +1596,19 @@ function CommentCell({
           }
         }}
       />
+      </div>
     );
   }
-  if (!task.comment) {
-    return (
-      <button className="text-xs text-neutral-300 hover:text-neutral-500" onClick={() => edit(null)}>
-        + Kommentar
-      </button>
-    );
-  }
-  const long = task.comment.length > 140;
+  // Empty, it takes no line: „Kommentar hinzufügen" in the row's actions opens the editor.
+  if (!task.comment) return null;
+  // At rest a comment is one line, so the row stays one line high; a click shows all of it and
+  // its links. Not a click on a link, and not the one that ends a text selection.
+  const unfold = (e: MouseEvent) => {
+    if (expanded || (e.target as Element).closest('a') || window.getSelection()?.isCollapsed === false) return;
+    setExpanded(true);
+  };
   return (
-    <div className="max-w-md min-w-48">
+    <div className={COMMENT_SPOT}>
       {/* The strike goes on the wrapper, not on the rendered nodes: text-decoration *does*
           propagate into in-flow block descendants, which is what Markdown produces (p, li,
           blockquote), so one class covers a whole comment however it is formatted. The grey
@@ -1331,22 +1618,36 @@ function CommentCell({
         ref={boxRef}
         data-comment-box
         // Same box as the editor above — see the note on its className.
-        className={`cursor-text rounded-lg border border-transparent px-2 py-1 text-sm ${done ? DONE_STRUCK : 'text-neutral-600'}`}
+        className={`rounded-lg border border-transparent px-2 py-1 text-xs ${expanded ? 'cursor-text' : 'cursor-pointer'} ${
+          done ? DONE_STRUCK : 'text-neutral-500'
+        }`}
+        title={expanded ? undefined : 'Klick: ganzer Kommentar · Doppelklick: bearbeiten'}
+        {...(!expanded && {
+          role: 'button',
+          tabIndex: 0,
+          'aria-expanded': false,
+          onKeyDown: (e: KeyboardEvent) => {
+            if (e.key !== 'Enter' && e.key !== ' ') return;
+            e.preventDefault();
+            setExpanded(true);
+          },
+        })}
+        onClick={unfold}
         onDoubleClick={(e) => edit(caretPointIn(boxRef.current, e))}
       >
         {/* Collapsed by whole lines, not by a height: see `.prose-md--clamp`. */}
-        <Markdown className={`${done ? 'prose-md--done' : ''} ${!expanded && long ? 'prose-md--clamp' : ''}`}>{task.comment}</Markdown>
+        <Markdown className={`${done ? 'prose-md--done' : ''} ${expanded ? '' : 'prose-md--clamp'}`}>{task.comment}</Markdown>
       </div>
-      <div className="mt-0.5 flex gap-2 text-[11px] text-neutral-400">
-        {long && (
-          <button className="hover:text-neutral-600" onClick={() => setExpanded((x) => !x)}>
-            {expanded ? 'weniger' : 'mehr'}
+      {expanded && (
+        <div className="-mt-0.5 mb-1 ml-[9px] flex gap-2 text-[11px] text-neutral-400">
+          <button className="hover:text-neutral-600" onClick={() => setExpanded(false)}>
+            weniger
           </button>
-        )}
-        <button className="hover:text-neutral-600" onClick={() => edit(null)}>
-          bearbeiten
-        </button>
-      </div>
+          <button className="hover:text-neutral-600" onClick={() => edit(null)}>
+            bearbeiten
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -1592,7 +1893,7 @@ function SubtaskAddRow({
   return (
     <tr className="border-b border-neutral-200/60" style={{ backgroundImage: CHILD_BAND }}>
       <TreeGutterCell kind="composer" spineColor={spineColor} />
-      <td colSpan={colSpan} className="px-3 py-1.5">
+      <td colSpan={colSpan} className="px-3 py-0">
         <div className="flex items-center gap-2">
           <PlusIcon className="h-4 w-4 shrink-0 text-neutral-300" />
           <input

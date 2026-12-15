@@ -690,6 +690,26 @@ export function useTaskSortRules(): TaskSortRule[] {
 }
 
 /**
+ * „Gruppieren nach", season-wide like the sort: the stored column id, `''` for none. A non-string
+ * reads as none; `groupColumn` decides whether the id still names a column to group by.
+ */
+export function useTaskGroup(): { value: string; write: (id: string) => Promise<boolean> } {
+  const { data } = useSettings();
+  const guard = useGuardedAction();
+  const invalidate = useInvalidateAll();
+  const value = typeof data?.task_group === 'string' ? data.task_group : '';
+  const write = useCallback(
+    (id: string) =>
+      guard('Die Gruppierung konnte nicht gespeichert werden.', async () => {
+        await api.patchSettings({ task_group: id });
+        await invalidate();
+      }),
+    [guard, invalidate],
+  );
+  return { value, write };
+}
+
+/**
  * Resolves a heading id to its text: the user's override if there is one, else the default
  * from `LABEL_DEFAULTS`. A key this build does not know is ignored rather than rendered — the rule
  * lives in `resolveLabels`, where `check:unit` can reach it.

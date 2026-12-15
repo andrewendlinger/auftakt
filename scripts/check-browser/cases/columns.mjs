@@ -432,7 +432,7 @@ export async function runColumns(fixtures) {
             checked: box ? box.checked : null,
             pill: pill ? getComputedStyle(pill).backgroundColor : null,
             controls: td
-              ? td.querySelectorAll('button, input, select, textarea, [contenteditable], div.cursor-text').length
+              ? td.querySelectorAll('button, input, select, textarea, [contenteditable], [data-comment-box]').length
               : -1,
           };
         }
