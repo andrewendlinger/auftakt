@@ -94,6 +94,7 @@ export async function runGroups(fixtures) {
   /** Each task group with the heading it stands under and the rows it holds, in display order. */
   const placement = () =>
     table.locator('tbody').evaluateAll((els) => {
+      /** @type {string | null} */
       let section = null;
       const out = [];
       for (const el of els) {

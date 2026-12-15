@@ -432,6 +432,8 @@ export async function runSubtasks(fixtures) {
   if (parentInBin) await binnedParent.locator('[data-restore]').first().click();
   await until(() => send('GET', SUB('/tasks/1')).then((r) => r.status), (s) => s === 200);
   await gotoPage(x, 1);
+  await shown(pageView(x, 1));
+  await unfoldDone(x); // the restored parent is still done
   const renested = await until(() => treeRows(x, 1), (r) => r.length === 4, 8000);
   check(
     'wird der Elterntask wiederhergestellt, hängen die Kinder wieder unter ihm',
