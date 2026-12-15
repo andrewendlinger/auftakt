@@ -308,6 +308,13 @@ export async function taskAction(row, selector, timeout = 5000) {
  * @param {import('playwright-core').Page | import('playwright-core').Locator} scope
  */
 export async function unfoldDone(scope) {
+  // A page view is up before its task list: counting then finds no „Erledigt" and opens nothing.
+  // So wait for the list first — its rows, or „Erledigt" alone when every task is done.
+  await scope
+    .locator('tbody[data-group-id], tbody[data-done-section]')
+    .first()
+    .waitFor({ timeout: 10_000 })
+    .catch(() => {});
   const folded = scope.locator('tbody[data-done-section]:not([data-open]) button');
   const left = () => folded.count().catch(() => 0);
   let opened = 0;
