@@ -386,6 +386,8 @@ export async function runSubtasks(fixtures) {
   await ready(x);
   await shown(pageView(x, 1));
   await allTasks;
+  // Task 1 is done since above, so it sits under „Erledigt", which a reload folds again.
+  await unfoldDone(x);
   const shownKids = await until(() => treeRows(x, 1), (r) => r.length === 4, 8000);
   check('die Tabelle zeigt drei Unteraufgaben', shownKids.filter((r) => r.endsWith('@1')).length === 3, shownKids.join(' '));
 
