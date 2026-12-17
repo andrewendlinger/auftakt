@@ -1,4 +1,4 @@
-import type { ID, SearchResults } from '../api/types';
+import type { BereichKind, ID, SearchResults } from '../api/types';
 import { formatDate } from './dates';
 import type { PageTree } from './pageTree';
 
@@ -11,6 +11,14 @@ export interface Hit {
   label: string;
   sub?: string;
   pageId: ID;
+  /** Where on the page an item or text shows — the page opens on the tab holding it. */
+  show?: ShowOnPage;
+}
+
+/** An item's kind and `bereich_key`, handed to the page it opens (`PageNavState.show`). */
+export interface ShowOnPage {
+  kind: BereichKind;
+  key: string | null;
 }
 
 /**
@@ -40,17 +48,19 @@ export function buildHits(r: SearchResults, tree: PageTree, eventType: (value: s
       });
     }
   }
-  const item = (key: string, group: string, label: string, pageId: ID, extra?: string) => {
+  const item = (key: string, group: string, label: string, pageId: ID, show: ShowOnPage, extra?: string) => {
     if (!tree.byId.has(pageId)) return;
     const sub = [extra, where(pageId)].filter(Boolean).join(' · ');
-    hits.push({ key, group, label, sub: sub || undefined, pageId });
+    hits.push({ key, group, label, sub: sub || undefined, pageId, show });
   };
-  for (const t of r.tasks) item(`t${t.id}`, 'Aufgaben', t.title, t.page_id);
+  const at = (kind: BereichKind, key: string | null | undefined): ShowOnPage => ({ kind, key: key ?? null });
+  for (const t of r.tasks) item(`t${t.id}`, 'Aufgaben', t.title, t.page_id, at('aufgaben', t.bereich_key));
   for (const e of r.events) {
-    item(`e${e.id}`, 'Termine', e.title, e.page_id, `${eventType(e.type)} · ${e.start_at ? formatDate(e.start_at) : 'Datum offen'}`);
+    const when = `${eventType(e.type)} · ${e.start_at ? formatDate(e.start_at) : 'Datum offen'}`;
+    item(`e${e.id}`, 'Termine', e.title, e.page_id, at('termine', e.bereich_key), when);
   }
-  for (const c of r.contacts) item(`c${c.id}`, 'Kontakte', c.name, c.page_id, c.role ?? undefined);
-  for (const l of r.links) item(`l${l.id}`, 'Links & Dokumente', l.label, l.page_id);
-  for (const x of r.texts) item(`x${x.id}`, 'Notizen', x.title, x.page_id);
+  for (const c of r.contacts) item(`c${c.id}`, 'Kontakte', c.name, c.page_id, at('kontakte', c.bereich_key), c.role ?? undefined);
+  for (const l of r.links) item(`l${l.id}`, 'Links & Dokumente', l.label, l.page_id, at('links', l.bereich_key));
+  for (const x of r.texts) item(`x${x.id}`, 'Notizen', x.title, x.page_id, at('notiz', x.bereich_key));
   return hits;
 }

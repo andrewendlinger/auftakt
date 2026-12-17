@@ -1,7 +1,8 @@
 /**
- * BB–BF · the page grid in `gridSeason`: edit mode and its wobble (BB), moving and resizing a tile
+ * BB–BF2 · the page grid in `gridSeason`: edit mode and its wobble (BB), moving and resizing a tile
  * (BC), a fixed height as a cap (BC2, with an empty season of its own), the catalog, reordering
- * two Bereiche of one kind and a Bereich's settings (BD), removing one (BE), the Gruppe (BF).
+ * two Bereiche of one kind and a Bereich's settings (BD), removing one (BE), the Gruppe (BF), and
+ * a page's Gruppen as tabs (BF2).
  */
 
 import {
@@ -406,6 +407,8 @@ export async function runGrid(fixtures) {
   const childrenOf = async (page, key) =>
     ((await layoutOf(G, page))?.layout ?? []).find((b) => b.key === key)?.children?.map((c) => c.key).join() ?? '';
   const orga = tile(g, 'orga');
+  // Outside edit mode page 10's Gruppe sits behind a tab of its own (BF2).
+  await g.locator('[data-page-tab="orga"]').click({ timeout: 5000 }).catch(() => {});
   const notes = await orga.locator('[data-group-child]').evaluateAll((els) => els.map((e) => e.getAttribute('data-group-child')));
   const orgaText = await orga.innerText().catch(() => '');
   check(
@@ -413,6 +416,62 @@ export async function runGrid(fixtures) {
     notes.join() === 'cs7,cs8,cs11' && /Mittagsverpflegung/.test(orgaText) && /Zwölf Zimmer/.test(orgaText) && /Vorverkauf/.test(orgaText),
     notes.join(),
   );
+
+  // ======================================================================== BF2 · Gruppen as tabs
+  console.log('\nBF2 · Gruppen als Reiter');
+  /** The tabs in order, the picked one starred: „ueberblick*,orga". */
+  const tabs = () =>
+    g
+      .locator('[data-page-tab]')
+      .evaluateAll((els) => els.map((e) => `${e.getAttribute('data-page-tab')}${e.getAttribute('aria-selected') === 'true' ? '*' : ''}`).join())
+      .catch(() => '');
+  const tileKeys = () => g.locator('[data-tile]').evaluateAll((els) => els.map((e) => e.getAttribute('data-tile')).sort().join());
+  const gridBox = await g.locator('[data-tile]').first().locator('xpath=..').boundingBox();
+  const orgaBox = await orga.boundingBox();
+  check(
+    'the „Organisation“ tab shows the Gruppe alone, across the grid, without its heading',
+    (await tabs()) === 'ueberblick,orga*' &&
+      (await tileKeys()) === 'orga' &&
+      !!gridBox && !!orgaBox && orgaBox.width > gridBox.width - 4 &&
+      (await orga.getByText('GRUPPE', { exact: true }).count()) === 0,
+    `${await tabs()} · ${await tileKeys()} · ${orgaBox?.width}/${gridBox?.width}`,
+  );
+  await g.locator('[data-page-tab="ueberblick"]').click();
+  const outside = ((await layoutOf(G, 10))?.layout ?? []).filter((b) => b.kind !== 'gruppe').map((b) => b.key).sort().join();
+  const overview = await until(tileKeys, (v) => v === outside, 3000);
+  check('„Überblick“ shows every Bereich outside the Gruppe, and not the Gruppe', overview === outside, overview);
+
+  await g.locator('[data-page-tab="orga"]').click();
+  await gotoPage(g, 2);
+  const noTabs = await g.locator('[data-page-tabs]').count();
+  await gotoPage(g, 10);
+  check('a page without Gruppen has no tabs; one opened again shows the tab last picked there', noTabs === 0 && (await tabs()) === 'ueberblick,orga*', await tabs());
+
+  await editMode(g);
+  const whole = await tileKeys();
+  const editTabs = await g.locator('[data-page-tabs]').count();
+  const hint = await g.locator('[data-tabs-editing]').count();
+  await leaveEditMode(g);
+  check(
+    '„Bearbeiten“ shows the whole page without tabs, „Fertig“ brings back the tab picked',
+    editTabs === 0 && hint === 1 && whole.split(',').includes('orga') && whole.split(',').includes('aufgaben') && (await tabs()) === 'ueberblick,orga*',
+    `${whole} · ${await tabs()}`,
+  );
+
+  await g.locator('[data-page-tab="orga"]').focus();
+  await g.keyboard.press('ArrowLeft');
+  const walked = (await tabs()) === 'ueberblick,orga*' && (await g.evaluate(() => document.activeElement?.getAttribute('data-page-tab'))) === 'ueberblick';
+  await g.keyboard.press('Enter');
+  check('←/→ walk the tabs without picking, Enter picks', walked && (await tabs()) === 'ueberblick*,orga', await tabs());
+
+  // On „Überblick" of the very page the hit is on: no remount, so the hit's tab must still win.
+  await g.keyboard.press('ControlOrMeta+k');
+  await g.locator('input[role="combobox"]').fill('Allergien');
+  const hit = g.locator('#gs-hits [id^="gs-hit-x"]').filter({ hasText: 'Catering' }).first();
+  await shown(hit, 8000);
+  await hit.click();
+  const opened = await until(tabs, (v) => v === 'ueberblick,orga*', 5000);
+  check('a search hit in a Gruppe opens its tab, on the page already open too', opened === 'ueberblick,orga*' && (await shown(orga, 3000)), opened);
 
   await gotoPage(g, 27);
   await editMode(g);

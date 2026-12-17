@@ -72,7 +72,7 @@ here.
 | `reorder.mjs` | AT–AW | the reorderable surfaces (AX is retired) |
 | `routes.mjs` | AY | the old URLs and where they land |
 | `tree.mjs` | AZ–BA2 | the sidebar's page tree, read and written, and a page's Kürzel (BA2) |
-| `grid.mjs` | BB–BF | the page grid: edit mode, move, resize, a fixed height as a cap (BC2), catalog, removal, Gruppe |
+| `grid.mjs` | BB–BF2 | the page grid: edit mode, move, resize, a fixed height as a cap (BC2), catalog, removal, Gruppe, Gruppen as tabs (BF2) |
 | `templates.mjs` | BG–BI | the template marker, adopting a layout, the type editor |
 | `moves.mjs` | BJ–BN | moving items, Bereiche and pages inside a season, and references |
 | `transfer.mjs` | BO–BR | „Neue Saison" and every move or copy into another season |

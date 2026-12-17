@@ -23,8 +23,8 @@ describe('buildHits', () => {
           { id: 3, type_id: 3, parent_id: 2, name: 'Tour', code: 'NL1' },
           { id: 2, type_id: 2, parent_id: 1, name: 'Nordlicht', code: null },
         ],
-        tasks: [{ id: 7, page_id: 3, title: 'Plakat', status: 'new' }],
-        events: [{ id: 8, page_id: 2, title: 'Probe', type: 'probe', start_at: null, all_day: 0 }],
+        tasks: [{ id: 7, page_id: 3, bereich_key: 'technik', title: 'Plakat', status: 'new' }],
+        events: [{ id: 8, page_id: 2, bereich_key: null, title: 'Probe', type: 'probe', start_at: null, all_day: 0 }],
         texts: [{ id: 9, page_id: 3, bereich_key: 'cs4', title: 'Ablauf' }],
       },
       tree,
@@ -32,12 +32,13 @@ describe('buildHits', () => {
     );
     expect(hits.map((h) => h.group)).toEqual(['Künstler', 'Projekte', 'Aufgaben', 'Termine', 'Notizen']);
     expect(hits[0]).toMatchObject({ label: 'Nordlicht', sub: undefined, pageId: 2, icon: '🎤' });
+    expect(hits[0]!.show).toBeUndefined();
     expect(hits[1]).toMatchObject({ label: 'NL1 · Tour', sub: 'in Nordlicht' });
-    expect(hits[2]).toMatchObject({ label: 'Plakat', sub: 'NL1 · Tour', pageId: 3 });
-    expect(hits[3]).toMatchObject({ sub: 'Probe · Datum offen · Nordlicht' });
-    expect(hits[4]).toMatchObject({ label: 'Ablauf', sub: 'NL1 · Tour', pageId: 3 });
+    expect(hits[2]).toMatchObject({ label: 'Plakat', sub: 'NL1 · Tour', pageId: 3, show: { kind: 'aufgaben', key: 'technik' } });
+    expect(hits[3]).toMatchObject({ sub: 'Probe · Datum offen · Nordlicht', show: { kind: 'termine', key: null } });
+    expect(hits[4]).toMatchObject({ label: 'Ablauf', sub: 'NL1 · Tour', pageId: 3, show: { kind: 'notiz', key: 'cs4' } });
   });
   it('drops a hit whose page is not in the tree', () => {
-    expect(buildHits({ ...empty, contacts: [{ id: 1, page_id: 99, name: 'X', role: null, email: null }] }, tree, (v) => v)).toEqual([]);
+    expect(buildHits({ ...empty, contacts: [{ id: 1, page_id: 99, bereich_key: null, name: 'X', role: null, email: null }] }, tree, (v) => v)).toEqual([]);
   });
 });

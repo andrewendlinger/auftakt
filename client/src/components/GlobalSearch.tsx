@@ -1,15 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import type { PageTree } from '../lib/pageTree';
-import { buildHits } from '../lib/searchHits';
+import { buildHits, type Hit } from '../lib/searchHits';
 import { findOption } from '../lib/selectOptions';
 import { useEventTypeOptions, useSearch } from '../hooks';
 import { anyModalOpen } from './fields';
 import { pageHref } from './page/atoms';
+import type { PageNavState } from './page/PageActions';
 
 /**
  * The header's search over `/api/search`: pages by type, then tasks, Termine, contacts, documents
- * and notes; a pick opens the page the hit is on. ⌘F/⌘K focus it (unless a dialog is open or
+ * and notes; a pick opens the page the hit is on, on the tab that shows it. ⌘F/⌘K focus it (unless a dialog is open or
  * the key was already handled), ↑/↓ wrap, Enter opens, Escape closes the list and then clears.
  */
 export function GlobalSearch({ tree }: { tree: PageTree }) {
@@ -61,8 +62,8 @@ export function GlobalSearch({ tree }: { tree: PageTree }) {
   const at = hits.length ? Math.min(active, hits.length - 1) : -1;
   const activeId = at >= 0 && shown ? `gs-hit-${hits[at]!.key}` : undefined;
 
-  const go = (pageId: number) => {
-    navigate(pageHref(tree, pageId));
+  const go = (hit: Hit) => {
+    navigate(pageHref(tree, hit.pageId), hit.show ? { state: { show: hit.show } satisfies PageNavState } : undefined);
     setOpen(false);
     setQ('');
     inputRef.current?.blur();
@@ -86,7 +87,7 @@ export function GlobalSearch({ tree }: { tree: PageTree }) {
       const hit = shown ? hits[at] : undefined;
       if (!hit) return;
       e.preventDefault();
-      go(hit.pageId);
+      go(hit);
     } else if (e.key === 'Escape') {
       e.preventDefault();
       if (shown) setOpen(false);
@@ -144,7 +145,7 @@ export function GlobalSearch({ tree }: { tree: PageTree }) {
                         data-hit={h.key}
                         tabIndex={-1}
                         onMouseMove={() => setActive(i)}
-                        onClick={() => go(h.pageId)}
+                        onClick={() => go(h)}
                         className={`flex w-full items-center justify-between gap-3 px-4 py-1.5 text-left text-sm ${i === at ? 'bg-neutral-100' : ''}`}
                       >
                         <span className="truncate">{h.label}</span>

@@ -47,6 +47,8 @@ export interface BereichProps {
   inGroup?: boolean;
   /** False while the tile has a height cap (the grid knows it before the layout does). */
   auto?: boolean;
+  /** A Gruppe shown as the page's tab: the tab names it, so the card drops its heading. */
+  asTab?: boolean;
   /** Opens „+ Unterseite" anchored at a button — the Unterseiten empty state offers it. */
   onNewPage: (anchor: DOMRect, typeKey?: string) => void;
 }
@@ -82,6 +84,7 @@ export function Frame({
   inGroup,
   auto,
   drop,
+  heading: showHeading = true,
   children,
 }: {
   b: Bereich;
@@ -91,6 +94,8 @@ export function Frame({
   /** False while the tile has a height cap — during a resize gesture that differs from `b.h`. */
   auto?: boolean;
   drop?: FrameDrop;
+  /** False: no heading row — the page's tab already names the Bereich. */
+  heading?: boolean;
   children: ReactNode;
 }) {
   const edit = useEditCtx();
@@ -184,11 +189,13 @@ export function Frame({
       } ${ring}`}
     >
       {hint}
-      <div className="flex items-center justify-between gap-2 px-4 pb-2 pt-3">
-        {heading('text-sm font-semibold uppercase tracking-wide text-neutral-500')}
-        {!editing && <div className="flex shrink-0 items-center gap-1">{controls}</div>}
-      </div>
-      {body('px-4 pb-3')}
+      {showHeading && (
+        <div className="flex items-center justify-between gap-2 px-4 pb-2 pt-3">
+          {heading('text-sm font-semibold uppercase tracking-wide text-neutral-500')}
+          {!editing && <div className="flex shrink-0 items-center gap-1">{controls}</div>}
+        </div>
+      )}
+      {body(showHeading ? 'px-4 pb-3' : 'p-4')}
     </section>
   );
 }
@@ -753,10 +760,15 @@ function Statistik(props: BereichProps) {
 
 /** A Gruppe: its children side by side when there is room, else stacked. */
 function Gruppe(props: BereichProps) {
-  const { b, width, tree, auto } = props;
+  const { b, width, tree, auto, asTab } = props;
   return (
-    <Frame b={b} auto={auto} title={bereichTitle(b, [...tree.types.values()])}>
-      <GroupBody b={b} width={width} auto={auto ?? b.h === undefined} renderChild={(c, w) => <BereichView {...props} b={c} width={w} auto inGroup />} />
+    <Frame b={b} auto={auto} title={bereichTitle(b, [...tree.types.values()])} heading={!asTab}>
+      <GroupBody
+        b={b}
+        width={width}
+        auto={auto ?? b.h === undefined}
+        renderChild={(c, w) => <BereichView {...props} b={c} width={w} auto inGroup asTab={false} />}
+      />
     </Frame>
   );
 }

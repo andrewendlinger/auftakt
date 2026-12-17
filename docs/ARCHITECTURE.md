@@ -249,6 +249,13 @@ write dropped — because the primary is whatever reads first, and moving a list
 content. Text is the exception (C3): a `notiz` Bereich shows the one live `texts` row with its key,
 created only into a Notiz the layout has; the heading lives in the layout, the body in `texts`.
 
+**Tabs are display only** (`lib/pageTabs.ts`). A page whose layout has Gruppen shows one tab per
+top-level Gruppe and „Überblick" for the rest (`pageTabs`); `PageView` hands the grid only the
+picked tab's Bereiche (`tabLayout`) and arranging shows the whole layout again. The grid, and
+every Bereich's own writes, still read and write the whole layout, so a tab can never drop what it
+does not show. A search hit names its item's kind and `bereich_key` in the navigation state
+(`PageNavState.show`), and `tabOf` opens the tab the placement rule puts it in.
+
 **No write may hide content.** Every guard serves that rule:
 
 | write | guard |
