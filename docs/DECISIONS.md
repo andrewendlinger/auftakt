@@ -4228,3 +4228,33 @@ with a circle, set the comment small and grey under the title, and folded the do
   „Kommentar hinzufügen" moved into the row's ⋯ actions. A „+ Kommentar" behind the title that
   showed only on hover was tried and dropped: even invisible it kept its width, so titles wrapped a
   line earlier.
+
+## A page's Gruppen are tabs (2026-12-17)
+
+Asked for by the customer, after their project template grew four side-by-side Gruppen
+(Programm, Technik, Ablauf, Verträge): the page read as „zu chaotisch und zu viel", and every topic
+meant scrolling past the others. An earlier sketch with one tab per topic was what they wanted.
+
+- **Every top-level Gruppe is a tab, and „Überblick" holds the rest.** No new setting decides it:
+  a page with Gruppen shows them as tabs, so templates, adopt and the season copy carry it with the
+  layout they already carry. Fewer than two tabs would be no choice, so a page with one Gruppe and
+  nothing else, or none, shows its grid as before. „Überblick" is left out when everything stands
+  in a Gruppe.
+- **It changes what pages that already have Gruppen show**, without rewriting anything: the
+  Gruppen leave „Überblick" for tabs of their own, and the other Bereiche keep their places. The
+  customer agreed to that for every page with Gruppen; the release notes name it.
+- **A Gruppe in its tab takes the full width and drops its heading**, since the tab names it and
+  a half-width Gruppe alone would leave half the page empty. Only the display changes: the stored
+  layout keeps its `x` and `w`, and every write goes through the whole layout (`tabLayout`).
+- **Arranging shows the whole page, without tabs.** A gesture moves Bereiche between what would be
+  different tabs — into a Gruppe, out of one — and a write from a filtered grid could not keep what
+  it does not show. A line in place of the tabs says why they are gone; „Fertig" brings them back,
+  on the tab picked before.
+- **The tab picked is remembered per page in memory**, not stored: back on a page within a session
+  you see what you left, and a restart starts on „Überblick" again.
+- **A search hit opens the tab that shows it.** `/api/search` now returns each item's
+  `bereich_key`, and the placement rule (`tabOf`) finds the tab, so a hit is never on the page and
+  out of sight. Lists that open a page from elsewhere (Unterseiten cards, roll-ups) still open it
+  on its remembered tab.
+- **Left out for now:** counts or traffic lights on the tabs, and fields such as date and venue
+  under the page's name. Both were in the sketch; the customer chose the tabs alone first.

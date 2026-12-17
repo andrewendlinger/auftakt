@@ -733,10 +733,10 @@ export interface MovedOutNote {
 /** `GET /api/search?q=` — every hit names its page; the client names and colours it from its tree. */
 export interface SearchResults {
   pages: Array<Pick<TreePage, 'id' | 'type_id' | 'parent_id' | 'name' | 'code'>>;
-  tasks: Array<Pick<Task, 'id' | 'page_id' | 'title' | 'status'>>;
-  events: Array<Pick<EventItem, 'id' | 'page_id' | 'title' | 'type' | 'start_at' | 'all_day'>>;
-  contacts: Array<Pick<Contact, 'id' | 'page_id' | 'name' | 'role' | 'email'>>;
-  links: Array<Pick<LinkItem, 'id' | 'page_id' | 'label' | 'url'>>;
+  tasks: Array<Pick<Task, 'id' | 'page_id' | 'bereich_key' | 'title' | 'status'>>;
+  events: Array<Pick<EventItem, 'id' | 'page_id' | 'bereich_key' | 'title' | 'type' | 'start_at' | 'all_day'>>;
+  contacts: Array<Pick<Contact, 'id' | 'page_id' | 'bereich_key' | 'name' | 'role' | 'email'>>;
+  links: Array<Pick<LinkItem, 'id' | 'page_id' | 'bereich_key' | 'label' | 'url'>>;
   /** A Notiz's text, with the heading it shows on its page. */
   texts: Array<{ id: ID; page_id: ID; bereich_key: string; title: string }>;
 }

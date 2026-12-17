@@ -22,8 +22,10 @@ import { findKey, holdingCounts, removalOf, withoutKey, type Held } from '../../
 import { bereichTitle } from '../../lib/bereiche';
 import { withAlpha } from '../../lib/colors';
 import { isNotFound } from '../../lib/errors';
+import { OVERVIEW, pageTabs, resolveTab, tabLayout, tabOf, type PageTab } from '../../lib/pageTabs';
 import { writeDragPayload } from '../../lib/dragPayload';
 import { pageColor, pageIcon, pathTo, type PageTree } from '../../lib/pageTree';
+import { rovingItem, useRovingFocus } from '../../lib/rovingFocus';
 import { AliasIcon, ArrowLeftIcon, ArrowRightIcon, MoreIcon, PencilIcon, PlusIcon, ResetIcon, TemplateIcon, TrashIcon, XIcon } from '../icons';
 import { ColorSwatchPicker } from '../ColorSwatchPicker';
 import { InlineInput } from '../InlineInput';
@@ -41,15 +43,20 @@ import { MovePicker, PageMenu, type MovePick } from './MovePickers';
 import { DeletePageDialog, type PageNavState } from './PageActions';
 import { useArranger } from './useArranger';
 
+/** The tab last shown per season and page, so coming back to a page reopens it. */
+const lastTab = new Map<string, string>();
+
 /**
  * One page of the tree: the sticky bar with the home path, the header (type, name, code, status,
- * colour, notes, where else it appears), and its effective layout on the masonry grid.
+ * colour, notes, where else it appears), and its effective layout on the masonry grid — behind
+ * tabs when it has Gruppen (`pageTabs`): „Überblick" for the rest, one tab per Gruppe.
  *
  * Arranging is explicit — „Bearbeiten" in the sticky bar, „Fertig" or Escape to leave; outside it
  * nothing on the page moves. Every gesture is one layout write: the first gives a page that
  * follows its type's template an own layout („Eigenes Layout"), one that makes it equal to the
  * template again hands it back (the server stores NULL). The marker in the header says which, and
- * its menu resets to the template or adopts this layout for the whole type.
+ * its menu resets to the template or adopts this layout for the whole type. Arranging shows the
+ * whole layout without tabs: a gesture moves Bereiche between what would be different tabs.
  */
 export function PageView({
   tree,
@@ -79,10 +86,17 @@ export function PageView({
     };
   }, [gone, qc, pageId]);
   const location = useLocation();
+  const navState = location.state as PageNavState | null;
   const [deleting, setDeleting] = useState(false);
   // A page made by „+ Unterseite" lands with its name open for typing — once.
-  const [renaming, setRenaming] = useState(() => !!(location.state as PageNavState | null)?.rename);
-  useDropNavState(!!(location.state as PageNavState | null)?.rename);
+  const [renaming, setRenaming] = useState(() => !!navState?.rename);
+  // A search hit opens the tab that shows it — once, then the tabs are the user's again. A hit on
+  // the page already open arrives without a remount, hence the effect.
+  const [show, setShow] = useState(() => navState?.show ?? null);
+  useEffect(() => {
+    if (navState?.show) setShow(navState.show);
+  }, [navState?.show]);
+  useDropNavState(!!navState?.rename || !!navState?.show);
   // Here, not in the header: „Kürzel hinzufügen" in the page menu opens the header's editor.
   const [editingCode, setEditingCode] = useState(false);
 
@@ -100,6 +114,19 @@ export function PageView({
   const [pageMenu, setPageMenu] = useState<DOMRect | null>(null);
   const [adopting, setAdopting] = useState(false);
   const [pick, setPick] = useState<MovePick | null>(null);
+  const season = useCurrentSeasonId();
+  const tabMemo = `${season ?? ''}:${pageId}`;
+  const [chosenTab, setChosenTab] = useState(() => lastTab.get(tabMemo));
+  const tabs = useMemo(() => pageTabs(layout, types), [layout, types]);
+  const shownTab = show && page ? tabOf(layout, show.kind, show.key) : null;
+  const tab = resolveTab(tabs, shownTab ?? chosenTab);
+  useEffect(() => {
+    if (tabs.length) lastTab.set(tabMemo, tab);
+  }, [tabMemo, tab, tabs.length]);
+  const pickTab = useCallback((key: string) => {
+    setShow(null);
+    setChosenTab(key);
+  }, []);
 
   const startRemove = useCallback(
     async (key: string) => {
@@ -152,6 +179,8 @@ export function PageView({
 
   const color = pageColor(tree, treePage);
   const deviates = page.layout !== null;
+  const tabbed = tabs.length > 0 && !editing;
+  const shownLayout = tabbed ? tabLayout(layout, tab) : layout;
   const removingB = removing ? findKey(layout, removing.key)?.b : undefined;
 
   return (
@@ -236,6 +265,15 @@ export function PageView({
         }
       />
 
+      {tabs.length > 0 &&
+        (editing ? (
+          <p className="-mt-2 mb-4 text-xs text-neutral-500" data-tabs-editing>
+            Beim Bearbeiten stehen alle Gruppen untereinander. Mit „Fertig“ kommen die Reiter zurück.
+          </p>
+        ) : (
+          <PageTabs tabs={tabs} current={tab} onPick={pickTab} />
+        ))}
+
       <ItemMoveCtx.Provider value={openItemMove}>
         <EditCtx.Provider value={arranger.ctx}>
           {layout.length === 0 && !editing ? (
@@ -248,7 +286,7 @@ export function PageView({
             </div>
           ) : (
             <Grid
-              layout={layout}
+              layout={shownLayout}
               editing={editing}
               highlight={arranger.highlight}
               pageId={page.id}
@@ -268,6 +306,7 @@ export function PageView({
                   tree={tree}
                   width={width}
                   auto={auto}
+                  asTab={tabbed && tab !== OVERVIEW}
                   onNewPage={(anchor, typeKey) => onNewPage(page.id, anchor, typeKey)}
                 />
               )}
@@ -363,6 +402,44 @@ export function PageView({
       )}
       {pick && <MovePicker tree={tree} pick={pick} onClose={() => setPick(null)} />}
       {deleting && <DeletePageDialog tree={tree} page={treePage} onClose={() => setDeleting(false)} />}
+    </div>
+  );
+}
+
+/**
+ * The tabs over a page with Gruppen. One tab stop, the arrows walk it (`useRovingFocus`), and a
+ * pick stays with click, Enter or Space, as everywhere else in the app.
+ */
+function PageTabs({ tabs, current, onPick }: { tabs: PageTab[]; current: string; onPick: (key: string) => void }) {
+  const roving = useRovingFocus();
+  return (
+    <div
+      ref={roving.ref}
+      onKeyDown={roving.onKeyDown}
+      role="tablist"
+      aria-label="Themen der Seite"
+      className="mb-5 flex flex-wrap gap-2"
+      data-page-tabs
+    >
+      {tabs.map((t) => {
+        const on = t.key === current;
+        return (
+          <button
+            key={t.key}
+            type="button"
+            role="tab"
+            aria-selected={on}
+            data-page-tab={t.key === OVERVIEW ? 'ueberblick' : t.key}
+            {...rovingItem(on)}
+            onClick={() => onPick(t.key)}
+            className={`min-h-11 rounded-xl px-4 text-sm font-semibold shadow-sm ring-1 transition ${
+              on ? 'bg-neutral-900 text-white ring-neutral-900' : 'bg-white text-neutral-700 ring-black/5 hover:bg-neutral-50 hover:text-neutral-900'
+            }`}
+          >
+            {t.title}
+          </button>
+        );
+      })}
     </div>
   );
 }

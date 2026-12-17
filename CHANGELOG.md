@@ -7,6 +7,11 @@ Diese Datei beginnt mit der ersten Version, die nach dem 16. August 2026 erschie
 Versionen und die technische Historie stehen auf der
 [Releases-Seite](https://github.com/andrewendlinger/auftakt/releases).
 
+## Unveröffentlicht
+
+- 📑 **Gruppen als Reiter**
+  Jede Gruppe ist oben ein Reiter, „Überblick“ zeigt den Rest der Seite.
+
 ## 0.15.0 — 15. Dezember 2026
 
 - ⭕ **Aufgaben abhaken**

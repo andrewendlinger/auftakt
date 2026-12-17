@@ -8,14 +8,19 @@ import { pickArtistColor } from '../../lib/colors';
 import { cascadeText } from '../../lib/deletedTypes';
 import { POPOVER_LAYER } from '../../lib/popover';
 import type { PageTree } from '../../lib/pageTree';
+import type { ShowOnPage } from '../../lib/searchHits';
 import { useGuardedAction, useInvalidateAll, useUndoableDelete } from '../../hooks';
 import { Modal } from '../fields';
 import { Btn } from '../ui';
 import { pageHref, TypeIcon } from './atoms';
 
-/** What a freshly created page asks of its view: open the name for typing. */
+/**
+ * What a navigation asks of the page it opens: a freshly created page opens its name for typing,
+ * a search hit opens the tab that shows it.
+ */
 export interface PageNavState {
   rename?: boolean;
+  show?: ShowOnPage;
 }
 
 /**

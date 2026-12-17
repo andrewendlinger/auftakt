@@ -13,7 +13,8 @@ const EMPTY = { pages: [], tasks: [], events: [], contacts: [], links: [], texts
 /**
  * GET /api/search?q= — pages (name, code, notes), the four item kinds and Notizen (SPEC §5 Suche).
  * Every hit carries its `page_id`; the client names and colours the page from its tree and jumps
- * there. LIKE-based; FTS5 would be a later optimisation.
+ * there — an item's or text's `bereich_key` too, so the page opens on the tab that shows it.
+ * LIKE-based; FTS5 would be a later optimisation.
  *
  * `deleted_at IS NULL` is the whole liveness test: a soft delete stamps the page's subtree and its
  * rows as one batch (C4), so no hit can sit under a trashed page — the dead end SHL-07 and WP-34
@@ -39,24 +40,24 @@ searchRouter.get('/', (req, res) => {
     3,
   );
   const tasks = run(
-    `SELECT t.id, t.page_id, t.title, t.status FROM tasks t
+    `SELECT t.id, t.page_id, t.bereich_key, t.title, t.status FROM tasks t
       WHERE t.deleted_at IS NULL AND ${any('t.title', 't.comment')} ORDER BY t.title, t.id LIMIT ?`,
     2,
   );
   const events = run(
-    `SELECT e.id, e.page_id, e.title, e.type, e.start_at, e.all_day FROM events e
+    `SELECT e.id, e.page_id, e.bereich_key, e.title, e.type, e.start_at, e.all_day FROM events e
       WHERE e.deleted_at IS NULL AND ${any('e.title', 'e.location', 'e.notes', 'e.type')}
       ORDER BY e.start_at, e.id LIMIT ?`,
     4,
   );
   const contacts = run(
-    `SELECT c.id, c.page_id, c.name, c.role, c.email FROM contacts c
+    `SELECT c.id, c.page_id, c.bereich_key, c.name, c.role, c.email FROM contacts c
       WHERE c.deleted_at IS NULL AND ${any('c.name', 'c.role', 'c.email', 'c.phone', 'c.notes')}
       ORDER BY c.name, c.id LIMIT ?`,
     5,
   );
   const links = run(
-    `SELECT l.id, l.page_id, l.label, l.url FROM links l
+    `SELECT l.id, l.page_id, l.bereich_key, l.label, l.url FROM links l
       WHERE l.deleted_at IS NULL AND ${any('l.label', 'l.url', 'l.notes')} ORDER BY l.label, l.id LIMIT ?`,
     3,
   );
